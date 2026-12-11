@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/topolux-icon.svg" alt="Topolux logo" width="120">
+</p>
+
 # Topolux
 
 Topolux is an open-source photogrammetry suite for drone and aerial imagery.
