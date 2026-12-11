@@ -1,0 +1,9 @@
+Topolux
+Copyright 2026 The Topolux Authors
+
+This product includes software developed by the Topolux project
+(https://github.com/Topolux/topolux).
+
+Topolux calls third-party programs and libraries (for example COLMAP,
+GDAL and PROJ). Each keeps its own license. They are not part of this
+repository unless stated otherwise.
