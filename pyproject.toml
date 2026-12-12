@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "1.1.0"
+version = "1.2.0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,6 +15,8 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: C++",
     "Topic :: Scientific/Engineering :: GIS",
@@ -26,11 +28,13 @@ dependencies = [
     "pillow>=10",
     "jinja2>=3.1",
     "tomli>=2; python_version < '3.11'",
+    # COLMAP as a library, so SfM works without a separate COLMAP program
+    "pycolmap>=4.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64')",
 ]
 
 [project.optional-dependencies]
 geo = ["pyproj>=3.6"]
-colmap = ["pycolmap>=3.11"]
+colmap = ["pycolmap>=4.0"]
 gui = ["PySide6-Essentials>=6.6"]
 splat = ["torch>=2.1", "gsplat>=1.4"]
 dev = ["pytest>=8", "pyproj>=3.6"]

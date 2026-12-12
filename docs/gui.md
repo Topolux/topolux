@@ -19,7 +19,10 @@ The window has the project settings on the left and four tabs on the right.
   and loads it.
 
 The toolbar has New, Open, Save, Run, Run all again, Stop, Report (opens the
-HTML report) and Output folder.
+HTML report), Output folder and COLMAP. COLMAP shows which COLMAP is in use
+and, on Windows, downloads the official build. On the first start on Windows
+with an NVIDIA GPU and no COLMAP, the window offers that download with a
+progress bar; see [Install](install.md#colmap).
 
 The window uses the same pipeline as the command line, so a project can be
 started in one and continued in the other.

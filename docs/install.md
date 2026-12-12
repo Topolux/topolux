@@ -1,8 +1,10 @@
 # Install
 
 Topolux needs Python 3.10 or newer. Structure from Motion runs in
-[COLMAP](https://colmap.github.io) 3.9 or newer, which is installed
-separately. Everything else is in the Python package.
+[COLMAP](https://colmap.github.io). `pip install topolux` brings
+[pycolmap](https://colmap.github.io/pycolmap/), the Python build of COLMAP,
+so SfM works right after installing with nothing else to set up. See
+[COLMAP](#colmap) for the GPU build.
 
 ## Prebuilt wheels
 
@@ -11,7 +13,7 @@ attached to each [release](https://github.com/Topolux/topolux/releases).
 They include the compiled core with OpenMP.
 
 ```
-pip install "topolux-1.0.0-cp312-cp312-win_amd64.whl[geo,gui]"
+pip install "topolux-1.2.0-cp312-cp312-win_amd64.whl[geo,gui]"
 ```
 
 Extras:
@@ -38,10 +40,38 @@ On macOS, OpenMP comes from Homebrew (`brew install libomp`).
 
 ## COLMAP
 
-- Linux: the distribution package (`apt install colmap`) or a build from source.
-- Windows: the release zip from the COLMAP site; add its folder to `PATH` or
-  set `[sfm] colmap = "C:/COLMAP/COLMAP.bat"`.
-- macOS: `brew install colmap`.
+Nothing has to be installed by hand. Topolux uses the first of these that it
+finds:
+
+1. `[sfm] colmap` in the project, when it names a program or a folder;
+2. `colmap` on the `PATH`;
+3. the COLMAP that Topolux downloaded (see below);
+4. a usual install folder, such as `C:\COLMAP` on Windows;
+5. pycolmap, which comes with Topolux. It runs on the CPU, so feature
+   matching is slower and dense matching is off (the DSM is made from the
+   tie points).
+
+**Windows with an NVIDIA GPU:** the first run that reaches SfM downloads the
+official COLMAP build with CUDA (about 450 MB) from the COLMAP release page
+into `%LOCALAPPDATA%\Topolux\colmap` and uses it from then on. The desktop
+interface offers the same download, with a progress bar, when it starts,
+and its **COLMAP** button shows which COLMAP is in use. To do it ahead of
+time from a terminal:
+
+```
+topolux setup colmap              # CUDA build when an NVIDIA GPU is present
+topolux setup colmap --cuda no    # the build without CUDA
+topolux setup colmap --remove     # delete the downloaded copy
+```
+
+Set `[sfm] auto_download = false`, or the environment variable
+`TOPOLUX_NO_DOWNLOAD=1`, to stop the automatic download.
+`TOPOLUX_HOME` moves the Topolux data folder.
+
+**Linux and macOS:** pycolmap covers SfM. For dense matching install COLMAP
+with CUDA from the distribution or conda-forge (`apt install colmap`,
+`conda install -c conda-forge colmap`), or use the Docker image; on macOS,
+`brew install colmap`.
 
 Dense matching (PatchMatch stereo) needs a COLMAP build with CUDA and an
 NVIDIA GPU. Without one the DSM is made from the tie points, which is fine

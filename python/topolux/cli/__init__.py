@@ -85,32 +85,15 @@ def cmd_doctor(a) -> int:
         core += ", OpenMP" if _core.has_openmp() else ", no OpenMP"
     print(f"kernels    {core}")
     for mod, why in (("pyproj", "CRS transforms (pip install topolux[geo])"),
-                     ("pycolmap", "optional"), ("osgeo.gdal", "optional, Cloud Optimized GeoTIFF")):
+                     ("pycolmap", "SfM when no COLMAP program is installed"),
+                     ("osgeo.gdal", "optional, Cloud Optimized GeoTIFF")):
         try:
             m = __import__(mod, fromlist=["__version__"])
             print(f"{mod:10s} {getattr(m, '__version__', 'found')}")
         except ImportError:
             print(f"{mod:10s} missing ({why})")
-    exe = shutil.which(a.colmap)
-    if not exe:
-        print(f"colmap     not found ({a.colmap}); SfM needs COLMAP 3.9 or newer")
+    if not _doctor_colmap(a.colmap):
         ok = False
-    else:
-        from topolux.sfm.colmap import ColmapRunner
-
-        r = ColmapRunner(exe)
-        try:
-            head = r.help().strip().splitlines()[0] if r.help().strip() else "found"
-            if r.gpu_usable():
-                cuda = "with CUDA and an NVIDIA GPU"
-            elif r.has_cuda():
-                cuda = "with CUDA but no NVIDIA GPU found (dense falls back to the sparse cloud)"
-            else:
-                cuda = "without CUDA (dense falls back to the sparse cloud)"
-            print(f"colmap     {exe}: {head}; {cuda}")
-        except Exception as exc:  # noqa: BLE001
-            print(f"colmap     {exe} does not run: {exc}")
-            ok = False
     for exe, what in (("pdp3", "PRIDE PPP-AR, for gnss.solver = \"pride_pppar\""),
                       ("rnx2rtkp", "RTKLIB, for gnss.solver = \"rtklib\"")):
         found = shutil.which(exe)
@@ -120,6 +103,92 @@ def cmd_doctor(a) -> int:
     can, why = available()
     print(f"gsplat     {why if can else 'not usable: ' + why} (optional; Gaussian splatting, [splat])")
     return 0 if ok else 1
+
+
+def _doctor_colmap(configured: str) -> bool:
+    from topolux.sfm import install, locate
+    from topolux.sfm.colmap import ColmapRunner
+
+    loc = locate.find_colmap(configured)
+    pyc = locate.pycolmap_version()
+    pad = " " * 11
+    if loc is None:
+        if pyc:
+            print(f"colmap     no COLMAP program; SfM runs through pycolmap {pyc} on the CPU, "
+                  "dense falls back to the sparse cloud")
+        else:
+            print("colmap     not found, and pycolmap is not installed: SfM cannot run")
+        if install.can_download():
+            print(f"{pad}for GPU matching and dense matching: topolux setup colmap")
+        else:
+            print(f"{pad}for dense matching with an NVIDIA GPU, {install.manual_hint()}")
+        return pyc is not None
+    r = ColmapRunner(loc.path)
+    try:
+        head = r.help().strip().splitlines()[0] if r.help().strip() else "found"
+    except Exception as exc:  # noqa: BLE001
+        print(f"colmap     {loc.path} ({loc.describe()}) does not run: {exc}")
+        return pyc is not None
+    if r.gpu_usable():
+        cuda = "with CUDA and an NVIDIA GPU"
+    elif r.has_cuda():
+        cuda = "with CUDA but no NVIDIA GPU found (dense falls back to the sparse cloud)"
+    else:
+        cuda = "without CUDA (dense falls back to the sparse cloud)"
+    print(f"colmap     {loc.path} ({loc.describe()}): {head}; {cuda}")
+    if not r.has_cuda() and install.can_download():
+        from topolux.sfm.colmap import nvidia_gpu_count
+
+        if nvidia_gpu_count() > 0:
+            print(f"{pad}this computer has an NVIDIA GPU: topolux setup colmap --cuda --force gets the CUDA build")
+    return True
+
+
+def cmd_setup(a) -> int:
+    from topolux.sfm import install, locate
+
+    if a.remove:
+        print("removed the COLMAP that Topolux downloaded" if install.remove_colmap() else "nothing to remove")
+        return 0
+    loc = locate.find_colmap(a.colmap)
+    if not install.can_download():
+        if loc:
+            print(f"COLMAP is ready: {loc.path} ({loc.describe()})")
+            return 0
+        pyc = locate.pycolmap_version()
+        print("No COLMAP program found." + (f" SfM runs through pycolmap {pyc} meanwhile." if pyc else ""))
+        print(f"For the full COLMAP, {install.manual_hint()}.")
+        return 0 if pyc else 1
+    if loc and not a.force:
+        print(f"COLMAP is ready: {loc.path} ({loc.describe()}); use --force to download the official build anyway")
+        return 0
+    cuda = {"yes": True, "no": False}.get(a.cuda)
+    rec = install.install_colmap(cuda=cuda, version=a.version, progress=_ProgressBar("COLMAP"), force=a.force)
+    print(f"COLMAP {rec['version']} ({'CUDA' if rec['variant'] == 'cuda' else 'no CUDA'}) is ready: {rec['exe']}")
+    return 0
+
+
+class _ProgressBar:
+    """Download progress on one terminal line."""
+
+    def __init__(self, label: str):
+        self.label = label
+        self.last = -1
+
+    def __call__(self, done: int, total: int | None) -> None:
+        if total:
+            pct = int(100 * done / total)
+            if pct == self.last:
+                return
+            self.last = pct
+            bar = "#" * (pct // 4)
+            line = f"\r{self.label} [{bar:<25s}] {pct:3d} %  {done / 1e6:.0f}/{total / 1e6:.0f} MB"
+        else:
+            line = f"\r{self.label} {done / 1e6:.0f} MB"
+        sys.stderr.write(line)
+        if total and done >= total:
+            sys.stderr.write("\n")
+        sys.stderr.flush()
 
 
 def cmd_gui(a) -> int:
@@ -306,8 +375,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_sample)
 
     s = sub.add_parser("doctor", help="check the installation and COLMAP")
-    s.add_argument("--colmap", default="colmap")
+    s.add_argument("--colmap", default="colmap", help="COLMAP program or folder to check (default: search)")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("setup", help="download the official COLMAP build (Windows) or show how to get it")
+    s.add_argument("what", nargs="?", default="colmap", choices=["colmap"])
+    s.add_argument("--cuda", choices=["auto", "yes", "no"], default="auto",
+                   help="CUDA build: auto picks it when an NVIDIA GPU is present")
+    s.add_argument("--version", help="COLMAP release, for example 4.2.1 (default: the newest)")
+    s.add_argument("--force", action="store_true", help="download even when a COLMAP is already found")
+    s.add_argument("--remove", action="store_true", help="delete the COLMAP that Topolux downloaded")
+    s.add_argument("--colmap", default="colmap", help=argparse.SUPPRESS)
+    s.set_defaults(func=cmd_setup)
     return p
 
 

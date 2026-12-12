@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.2.0
+
+COLMAP comes with Topolux; nothing has to be installed by hand.
+
+- pycolmap, the Python build of COLMAP, is now a dependency, so
+  `pip install topolux` can run SfM straight away. When no COLMAP program
+  is found, every COLMAP step (features, matching, global or incremental
+  mapping, Poisson meshing) runs through it.
+- On Windows with an NVIDIA GPU, the first run that needs COLMAP downloads
+  the official COLMAP build with CUDA into the Topolux data folder, checks
+  it and uses it from then on (`[sfm] auto_download`, `TOPOLUX_NO_DOWNLOAD`).
+- `topolux setup colmap` downloads it ahead of time (`--cuda yes|no`,
+  `--version`, `--force`, `--remove`).
+- COLMAP is found on the `PATH`, in the downloaded copy and in usual install
+  folders such as `C:\COLMAP`; `[sfm] colmap` also takes a folder.
+- Desktop interface: offers the download with a progress bar on first start,
+  and a COLMAP button shows which COLMAP is in use.
+- `topolux doctor` says which COLMAP is used and where it came from.
+- Progress inside COLMAP steps: the dense stage shows depth map k of n
+  (photometric and geometric passes), fusion and undistortion per image, and
+  SfM shows features, matching and mapping in turn, in the command line, the
+  job events and the GUI table. The log names each COLMAP command, a line on
+  progress at least every minute, and the time each step took.
+
 ## 1.1.0
 
 GNSS, multispectral, thermal, classification, Gaussian splatting and large

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 import topolux
 from topolux.core.config import dump_config
+from topolux.gui import colmap_setup
 from topolux.gui import fields as F
 from topolux.gui.imageview import ImageView
 from topolux.gui.settings import SettingsPanel
@@ -76,6 +77,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
         if project_path:
             self.open_project(project_path)
+        QTimer.singleShot(400, lambda: colmap_setup.check_on_start(self))
 
     # -- layout ---------------------------------------------------------------
     def _build(self):
@@ -102,6 +104,9 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         self.a_report = act("Report", self.open_report, None, "Open the quality report")
         self.a_folder = act("Output folder", self.open_workdir, None, "Open the output folder")
+        tb.addSeparator()
+        self.a_colmap = act("COLMAP", lambda: colmap_setup.manage(self), None,
+                            "Show which COLMAP is used, or download the official build")
 
         self.settings = SettingsPanel()
         self.settings.changed.connect(self._config_edited)
@@ -277,6 +282,9 @@ class MainWindow(QMainWindow):
     # -- running ----------------------------------------------------------------
     def run(self, force=()):
         if self.project is None or self.job is not None:
+            return
+        if colmap_setup.downloading(self):
+            QMessageBox.information(self, "Topolux", "COLMAP is still downloading; run again when it has finished.")
             return
         if not self._apply_toml_if_edited():
             self.tabs.setCurrentIndex(3)

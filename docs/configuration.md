@@ -65,7 +65,8 @@ for every key.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `backend` | `"colmap"` | SfM engine plugin. |
-| `colmap` | `"colmap"` | COLMAP executable. |
+| `colmap` | `"colmap"` | COLMAP program or folder. `"colmap"` searches the `PATH`, the copy Topolux downloaded and usual install folders; with none found, SfM runs through pycolmap. |
+| `auto_download` | `true` | Windows: download the official COLMAP build once when none is installed and an NVIDIA GPU is present. |
 | `mapper` | `"global"` | `global` or `incremental`. |
 | `camera_model` | `"OPENCV"` | COLMAP camera model. |
 | `single_camera` | `false` | One camera for all images. |

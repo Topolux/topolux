@@ -7,3 +7,12 @@ This product includes software developed by the Topolux project
 Topolux calls third-party programs and libraries (for example COLMAP,
 GDAL and PROJ). Each keeps its own license. They are not part of this
 repository unless stated otherwise.
+
+COLMAP and pycolmap
+Copyright (c) 2016, ETH Zurich and UNC Chapel Hill.
+Copyright (c) 2016-2026, The COLMAP Contributors. All rights reserved.
+Licensed under the new (3-clause) BSD license (https://github.com/colmap/colmap).
+pycolmap is installed from PyPI as a dependency. On Windows, Topolux can
+download the official COLMAP release build from the COLMAP GitHub releases
+into the user's data folder; that build carries its own license files,
+including those of its bundled libraries.
