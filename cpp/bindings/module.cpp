@@ -7,12 +7,14 @@
 
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 
 #include "../ba/ba.hpp"
+#include "../cloud/features.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
 #include "../mesh/views.hpp"
@@ -190,19 +192,25 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
   return d;
 }
 
-static int64_t py_ortho_accumulate(CArray<const float, nb::ndim<2>> dsm, double x_left, double y_top, double res,
-                                   CArray<const double, nb::shape<12>> brown, CArray<const double, nb::shape<3, 3>> R,
-                                   CArray<const double, nb::shape<3>> t, CArray<const uint8_t, nb::ndim<3>> image,
-                                   CArray<float, nb::ndim<2>> best, CArray<float, nb::ndim<2>> wsum,
-                                   CArray<float, nb::ndim<3>> acc, double edge_margin, double blend, bool visibility,
-                                   double buffer_scale, double occlusion_tol) {
+template <typename Pix>
+static int64_t ortho_accumulate_impl(CArray<const float, nb::ndim<2>> dsm, double x_left, double y_top, double res,
+                                     CArray<const double, nb::shape<12>> brown,
+                                     CArray<const double, nb::shape<3, 3>> R, CArray<const double, nb::shape<3>> t,
+                                     CArray<const Pix, nb::ndim<3>> image, CArray<float, nb::ndim<2>> best,
+                                     CArray<float, nb::ndim<2>> wsum, CArray<float, nb::ndim<3>> acc,
+                                     double edge_margin, double blend, bool visibility, double buffer_scale,
+                                     double occlusion_tol) {
   const int64_t nrows = dsm.shape(0), ncols = dsm.shape(1);
   if (best.shape(0) != (size_t)nrows || best.shape(1) != (size_t)ncols || wsum.shape(0) != (size_t)nrows ||
       wsum.shape(1) != (size_t)ncols || acc.shape(0) != (size_t)nrows || acc.shape(1) != (size_t)ncols ||
       acc.shape(2) != image.shape(2))
     throw std::invalid_argument("ortho_accumulate: best/wsum/acc must match the DSM shape and image channels");
   topolux::OrthoGrid g{dsm.data(), nrows, ncols, x_left, y_top, res};
-  topolux::OrthoImage im{image.data(), (int64_t)image.shape(0), (int64_t)image.shape(1), (int64_t)image.shape(2)};
+  topolux::OrthoImage im{nullptr, (int64_t)image.shape(0), (int64_t)image.shape(1), (int64_t)image.shape(2)};
+  if constexpr (std::is_same_v<Pix, float>)
+    im.fdata = image.data();
+  else
+    im.data = image.data();
   topolux::TrueOrthoParams p;
   p.edge_margin = edge_margin;
   p.blend = blend;
@@ -212,6 +220,7 @@ static int64_t py_ortho_accumulate(CArray<const float, nb::ndim<2>> dsm, double 
   nb::gil_scoped_release release;
   return topolux::ortho_accumulate(g, brown.data(), R.data(), t.data(), im, p, best.data(), wsum.data(), acc.data());
 }
+
 
 static int64_t py_face_views(CArray<const double, nb::shape<-1, 3>> V, CArray<const int32_t, nb::shape<-1, 3>> F,
                              CArray<const double, nb::shape<12>> brown, CArray<const double, nb::shape<3, 3>> R,
@@ -231,6 +240,23 @@ static int64_t py_face_views(CArray<const double, nb::shape<-1, 3>> V, CArray<co
   nb::gil_scoped_release release;
   return topolux::face_views(V.data(), nv, f, nf, brown.data(), R.data(), t.data(), width, height, p, score.data(),
                              uv.data());
+}
+
+static void py_voxel_features(CArray<const int64_t, nb::ndim<1>> keys, int bits, CArray<const double, nb::ndim<1>> cnt,
+                              CArray<const double, nb::shape<-1, 3>> s1, CArray<const double, nb::shape<-1, 6>> s2,
+                              CArray<const double, nb::ndim<1>> sv, CArray<double, nb::shape<-1, 5>> feat,
+                              CArray<double, nb::shape<-1, 3>> normal, CArray<double, nb::ndim<1>> mv) {
+  const size_t m = keys.shape(0);
+  if (cnt.shape(0) != m || s1.shape(0) != m || s2.shape(0) != m || feat.shape(0) != m || normal.shape(0) != m)
+    throw std::invalid_argument("voxel_features: arrays need one row per voxel");
+  const bool with_values = sv.shape(0) > 0;
+  if (with_values && (sv.shape(0) != m || mv.shape(0) != m))
+    throw std::invalid_argument("voxel_features: sv and mv need one value per voxel");
+  if (bits < 1 || bits > 21) throw std::invalid_argument("voxel_features: bits must be in 1..21");
+  nb::gil_scoped_release release;
+  topolux::voxel_features(keys.data(), (int64_t)m, bits, cnt.data(), s1.data(), s2.data(),
+                          with_values ? sv.data() : nullptr, feat.data(), normal.data(),
+                          with_values ? mv.data() : nullptr);
 }
 
 static void py_set_num_threads(int n) {
@@ -262,9 +288,14 @@ NB_MODULE(_core, m) {
         "center_sigma"_a, "point_prior"_a, "point_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
         "function_tolerance"_a = 1e-7, "parameter_tolerance"_a = 1e-9, "dense_max_dim"_a = 1500,
         "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6);
-  m.def("ortho_accumulate", &py_ortho_accumulate, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
+  m.def("ortho_accumulate", &ortho_accumulate_impl<uint8_t>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0);
+  m.def("ortho_accumulate_f32", &ortho_accumulate_impl<float>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
+        "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
+        "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0);
+  m.def("voxel_features", &py_voxel_features, "keys"_a, "bits"_a, "cnt"_a, "s1"_a, "s2"_a, "sv"_a, "feat"_a,
+        "normal"_a, "mv"_a);
   m.def("face_views", &py_face_views, "V"_a, "F"_a, "brown"_a, "R"_a, "t"_a, "width"_a, "height"_a, "score"_a,
         "uv"_a, "buffer_scale"_a = 1.0, "depth_tol"_a = 0.01, "edge_margin"_a = 0.01);
   m.def("set_num_threads", &py_set_num_threads, "n"_a);

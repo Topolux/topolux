@@ -10,7 +10,7 @@ from topolux.core.model import ImageSet
 from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import SFM_BACKENDS, STAGES
 from topolux.georef.accuracy import reprojection_errors, summary
-from topolux.stages._util import write_json
+from topolux.stages._util import image_root, write_json
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ class SfmStage(BaseStage):
         engine = engine() if isinstance(engine, type) else engine
         images = ImageSet.load(ctx.artifact("images"))
         out = ctx.stage_dir(self.name)
-        res = engine.run(images, cfg.image_dir, out / "work", cfg.sfm, ctx.threads)
+        res = engine.run(images, image_root(cfg), out / "work", cfg.sfm, ctx.threads)
         recon = res.recon
         if len(recon.poses) < 2:
             raise PipelineError("SfM registered fewer than 2 images")

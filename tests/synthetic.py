@@ -45,18 +45,168 @@ def look_down(yaw: float) -> np.ndarray:
     return np.stack([x_cam, y_cam, z_cam])
 
 
-def render(R, C, w=W, h=H, brown=BROWN):
+def ground_points(R, C, w=W, h=H, brown=BROWN, shift=(0.0, 0.0)):
+    """Terrain point seen by each pixel; ``shift`` (dy, dx) moves the image content by that many pixels."""
     from topolux.core.camera import pixel_to_normalized
 
-    uu, vv = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
+    uu, vv = np.meshgrid(np.arange(w) + 0.5 - shift[1], np.arange(h) + 0.5 - shift[0])
     xn = pixel_to_normalized(np.stack([uu.ravel(), vv.ravel()], 1), brown)
     rays = np.concatenate([xn, np.ones((len(xn), 1))], 1) @ R
     lam = (H0 - C[2]) / rays[:, 2]
     for _ in range(6):  # intersect with the terrain by fixed-point iteration
         p = C + lam[:, None] * rays
         lam = (terrain(p[:, 0], p[:, 1]) - C[2]) / rays[:, 2]
-    p = C + lam[:, None] * rays
+    return C + lam[:, None] * rays
+
+
+def render(R, C, w=W, h=H, brown=BROWN):
+    p = ground_points(R, C, w, h, brown)
     return texture(p[:, 0], p[:, 1]).reshape(h, w, 3).astype(np.uint8)
+
+
+MS_BANDS = {"Green": 2, "Red": 3, "NIR": 4, "RedEdge": 5}  # MicaSense-style file suffixes
+MS_SHIFT = {"Green": (0.0, 0.0), "Red": (1.0, -2.0), "NIR": (-2.5, 3.0), "RedEdge": (2.0, 1.5)}  # px (dy, dx)
+
+
+def reflectance(band, x, y):
+    """True surface reflectance of a band at local coordinates: vegetation patches and bare soil."""
+    veg = 0.5 + 0.5 * np.sin(x / 3.1) * np.cos(y / 2.7)  # 0 = soil, 1 = dense vegetation
+    soil = {"Green": 0.12, "Red": 0.16, "RedEdge": 0.22, "NIR": 0.28}[band]
+    plant = {"Green": 0.10, "Red": 0.04, "RedEdge": 0.25, "NIR": 0.55}[band]
+    shade = 1.0 + 0.3 * _noise(x, y)  # fine, non-periodic texture seen in every band
+    return (soil + (plant - soil) * veg) * shade
+
+
+_NOISE = np.random.default_rng(11).uniform(-1, 1, (400, 400))
+
+
+def _noise(x, y, cell=0.25, x0=-30.0, y0=-30.0):
+    """Smooth random field in [-1, 1] at local coordinates (bilinear value noise)."""
+    gx = np.clip((np.asarray(x) - x0) / cell, 0, _NOISE.shape[1] - 1.001)
+    gy = np.clip((np.asarray(y) - y0) / cell, 0, _NOISE.shape[0] - 1.001)
+    i, j = gy.astype(int), gx.astype(int)
+    fy, fx = gy - i, gx - j
+    n = _NOISE
+    return (n[i, j] * (1 - fy) * (1 - fx) + n[i, j + 1] * (1 - fy) * fx + n[i + 1, j] * fy * (1 - fx)
+            + n[i + 1, j + 1] * fy * fx)
+
+
+def make_ms_scene(root: Path, nx: int = 3, ny: int = 3, spacing: float = 14.0, height: float = 40.0,
+                  irradiance: float = 1.25) -> Scene:
+    """Multispectral survey: 16-bit band images with XMP band names, offset between bands.
+
+    Digital numbers follow the calibration model with gain 1 and exposure 1 s:
+    DN = reflectance * irradiance / pi * 2**16.
+    """
+    from topolux.georef.crs import transform
+
+    root = Path(root)
+    img_dir = root / "images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    names, poses, rows = [], [], []
+    k = 0
+    for j in range(ny):
+        for i in range(nx):
+            k += 1
+            C = np.array([i * spacing, j * spacing, H0 + height + 0.3 * k])
+            R = look_down(0.05 * k)
+            for band, idx in MS_BANDS.items():
+                p = ground_points(R, C, shift=MS_SHIFT[band])
+                dn = reflectance(band, p[:, 0], p[:, 1]) * irradiance / np.pi * 65536
+                xmp = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/'
+                       '22-rdf-syntax-ns#"><rdf:Description xmlns:Camera="http://pix4d.com/camera/1.0/" '
+                       f'Camera:BandName="{band}" Camera:Irradiance="{irradiance}"/></rdf:RDF></x:xmpmeta>')
+                img = np.clip(dn, 0, 65534).reshape(H, W).astype(np.uint16)
+                Image.fromarray(img).save(img_dir / f"IMG_{k:04d}_{idx}.tif", tiffinfo={700: xmp.encode()})
+            names.append(f"IMG_{k:04d}_2.tif")
+            poses.append(Pose(R, -R @ C))
+            rows.append((names[-1], C))
+    utm = np.array([[E0 + C[0], N0 + C[1], C[2]] for _, C in rows])
+    llh = transform(utm, CRS, "EPSG:4979")
+    with open(root / "positions.csv", "w") as fh:
+        fh.write("image,lat,lon,h,std_e,std_n,std_u\n")
+        for (name, _), (lat, lon, h) in zip(rows, llh):
+            fh.write(f"{name},{lat:.10f},{lon:.10f},{h:.4f},0.02,0.02,0.03\n")
+    return Scene(root, names, poses)
+
+
+def surface_temperature(x, y):
+    """True surface temperature (deg C): warm soil, cooler vegetation and fine texture."""
+    veg = 0.5 + 0.5 * np.sin(x / 3.1) * np.cos(y / 2.7)
+    return 34.0 - 12.0 * veg + 3.0 * _noise(x, y)
+
+
+def write_flir_jpeg(path: Path, raw: np.ndarray, params, model: str = "Test R") -> None:
+    """Write a FLIR-style radiometric JPEG: a palette image and the FFF record of raw values."""
+    import io
+    import struct
+
+    h, w = raw.shape
+    png = io.BytesIO()
+    Image.fromarray(raw.astype(np.uint16).byteswap()).save(png, format="PNG")
+    raw_rec = struct.pack("<HHH", 2, w, h) + bytes(26) + png.getvalue()
+    cam = bytearray(0x320)
+    struct.pack_into("<H", cam, 0, 2)
+    for off, val in ((0x20, params.emissivity), (0x24, params.distance), (0x28, params.reflected_c + 273.15),
+                     (0x2C, params.atmosphere_c + 273.15), (0x30, params.window_c + 273.15),
+                     (0x34, params.window_transmission), (0x3C, params.humidity), (0x58, params.R1),
+                     (0x5C, params.B), (0x60, params.F), (0x70, params.alpha1), (0x74, params.alpha2),
+                     (0x78, params.beta1), (0x7C, params.beta2), (0x80, params.X), (0x30C, params.R2)):
+        struct.pack_into("<f", cam, off, val)
+    struct.pack_into("<i", cam, 0x308, int(params.O))
+    cam[0xD4:0xD4 + len(model)] = model.encode()
+    recs = [(1, bytes(raw_rec)), (0x20, bytes(cam))]
+    off = 64 + 32 * len(recs)
+    head = b"FFF\x00" + b"topolux test".ljust(16, b"\x00") + struct.pack(">III", 100, 64, len(recs)) + bytes(32)
+    dirs, body = b"", b""
+    for t, r in recs:
+        dirs += struct.pack(">HHIIII", t, 0, 100, 1, off + len(body), len(r)) + bytes(12)
+        body += r
+    fff = head + dirs + body
+    chunks = [fff[i:i + 60000] for i in range(0, len(fff), 60000)]
+    app1 = b"".join(b"\xff\xe1" + struct.pack(">H", len(c) + 10) + b"FLIR\x00\x01" + bytes([k, len(chunks) - 1])
+                    + c for k, c in enumerate(chunks))
+    v = raw.astype(np.float64)
+    vis = ((v - v.min()) / max(np.ptp(v), 1) * 255).astype(np.uint8)  # per-image palette stretch, as cameras do
+    jpg = io.BytesIO()
+    Image.fromarray(vis).save(jpg, format="JPEG", quality=90)
+    data = jpg.getvalue()
+    Path(path).write_bytes(data[:2] + app1 + data[2:])
+
+
+THERMAL_PARAMS = dict(emissivity=0.95, distance=40.0, reflected_c=18.0, atmosphere_c=22.0, humidity=0.6)
+
+
+def make_thermal_scene(root: Path, nx: int = 3, ny: int = 3, spacing: float = 14.0, height: float = 40.0) -> Scene:
+    """Thermal survey: FLIR-style radiometric JPEGs of :func:`surface_temperature`."""
+    from topolux.georef.crs import transform
+    from topolux.thermal.flir import FlirParams, celsius_to_raw
+
+    root = Path(root)
+    img_dir = root / "images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    params = FlirParams(**THERMAL_PARAMS)
+    names, poses, rows = [], [], []
+    k = 0
+    for j in range(ny):
+        for i in range(nx):
+            k += 1
+            C = np.array([i * spacing, j * spacing, H0 + height + 0.3 * k])
+            R = look_down(0.05 * k)
+            p = ground_points(R, C)
+            raw = celsius_to_raw(surface_temperature(p[:, 0], p[:, 1]), params).reshape(H, W)
+            name = f"IR_{k:04d}.jpg"
+            write_flir_jpeg(img_dir / name, np.round(raw), params)
+            names.append(name)
+            poses.append(Pose(R, -R @ C))
+            rows.append((name, C))
+    utm = np.array([[E0 + C[0], N0 + C[1], C[2]] for _, C in rows])
+    llh = transform(utm, CRS, "EPSG:4979")
+    with open(root / "positions.csv", "w") as fh:
+        fh.write("image,lat,lon,h,std_e,std_n,std_u\n")
+        for (name, _), (lat, lon, h) in zip(rows, llh):
+            fh.write(f"{name},{lat:.10f},{lon:.10f},{h:.4f},0.02,0.02,0.03\n")
+    return Scene(root, names, poses)
 
 
 @dataclass
@@ -133,13 +283,23 @@ class FakeSfm:
         recon = Reconstruction(cameras={1: cam})
         pids = np.arange(len(pts), dtype=np.int64) + 1
         for name, pose in zip(sc.names, sc.poses):
-            rec = by_name[name]
+            rec = by_name.get(name)
+            if rec is None:  # a submodel holds part of the images
+                continue
             rec.camera_id = 1
             recon.images[rec.id] = rec
             recon.poses[rec.id] = pose
             uv, z = project(pts, pose.R, pose.t, BROWN)
             ok = (z > 0) & (uv[:, 0] > 0) & (uv[:, 0] < W) & (uv[:, 1] > 0) & (uv[:, 1] < H)
             recon.observations[rec.id] = Observations(uv[ok], pids[ok])
+        if len(recon.images) < len(sc.names):  # keep the points that at least two of the images see
+            seen = np.bincount(np.concatenate([o.point_ids for o in recon.observations.values()]),
+                               minlength=len(pts) + 1)[1:] >= 2
+            keep = pids[seen]
+            for o in recon.observations.values():
+                m = np.isin(o.point_ids, keep)
+                o.xy, o.point_ids = o.xy[m], o.point_ids[m]
+            pts, cols, pids = pts[seen], cols[seen], keep
         recon.point_ids, recon.points, recon.colors, recon.errors = pids, pts, cols, np.zeros(len(pts))
         if self.perturb:
             prng = np.random.default_rng(7)

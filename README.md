@@ -8,7 +8,7 @@ Topolux is an open-source photogrammetry suite for drone and aerial imagery.
 It turns overlapping photos into georeferenced point clouds, digital surface
 models (DSM), orthomosaics and quality reports.
 
-**Status:** 1.0. The full pipeline runs from images to a bundle-adjusted,
+**Status:** 1.1. The full pipeline runs from images to a bundle-adjusted,
 georeferenced point cloud, DSM, DTM, true orthomosaic, textured mesh and HTML
 accuracy report, from the command line, Python or a desktop window.
 
@@ -27,6 +27,12 @@ accuracy report, from the command line, Python or a desktop window.
 | `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
 | `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
 | `report`  | Self-contained HTML report and a JSON summary. |
+
+Optional stages: `gnss` (camera positions from raw receiver data),
+`multispectral` (reflectance maps and indices), `thermal` (temperature
+maps), `classify` (ground, vegetation, buildings, noise) and `splat`
+(Gaussian splatting). Large flights can be [split into
+submodels](docs/distributed.md) that run in parallel and are merged.
 
 Each stage is cached. Changing the DSM resolution reruns only DSM, ortho and
 report. Stages, SfM engines, dense engines and file readers are plugins, so a
@@ -159,8 +165,10 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 3. **Phase 3 (1.0):** desktop interface, background jobs with progress and
    cancel, textured mesh, wheels for Linux, Windows and macOS, Docker image,
    sample survey, documentation.
-4. **Phase 4:** GNSS solver plugins for direct georeferencing (PRIDE PPP-AR,
-   then pygnsslab), multispectral and thermal, distributed processing.
+4. **Phase 4 (1.1):** GNSS solver plugins for direct georeferencing (PRIDE
+   PPP-AR, RTKLIB, Python solvers such as pygnsslab), multispectral reflectance and indices,
+   thermal maps, point classification, Gaussian splatting, large projects
+   in parts on one or several machines.
 
 ## Repository layout
 

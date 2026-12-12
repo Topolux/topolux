@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "1.0.0"
+version = "1.1.0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,6 +32,7 @@ dependencies = [
 geo = ["pyproj>=3.6"]
 colmap = ["pycolmap>=3.11"]
 gui = ["PySide6-Essentials>=6.6"]
+splat = ["torch>=2.1", "gsplat>=1.4"]
 dev = ["pytest>=8", "pyproj>=3.6"]
 
 [project.scripts]
@@ -41,6 +42,7 @@ topolux = "topolux.cli:main"
 topolux-gui = "topolux.gui:main"
 
 [project.entry-points."topolux.stages"]
+gnss = "topolux.stages.gnss:GnssStage"
 import = "topolux.stages.importer:ImportStage"
 control = "topolux.stages.control:ControlStage"
 sfm = "topolux.stages.sfm:SfmStage"
@@ -51,7 +53,19 @@ dsm = "topolux.stages.dsm:DsmStage"
 dtm = "topolux.stages.dtm:DtmStage"
 ortho = "topolux.stages.ortho:OrthoStage"
 mesh = "topolux.stages.mesh:MeshStage"
+reflectance = "topolux.stages.multispectral:ReflectanceStage"
+thermal = "topolux.stages.thermal:ThermalStage"
+classify = "topolux.stages.classify:ClassifyStage"
+splat = "topolux.stages.splat:SplatStage"
 report = "topolux.stages.report:ReportStage"
+
+[project.entry-points."topolux.splat"]
+gsplat = "topolux.splat.engines:GsplatTrainer"
+
+[project.entry-points."topolux.gnss_solvers"]
+pride_pppar = "topolux.gnss.pride:PridePppAr"
+rtklib = "topolux.gnss.rtklib:Rnx2Rtkp"
+python = "topolux.gnss.pyfunc:PythonFunctionSolver"
 
 [project.urls]
 Homepage = "https://github.com/Topolux/topolux"

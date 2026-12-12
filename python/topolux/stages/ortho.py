@@ -13,6 +13,7 @@ from topolux.raster import tiles
 from topolux.raster.geotiff import GeoInfo, GeoTiffWriter
 from topolux.raster.ortho import build_ortho
 from topolux.raster.preview import save_png
+from topolux.stages._util import image_root
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ class OrthoStage(BaseStage):
                 preview.add(w.r0, w.c0, rgba)
                 covered += int((rgba[:, :, 3] > 0).sum())
 
-            res = build_ortho(recon, grid, spec, o.resolution, cfg.image_dir, o.image_scale, o.edge_margin,
+            res = build_ortho(recon, grid, spec, o.resolution, image_root(cfg), o.image_scale, o.edge_margin,
                               prefetch=min(ctx.threads, 8), visibility=o.true_ortho, blend=o.blend,
                               occlusion_tol=o.occlusion_tol, tile=cfg.compute.tile_size, sink=sink)
         save_png(tif.parent / "orthomosaic_preview.png", preview.array)

@@ -111,6 +111,14 @@ def cmd_doctor(a) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"colmap     {exe} does not run: {exc}")
             ok = False
+    for exe, what in (("pdp3", "PRIDE PPP-AR, for gnss.solver = \"pride_pppar\""),
+                      ("rnx2rtkp", "RTKLIB, for gnss.solver = \"rtklib\"")):
+        found = shutil.which(exe)
+        print(f"{exe:10s} {found or 'not found'} (optional; {what})")
+    from topolux.splat.engines import available
+
+    can, why = available()
+    print(f"gsplat     {why if can else 'not usable: ' + why} (optional; Gaussian splatting, [splat])")
     return 0 if ok else 1
 
 
@@ -149,6 +157,75 @@ def cmd_sample(a) -> int:
     return 0
 
 
+def _split_dir(arg: str) -> Path:
+    p = Path(arg)
+    if (p / "split.json").exists():
+        return p
+    from topolux.core.config import load_config
+
+    cfg = load_config(_config_path(arg))
+    return cfg.workdir / "submodels"
+
+
+def _print_status(split_dir: Path) -> int:
+    from topolux.distributed import status
+
+    st = status(split_dir)
+    for name, s in st.items():
+        extra = s.get("host", "") if s["state"] in ("running", "done") else s.get("error", "")
+        print(f"{name:8s} {s['state']:8s} {extra}")
+    return 0 if all(s["state"] == "done" for s in st.values()) else 2
+
+
+def cmd_split(a) -> int:
+    from topolux.distributed import split
+
+    out = split(_config_path(a.config), a.images_per_model, a.overlap, a.force)
+    from topolux.stages._util import read_json
+
+    meta = read_json(out / "split.json")
+    print(f"{len(meta['submodels'])} submodels in {out} (CRS {meta['crs']})")
+    print(f"process them with: topolux run-split -c {a.config} --workers N, or 'topolux worker {out}' "
+          "on each machine")
+    return 0
+
+
+def cmd_worker(a) -> int:
+    from topolux.distributed import work
+
+    split_dir = _split_dir(a.target)
+    done = work(split_dir, a.threads or 0, a.retry_failed, a.unlock)
+    print(f"finished {len(done)} submodels")
+    return _print_status(split_dir)
+
+
+def cmd_run_split(a) -> int:
+    from topolux.distributed import merge, run_submodels
+
+    split_dir = _split_dir(a.config)
+    run_submodels(split_dir, a.workers, a.threads or 0, a.retry_failed)
+    code = _print_status(split_dir)
+    if code == 0 and not a.no_merge:
+        m = merge(split_dir, threads=a.threads or 4)
+        print(f"merged products in {split_dir.parent / 'merged'}")
+        for k in ("dsm", "dtm", "orthomosaic", "cloud"):
+            if k in m:
+                print(f"{k:12s} {m[k]['path']}")
+    return code
+
+
+def cmd_merge(a) -> int:
+    from topolux.distributed import merge
+
+    m = merge(_split_dir(a.config), a.out, a.blend, a.threads or 4)
+    for k in ("dsm", "dtm", "orthomosaic", "cloud"):
+        if k in m:
+            print(f"{k:12s} {m[k]['path']}")
+    if m["missing"]:
+        print(f"not merged (unfinished): {', '.join(m['missing'])}", file=sys.stderr)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="topolux", description="Open-source photogrammetry: images to "
                                 "georeferenced point clouds, DSM and orthomosaic.")
@@ -181,6 +258,35 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="show which stages are done")
     s.add_argument("-c", "--config", default=".")
     s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("split", help="cut a large project into submodels")
+    s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
+    s.add_argument("--images-per-model", type=int, default=300)
+    s.add_argument("--overlap", type=float, default=50.0, help="metres of shared area around each submodel")
+    s.add_argument("--force", action="store_true", help="write the submodels again")
+    s.set_defaults(func=cmd_split)
+
+    s = sub.add_parser("worker", help="process submodels of a split (start one per machine)")
+    s.add_argument("target", nargs="?", default=".", help="split folder, or the parent project")
+    s.add_argument("--threads", type=int)
+    s.add_argument("--retry-failed", action="store_true")
+    s.add_argument("--unlock", action="store_true", help="clear claims left by a stopped worker")
+    s.set_defaults(func=cmd_worker)
+
+    s = sub.add_parser("run-split", help="process every submodel here and merge the products")
+    s.add_argument("-c", "--config", default=".")
+    s.add_argument("--workers", type=int, default=1)
+    s.add_argument("--threads", type=int, help="threads per worker")
+    s.add_argument("--retry-failed", action="store_true")
+    s.add_argument("--no-merge", action="store_true")
+    s.set_defaults(func=cmd_run_split)
+
+    s = sub.add_parser("merge", help="merge finished submodels into one DSM, DTM, orthomosaic and cloud")
+    s.add_argument("-c", "--config", default=".", help="split folder, or the parent project")
+    s.add_argument("--out", help="output folder (default: <workdir>/merged)")
+    s.add_argument("--blend", type=float, help="seam blending distance in metres (default: overlap / 2)")
+    s.add_argument("--threads", type=int)
+    s.set_defaults(func=cmd_merge)
 
     s = sub.add_parser("plugins", help="list registered plugins")
     s.set_defaults(func=cmd_plugins)

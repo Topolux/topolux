@@ -9,12 +9,16 @@ add implementations through Python entry points, for example in their
     mybackend = "mypkg.sfm:MyBackend"
 
 Entry points are loaded lazily, the first time a name is not found, so
-startup stays fast.
+startup stays fast. Modules named in the ``TOPOLUX_PLUGINS`` environment
+variable (comma separated) are imported at the same moment, for plugins that
+are not installed as a package; worker processes inherit the variable.
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
+import os
 from collections.abc import Callable, Iterator
 from importlib import metadata
 from typing import Generic, TypeVar
@@ -26,6 +30,20 @@ T = TypeVar("T")
 
 class PluginNotFound(KeyError):
     pass
+
+
+_env_imported: set[str] = set()
+
+
+def _import_env_plugins() -> None:
+    for mod in filter(None, (m.strip() for m in os.environ.get("TOPOLUX_PLUGINS", "").split(","))):
+        if mod in _env_imported:
+            continue
+        _env_imported.add(mod)
+        try:
+            importlib.import_module(mod)
+        except Exception as exc:
+            log.warning("plugin module %s failed to load: %s", mod, exc)
 
 
 class Registry(Generic[T]):
@@ -50,6 +68,7 @@ class Registry(Generic[T]):
         if self._entry_points_loaded:
             return
         self._entry_points_loaded = True
+        _import_env_plugins()
         try:
             eps = metadata.entry_points(group=self.group)
         except Exception:  # pragma: no cover - broken environment
@@ -94,6 +113,7 @@ POSITION_READERS: Registry[Callable] = Registry("topolux.position_readers", "cam
 CONTROL_READERS: Registry[Callable] = Registry("topolux.control_readers", "ground control file readers")
 GNSS_SOLVERS: Registry = Registry("topolux.gnss_solvers", "GNSS solver plugins")
 MESH_BACKENDS: Registry = Registry("topolux.mesh", "surface meshing engines")
+SPLAT_BACKENDS: Registry = Registry("topolux.splat", "Gaussian splatting trainers")
 
 ALL_REGISTRIES = (STAGES, SFM_BACKENDS, DENSE_BACKENDS, POSITION_READERS, CONTROL_READERS, GNSS_SOLVERS,
-                  MESH_BACKENDS)
+                  MESH_BACKENDS, SPLAT_BACKENDS)

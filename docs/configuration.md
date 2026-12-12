@@ -16,6 +16,7 @@ them).
 | `workdir` | `"topolux_out"` | Output folder. |
 | `image_extensions` | `.jpg .jpeg .tif .tiff .png` | Files taken as images. |
 | `recursive` | `false` | Look in sub-folders too. |
+| `image_list` | none | Text file of image names (relative to `images`, one per line); only these are used. `topolux split` writes one per submodel. |
 
 ## `[crs]`
 
@@ -27,13 +28,28 @@ them).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `source` | `"exif"` | `exif`, `file` or `none`. |
+| `source` | `"exif"` | `exif`, `file`, `gnss` (computed from raw observations, see [GNSS processing](gnss.md)) or `none`. |
 | `file` | | CSV by image name, or a trajectory (CSV with `time`, RTKLIB `.pos`). |
 | `format` | `"auto"` | Reader plugin name. |
 | `crs` | `"EPSG:4979"` | CRS of the file. |
 | `sigma_h`, `sigma_v` | from file or EXIF | Override the 1-sigma accuracy (m). |
 | `time_offset_s` | `0` | Added to image times before the trajectory lookup. |
 | `max_time_gap_s` | `1.0` | Largest gap between trajectory epochs around an image. |
+
+## `[gnss]`
+
+Raw GNSS processing of the aircraft receiver, used with
+`positions.source = "gnss"`. See [GNSS processing](gnss.md) for every key.
+
+## `[multispectral]`
+
+Reflectance maps and vegetation indices from multispectral cameras. See
+[Multispectral](multispectral.md) for every key.
+
+## `[thermal]`
+
+Temperature maps from radiometric thermal cameras. See [Thermal](thermal.md)
+for every key.
 
 ## `[control]`
 
@@ -118,6 +134,11 @@ Simple morphological filter (SMRF, Pingel et al. 2013) on the point cloud.
 | `elevation_threshold` | 0.5 | Height above the ground surface that still counts as ground (m). |
 | `elevation_scaling` | 1.25 | Extra tolerance on slopes. |
 
+## `[classify]`
+
+ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
+[Point classification](classification.md) for every key.
+
 ## `[mesh]`
 
 | Key | Default | Meaning |
@@ -142,6 +163,11 @@ Simple morphological filter (SMRF, Pingel et al. 2013) on the point cloud.
 | `true_ortho` | `true` | Depth-buffer visibility test against the DSM. |
 | `blend` | 0.05 | Seam blending width; 0 gives hard seams. |
 | `occlusion_tol` | 1.0 | Depth tolerance of the visibility test (m). |
+
+## `[splat]`
+
+3D Gaussian Splatting model (`splat/splats.ply`), off by default. See
+[Gaussian splatting](splat.md) for every key.
 
 ## `[report]`
 

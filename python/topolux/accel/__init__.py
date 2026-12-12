@@ -86,16 +86,21 @@ def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_ma
 
 def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, acc, edge_margin=0.02, blend=0.05,
                      visibility=True, buffer_scale=1.0, occlusion_tol=1.0):
-    """True-orthophoto accumulation; ``best``, ``wsum`` and ``acc`` change in place."""
+    """True-orthophoto accumulation; ``best``, ``wsum`` and ``acc`` change in place.
+
+    ``image`` is uint8, or float32 where NaN marks pixels not to use.
+    """
     if image.ndim == 2:
         image = image[:, :, None]
     args = (float(edge_margin), float(blend), bool(visibility), float(buffer_scale), float(occlusion_tol))
     if _use_native:
-        return _core.ortho_accumulate(
+        floating = image.dtype.kind == "f"
+        fn = _core.ortho_accumulate_f32 if floating else _core.ortho_accumulate
+        return fn(
             np.ascontiguousarray(dsm, dtype=np.float32), float(x_left), float(y_top), float(res),
             np.ascontiguousarray(brown, dtype=np.float64), np.ascontiguousarray(R, dtype=np.float64),
-            np.ascontiguousarray(t, dtype=np.float64), np.ascontiguousarray(image, dtype=np.uint8),
-            best, wsum, acc, *args,
+            np.ascontiguousarray(t, dtype=np.float64),
+            np.ascontiguousarray(image, dtype=np.float32 if floating else np.uint8), best, wsum, acc, *args,
         )
     return _numpy.ortho_accumulate(np.asarray(dsm, np.float32), x_left, y_top, res, np.asarray(brown, float),
                                    np.asarray(R, float), np.asarray(t, float), image, best, wsum, acc, *args)
@@ -115,3 +120,19 @@ def face_views(V, F, brown, R, t, width, height, buffer_scale=1.0, depth_tol=0.0
     else:
         _numpy.face_views(V, F, *args)
     return score, uv
+
+
+def voxel_features(keys, bits, cnt, s1, s2, sv=None):
+    """Neighbourhood shape features per voxel: (feat m x 5, normal m x 3, mean value or None)."""
+    keys = np.ascontiguousarray(keys, dtype=np.int64)
+    cnt = np.ascontiguousarray(cnt, dtype=np.float64)
+    s1 = np.ascontiguousarray(s1, dtype=np.float64)
+    s2 = np.ascontiguousarray(s2, dtype=np.float64)
+    if _use_native:
+        m = len(keys)
+        feat, normal = np.empty((m, 5)), np.empty((m, 3))
+        svv = np.ascontiguousarray(sv, dtype=np.float64) if sv is not None else np.empty(0)
+        mv = np.empty(m) if sv is not None else np.empty(0)
+        _core.voxel_features(keys, int(bits), cnt, s1, s2, svv, feat, normal, mv)
+        return feat, normal, (mv if sv is not None else None)
+    return _numpy.voxel_features(keys, bits, cnt, s1, s2, sv)

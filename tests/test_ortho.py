@@ -117,3 +117,29 @@ def test_native_matches_numpy(blend):
     np.testing.assert_allclose(res[0][1], res[1][1], rtol=1e-5)
     np.testing.assert_allclose(res[0][2], res[1][2], rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(res[0][3], res[1][3], rtol=1e-3, atol=0.05 * 255)
+
+
+@native
+def test_float_images_match_and_skip_nan():
+    """Float images (reflectance): the compiled and NumPy kernels agree, NaN pixels are not used."""
+    from topolux import _core
+
+    dsm = _box_scene()
+    rng = np.random.default_rng(3)
+    image = rng.uniform(0, 0.6, (400, 400, 2)).astype(np.float32)
+    image[:, :180] = np.nan  # western part masked: ground west of x = 30
+    center = np.array([50.0, 50.0, 100.0])
+    out = []
+    for fn in (_numpy.ortho_accumulate, _core.ortho_accumulate_f32):
+        acc = np.zeros(dsm.shape + (2,), np.float32)
+        n, best, wsum, acc = _accumulate(fn, dsm, center, image, acc=acc)
+        out.append((n, wsum, acc))
+    (n0, w0, a0), (n1, w1, a1) = out
+    assert n0 == n1 and np.array_equal(w0 > 0, w1 > 0)
+    assert np.allclose(a0, a1, atol=1e-4)
+    assert (w0[:, :28] == 0).all() and (w0[:30, 32:95] > 0).all()
+    np.testing.assert_allclose(accel.ortho_accumulate(dsm, 0.0, 100.0, 1.0, BROWN, NADIR, -NADIR @ center, image,
+                                                      np.full(dsm.shape, np.inf, np.float32),
+                                                      np.zeros(dsm.shape, np.float32),
+                                                      np.zeros(dsm.shape + (2,), np.float32), edge_margin=0.0,
+                                                      buffer_scale=_buffer_scale(dsm, 100.0, BROWN[0], 1.0)), n0)

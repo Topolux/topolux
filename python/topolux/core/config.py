@@ -14,7 +14,7 @@ except ModuleNotFoundError:  # Python 3.10
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class _Section(BaseModel):
@@ -27,6 +27,7 @@ class ProjectSection(_Section):
     workdir: Path = Path("topolux_out")
     image_extensions: list[str] = Field(default_factory=lambda: [".jpg", ".jpeg", ".tif", ".tiff", ".png"])
     recursive: bool = False
+    image_list: Path | None = None  # text file of image names (relative to images) to use; default: all
 
 
 class CrsSection(_Section):
@@ -37,8 +38,9 @@ class CrsSection(_Section):
 
 class PositionsSection(_Section):
     # "exif": GPS tags of the images; "file": positions or trajectory file;
+    # "gnss": computed by the [gnss] section from raw receiver data;
     # "none": no camera positions.
-    source: Literal["exif", "file", "none"] = "exif"
+    source: Literal["exif", "file", "gnss", "none"] = "exif"
     file: Path | None = None
     format: str = "auto"  # registry name of a position reader, or "auto"
     crs: str = "EPSG:4979"  # CRS of the file (lat, lon, ellipsoidal h by default)
@@ -46,6 +48,77 @@ class PositionsSection(_Section):
     sigma_v: float | None = None  # override vertical 1-sigma (m)
     time_offset_s: float = 0.0  # added to image timestamps before trajectory lookup
     max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an image time
+
+
+class GnssSection(_Section):
+    """Process raw GNSS observations of the aircraft (positions.source = "gnss")."""
+
+    solver: str = "pride_pppar"  # registry name: pride_pppar, rtklib, python or a plugin
+    executable: str | None = None  # solver program; default pdp3 / rnx2rtkp
+    function: str | None = None  # "module:function" for solver = "python"
+    rover_obs: Path | None = None  # RINEX observations of the aircraft receiver
+    base_obs: Path | None = None  # RINEX observations of a base station (relative solution)
+    nav: list[Path] = Field(default_factory=list)  # broadcast ephemerides
+    products: list[Path] = Field(default_factory=list)  # precise orbits, clocks, biases
+    antex: Path | None = None
+    solution: Literal["ppp", "relative", "spp"] = "ppp"
+    config: Path | None = None  # solver configuration file, passed through
+    extra_args: list[str] = Field(default_factory=list)
+    events: list[Path] = Field(default_factory=list)  # exposure files, e.g. DJI *_Timestamp.MRK
+    events_format: Literal["mrk"] = "mrk"
+    events_time: Literal["gpst", "utc"] = "gpst"
+    events_week: int | None = None  # GPS week for event files that carry none
+    apply_offsets: bool = True  # move antenna positions to the camera centre
+    sigma_h: float = 0.03  # 1-sigma floor of solved positions (m)
+    sigma_v: float = 0.06
+    max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an exposure
+
+
+class MultispectralSection(_Section):
+    """Multispectral cameras (one image per band): reflectance maps and indices."""
+
+    enabled: bool = False
+    reference_band: str = "auto"  # band used for SfM; auto: Green, else NIR, Red ...
+    bands: list[str] = Field(default_factory=list)  # bands in the reflectance map; empty = all
+    panel_images: list[Path] = Field(default_factory=list)  # band images of a calibration panel
+    panel_reflectance: dict[str, float] = Field(default_factory=dict)  # band -> panel reflectance (0-1)
+    irradiance: bool = True  # divide by the sunlight sensor reading of each image
+    vignetting: bool = True  # lens vignetting correction from the image metadata
+    align: Literal["capture", "rig", "none"] = "capture"  # band offsets per capture, one per band, or none
+    indices: list[str] = Field(default_factory=lambda: ["ndvi", "ndre", "gndvi"])
+    custom_indices: dict[str, str] = Field(default_factory=dict)  # name -> formula, e.g. "(NIR-Red)/(NIR+Red)"
+    resolution: float | None = None  # m; default: the orthomosaic resolution
+    image_scale: float = 1.0  # band images are averaged down to this scale
+
+
+class ThermalSection(_Section):
+    """Radiometric thermal cameras: temperature map in degrees Celsius."""
+
+    enabled: bool = False
+    emissivity: float | None = None  # overrides the value in the image files
+    distance: float | None = None  # m, camera to surface; default: from the files
+    reflected_temperature: float | None = None  # deg C
+    atmosphere_temperature: float | None = None  # deg C
+    humidity: float | None = None  # relative humidity, 0-1
+    tiff_scale: float | None = None  # TIFF value -> deg C; default 1 for float, 0.01 for integer (centikelvin)
+    tiff_offset: float | None = None  # default 0 for float, -273.15 for integer
+    resolution: float | None = None  # m; default: the orthomosaic resolution
+    image_scale: float = 1.0
+    preview_range: tuple[float, float] | None = None  # deg C for the preview colours; default: 2-98 percentile
+
+    @field_validator("emissivity")
+    @classmethod
+    def _emissivity(cls, v):
+        if v is not None and not 0 < v <= 1:
+            raise ValueError("emissivity must be in (0, 1]")
+        return v
+
+    @field_validator("humidity")
+    @classmethod
+    def _humidity(cls, v):
+        if v is not None and not 0 <= v <= 1:
+            raise ValueError("humidity is a fraction between 0 and 1")
+        return v
 
 
 class ControlSection(_Section):
@@ -127,6 +200,22 @@ class DtmSection(_Section):
     elevation_scaling: float = 1.25
 
 
+class ClassifySection(_Section):
+    # Point cloud classes (ASPRS): ground, low/medium/high vegetation, building, noise.
+    enabled: bool = True
+    voxel: float = 0.5  # m, neighbourhood of the shape features
+    ground_threshold: float = 0.3  # m from the terrain model
+    low_vegetation_max: float = 0.5  # m above ground
+    medium_vegetation_max: float = 2.0  # m above ground
+    building_min_height: float = 2.0  # m above ground
+    building_min_area: float = 15.0  # m2
+    linearity_max: float = 0.8  # thin lines (wires) are not buildings
+    scattering_max: float = 0.08  # thickness of a surface: smallest / largest spread
+    green_min: float = 0.04  # excess green index; 1 or more turns colour off
+    noise_below: float = 1.0  # m under the terrain
+    min_neighbours: int = 4
+
+
 class OrthoSection(_Section):
     enabled: bool = True
     resolution: float | None = None  # meters; None = DSM resolution
@@ -151,6 +240,28 @@ class MeshSection(_Section):
     poisson_trim: float = 7.0  # trim low-density surface (higher removes more)
 
 
+class SplatSection(_Section):
+    # 3D Gaussian Splatting model for photorealistic viewing (needs a CUDA GPU for gsplat).
+    enabled: bool = False
+    backend: str = "gsplat"
+    iterations: int = 7000  # 30000 for the best quality
+    sh_degree: int = 3  # view-dependent colour: 0 (none) to 3
+    image_scale: float = 0.5  # training images at this scale of their size
+    max_images: int = 0  # 0 = all registered images
+    max_points: int = 1_000_000  # starting Gaussians, sampled from the dense cloud
+    ssim_weight: float = 0.2
+    densify: bool = True
+    device: str = "cuda"
+    seed: int = 0
+
+    @field_validator("sh_degree")
+    @classmethod
+    def _sh(cls, v: int) -> int:
+        if not 0 <= v <= 4:
+            raise ValueError("sh_degree must be 0 to 4")
+        return v
+
+
 class ReportSection(_Section):
     enabled: bool = True
 
@@ -172,6 +283,9 @@ class Config(_Section):
     project: ProjectSection = Field(default_factory=ProjectSection)
     crs: CrsSection = Field(default_factory=CrsSection)
     positions: PositionsSection = Field(default_factory=PositionsSection)
+    gnss: GnssSection = Field(default_factory=GnssSection)
+    multispectral: MultispectralSection = Field(default_factory=MultispectralSection)
+    thermal: ThermalSection = Field(default_factory=ThermalSection)
     control: ControlSection = Field(default_factory=ControlSection)
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)
@@ -179,12 +293,20 @@ class Config(_Section):
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
     dtm: DtmSection = Field(default_factory=DtmSection)
+    classify: ClassifySection = Field(default_factory=ClassifySection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     mesh: MeshSection = Field(default_factory=MeshSection)
+    splat: SplatSection = Field(default_factory=SplatSection)
     report: ReportSection = Field(default_factory=ReportSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)
 
     base_dir: Path = Field(default=Path("."), exclude=True)
+
+    @model_validator(mode="after")
+    def _one_camera_kind(self):
+        if self.multispectral.enabled and self.thermal.enabled:
+            raise ValueError("[multispectral] and [thermal] cannot both be enabled; process them as two projects")
+        return self
 
     def resolve(self, p: Path | None) -> Path | None:
         if p is None:
@@ -233,7 +355,13 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
     if positions:
         lines += ['source = "file"', f"file = {q(positions)}", 'crs = "EPSG:4979"']
     else:
-        lines += ['source = "exif"']
+        lines += ['source = "exif"   # "file", "gnss" (see [gnss]) or "none"']
+    lines += ["", "# [gnss]   # with positions.source = \"gnss\": PPP or PPK of the aircraft receiver",
+              '# solver = "pride_pppar"   # or "rtklib"', '# rover_obs = "gnss/rover.obs"',
+              '# nav = ["gnss/brdm.nav"]', '# events = ["images/flight_Timestamp.MRK"]']
+    lines += ["", "# [multispectral]   # one image per band: reflectance maps and indices", "# enabled = true",
+              "", "# [thermal]   # radiometric thermal images: temperature map", "# enabled = true",
+              "# emissivity = 0.95"]
     lines += ["", "[control]"]
     if control:
         lines.append(f"file = {q(control)}")
