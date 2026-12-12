@@ -13,6 +13,8 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -36,6 +38,51 @@ RunFn = Callable[[list[str], bool], str]
 
 class ColmapError(RuntimeError):
     pass
+
+
+class StepProgress:
+    """Reads COLMAP's log lines and keeps how far the running step is.
+
+    COLMAP prints a line per image for the long steps, for example
+    ``Processing view 12 / 86 for DJI_0012.JPG`` (PatchMatch stereo, once per
+    pass) or ``Fusing image [40/86]``. :meth:`feed` runs in the thread that
+    reads the output; the caller's thread reads :attr:`fraction` and
+    :attr:`message` and reports them.
+    """
+
+    PATTERNS = (
+        (re.compile(r"Processing view (\d+) / (\d+)"), "depth map"),
+        (re.compile(r"Fusing image \[(\d+)/(\d+)\]"), "fusing image"),
+        (re.compile(r"Undistorting image \[(\d+)/(\d+)\]"), "undistorting image"),
+        (re.compile(r"Processed file \[(\d+)/(\d+)\]"), "features of image"),
+        (re.compile(r"Processing block \[(\d+)/(\d+)"), "matching block"),
+    )
+
+    def __init__(self, passes: int = 1):
+        self.passes = max(1, passes)
+        self.views = 0
+        self.fraction: float | None = None
+        self.message = ""
+
+    def feed(self, line: str) -> bool:
+        """Take one output line; True when it moved the progress."""
+        for pat, label in self.PATTERNS:
+            m = pat.search(line)
+            if not m:
+                continue
+            k, n = int(m.group(1)), max(1, int(m.group(2)))
+            if label == "depth map":
+                # one line per view and pass; views whose maps exist are skipped silently
+                self.views += 1
+                total = n * self.passes
+                self.fraction = min(1.0, (self.views - 1) / total)
+                which = "" if self.passes == 1 else (" (photometric)" if self.views <= n else " (geometric)")
+                self.message = f"depth map {k} of {n}{which}"
+            else:
+                self.fraction = min(1.0, (k - 1) / n)
+                self.message = f"{label} {k} of {n}"
+            return True
+        return False
 
 
 _GPU_COUNT: int | None = None
@@ -65,6 +112,9 @@ class ColmapRunner:
         self._run = run or self._subprocess
         self._gpus = gpus or nvidia_gpu_count
         self._help: dict[str, str] = {}
+        self._span = (0.0, 1.0)
+        self._cmd = ""
+        self._tracker = StepProgress()
 
     def _subprocess(self, args: list[str], capture: bool) -> str:
         if shutil.which(args[0]) is None and not Path(args[0]).exists():
@@ -72,25 +122,50 @@ class ColmapRunner:
         if capture:
             p = subprocess.run(args, capture_output=True, text=True)
             return (p.stdout or "") + (p.stderr or "")
-        log_fh = open(self.log_path, "a") if self.log_path else subprocess.DEVNULL
+        log_fh = open(self.log_path, "a", encoding="utf-8") if self.log_path else None
+        tracker = self._tracker
+        lo, hi = self._span
         try:
-            if self.log_path:
+            if log_fh:
                 log_fh.write("\n$ " + " ".join(args) + "\n")
                 log_fh.flush()
-            proc = subprocess.Popen(args, stdout=log_fh, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    encoding="utf-8", errors="replace", bufsize=1)
+
+            def read():
+                for line in proc.stdout:
+                    if log_fh:
+                        log_fh.write(line)
+                    tracker.feed(line)
+                if log_fh:
+                    log_fh.flush()
+
+            reader = threading.Thread(target=read, name="colmap-output", daemon=True)
+            reader.start()
+            started = last_log = time.monotonic()
+            last_msg = ""
             try:
                 while True:
                     try:
                         code = proc.wait(timeout=0.5)
                         break
                     except subprocess.TimeoutExpired:
-                        report_progress(None)  # raises Cancelled after a cancel request
+                        pass
+                    frac, msg = tracker.fraction, tracker.message
+                    text = f"COLMAP {self._cmd}: {msg}" if msg else f"COLMAP {self._cmd}"
+                    # raises Cancelled after a cancel request
+                    report_progress(None if frac is None else lo + (hi - lo) * frac, text)
+                    now = time.monotonic()
+                    if (msg != last_msg and now - last_log >= 15) or now - last_log >= 60:
+                        log.info("COLMAP %s: %s (%s)", self._cmd, msg or "running", _clock(now - started))
+                        last_log, last_msg = now, msg
             except BaseException:
                 proc.kill()
                 proc.wait()
                 raise
+            reader.join(5)
         finally:
-            if self.log_path:
+            if log_fh:
                 log_fh.close()
         if code != 0:
             raise ColmapError(f"colmap {args[1]} failed (exit {code}); see {self.log_path}")
@@ -126,7 +201,8 @@ class ColmapRunner:
         return self.has_cuda() and self._gpus() > 0
 
     def __call__(self, cmd: str, required: dict[str, object], optional: dict[tuple[str, ...], object] | None = None,
-                 extra: dict[str, object] | None = None) -> None:
+                 extra: dict[str, object] | None = None, span: tuple[float, float] = (0.0, 1.0)) -> None:
+        """Run one COLMAP step; ``span`` is the part of the stage's progress bar that it fills."""
         args = [self.exe, cmd]
         for k, v in required.items():
             args += [f"--{k}", _fmt(v)]
@@ -140,9 +216,24 @@ class ColmapRunner:
             args += [f"--{name}", _fmt(v)]
         for k, v in (extra or {}).items():
             args += [f"--{k}", _fmt(v)]
-        log.info("colmap %s", cmd)
-        report_progress(None, f"COLMAP {cmd}")
+        log.info("COLMAP %s: %s", cmd, " ".join(args[2:]))
+        report_progress(span[0], f"COLMAP {cmd}")
+        geom = any(names[0].endswith("geom_consistency") and v for names, v in (optional or {}).items())
+        self._cmd, self._span = cmd, span
+        self._tracker = StepProgress(passes=2 if cmd == "patch_match_stereo" and geom else 1)
+        started = time.monotonic()
         self._run(args, False)
+        report_progress(span[1], f"COLMAP {cmd} done")
+        log.info("COLMAP %s done in %s", cmd, _clock(time.monotonic() - started))
+
+
+def _clock(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60:02d} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
 
 
 def _fmt(v) -> str:
@@ -210,7 +301,10 @@ class ColmapBackend:
         groups: dict[int, list[ImageRecord]] = {}
         for im in sorted(images.images.values(), key=lambda i: i.name):
             groups.setdefault(0 if cfg.single_camera else im.camera_id, []).append(im)
+        n_done, n_all = 0, max(1, len(images.images))
         for gid, ims in groups.items():
+            span = (0.3 * n_done / n_all, 0.3 * (n_done + len(ims)) / n_all)
+            n_done += len(ims)
             lst = workdir / f"images_group{gid}.txt"
             lst.write_text("\n".join(i.name for i in ims) + "\n")
             cam = images.cameras.get(ims[0].camera_id)
@@ -229,7 +323,7 @@ class ColmapBackend:
                ("SiftExtraction.max_num_features",): cfg.max_num_features,
                ("FeatureExtraction.use_gpu", "SiftExtraction.use_gpu"): use_gpu,
                ("FeatureExtraction.num_threads", "SiftExtraction.num_threads"): threads},
-              x.get("feature_extractor"))
+              x.get("feature_extractor"), span=span)
 
         # 2. matching
         ordered = sorted(images.images.values(), key=lambda i: i.name)
@@ -249,7 +343,7 @@ class ColmapBackend:
         pl = workdir / "match_pairs.txt"
         pl.write_text("".join(f"{ordered[i].name} {ordered[j].name}\n" for i, j in pairs))
         r("matches_importer", {"database_path": db, "match_list_path": pl, "match_type": "pairs"}, match_gpu,
-          x.get("matches_importer"))
+          x.get("matches_importer"), span=(0.3, 0.6))
 
         # 3. mapping
         sparse = workdir / "sparse"
@@ -261,12 +355,12 @@ class ColmapBackend:
             log.warning("this COLMAP has no global_mapper; using the incremental mapper")
             mapper = "mapper"
         r(mapper, {"database_path": db, "image_path": image_dir, "output_path": sparse},
-          {("Mapper.num_threads", "GlobalMapper.num_threads"): threads}, x.get(mapper))
+          {("Mapper.num_threads", "GlobalMapper.num_threads"): threads}, x.get(mapper), span=(0.6, 0.97))
 
         model_dir = _largest_model(sparse)
         txt = workdir / "sparse_txt"
         txt.mkdir(exist_ok=True)
-        r("model_converter", {"input_path": model_dir, "output_path": txt, "output_type": "TXT"})
+        r("model_converter", {"input_path": model_dir, "output_path": txt, "output_type": "TXT"}, span=(0.97, 1.0))
         model, names = read_model_txt(txt)
         recon = remap_to_imageset(model, names, images)
         return SfmResult(recon, {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,

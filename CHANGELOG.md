@@ -18,6 +18,11 @@ COLMAP comes with Topolux; nothing has to be installed by hand.
 - Desktop interface: offers the download with a progress bar on first start,
   and a COLMAP button shows which COLMAP is in use.
 - `topolux doctor` says which COLMAP is used and where it came from.
+- Progress inside COLMAP steps: the dense stage shows depth map k of n
+  (photometric and geometric passes), fusion and undistortion per image, and
+  SfM shows features, matching and mapping in turn, in the command line, the
+  job events and the GUI table. The log names each COLMAP command, a line on
+  progress at least every minute, and the time each step took.
 
 ## 1.1.0
 

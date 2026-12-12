@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -84,7 +85,7 @@ class PycolmapRunner:
         return self.has_cuda() and self._gpus() > 0
 
     def __call__(self, cmd: str, required: dict[str, object], optional: dict[tuple[str, ...], object] | None = None,
-                 extra: dict[str, object] | None = None) -> None:
+                 extra: dict[str, object] | None = None, span: tuple[float, float] = (0.0, 1.0)) -> None:
         if cmd not in _OPTIONS:
             raise ColmapError(f"pycolmap cannot run the COLMAP step {cmd!r}; install the COLMAP program")
         opts: dict[str, object] = {}
@@ -93,12 +94,16 @@ class PycolmapRunner:
             if v is not None and name is not None:
                 opts[name] = v
         log.info("pycolmap %s", cmd)
-        report_progress(None, f"COLMAP {cmd}")
+        report_progress(span[0], f"COLMAP {cmd}")
+        self._cmd = cmd
         if self.log_path:
             with open(self.log_path, "a") as fh:
                 fh.write(f"\n# pycolmap {cmd} {dict(required)} {opts} {dict(extra or {})}\n")
         handler = getattr(self, "_" + cmd)
+        started = time.monotonic()
         self._run_cancellable(lambda token: handler(required, opts, dict(extra or {}), token))
+        report_progress(span[1], f"COLMAP {cmd} done")
+        log.info("pycolmap %s done in %.0f s", cmd, time.monotonic() - started)
 
     # -- running with cancel support ------------------------------------------------
     def _run_cancellable(self, fn: Callable[[object], object]) -> None:
@@ -113,10 +118,13 @@ class PycolmapRunner:
 
         t = threading.Thread(target=work, name="pycolmap", daemon=True)
         t.start()
+        started = time.monotonic()
         try:
             while t.is_alive():
                 t.join(0.5)
-                report_progress(None)  # raises Cancelled after a cancel request
+                mins = int(time.monotonic() - started) // 60
+                # raises Cancelled after a cancel request
+                report_progress(None, f"COLMAP {getattr(self, '_cmd', '')} ({mins} min)" if mins else "")
         except BaseException:
             if token is not None:
                 token.cancel()

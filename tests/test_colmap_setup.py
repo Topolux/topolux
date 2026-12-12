@@ -314,3 +314,49 @@ def test_cli_setup_downloads_on_windows(capsys, monkeypatch):
     assert got == {"cuda": False, "version": "4.2.1", "force": False}
     cap = capsys.readouterr()
     assert "is ready: C:/x/bin/colmap.exe" in cap.out and "100 %" in cap.err
+
+
+# -- progress from COLMAP's output -------------------------------------------------------------
+def test_step_progress_patterns():
+    from topolux.sfm.colmap import StepProgress
+
+    t = StepProgress(passes=2)
+    assert not t.feed("Reading workspace...") and t.fraction is None
+    assert t.feed("==============\nProcessing view 1 / 4 for a.jpg")
+    assert t.fraction == 0.0 and t.message == "depth map 1 of 4 (photometric)"
+    for k in (2, 3, 4, 1):
+        t.feed(f"Processing view {k} / 4 for x.jpg")
+    assert t.fraction == 4 / 8 and t.message == "depth map 1 of 4 (geometric)"
+    f = StepProgress()
+    f.feed("I20261212 12:00:00 fusion.cc:287] Fusing image [41/86] with index 40")
+    assert abs(f.fraction - 40 / 86) < 1e-9 and f.message == "fusing image 41 of 86"
+    f.feed("Undistorting image [3/10]")
+    assert f.message == "undistorting image 3 of 10"
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="uses a POSIX script as the COLMAP program")
+def test_runner_reports_per_image_progress(tmp_path):
+    import sys
+
+    from topolux.core.events import reset_progress_hook, set_progress_hook
+
+    exe = tmp_path / "colmap"
+    exe.write_text(f"#!{sys.executable}\n"
+                   "import sys, time\n"
+                   "if sys.argv[1:2] == ['-h'] or '-h' in sys.argv: print('COLMAP 4.2.1 (with CUDA)'); sys.exit(0)\n"
+                   "for k in range(1, 5):\n"
+                   "    print(f'Processing view {k} / 4 for img{k}.jpg', flush=True); time.sleep(0.4)\n")
+    exe.chmod(0o755)
+    seen = []
+    token = set_progress_hook(lambda frac, msg: seen.append((frac, msg)))
+    try:
+        r = ColmapRunner(str(exe), tmp_path / "log.txt")
+        r("patch_match_stereo", {"workspace_path": tmp_path}, {("PatchMatchStereo.geom_consistency",): False},
+          span=(0.1, 0.9))
+    finally:
+        reset_progress_hook(token)
+    fracs = [f for f, m in seen if f is not None and "depth map" in m]
+    assert fracs and all(0.1 <= f <= 0.9 for f in fracs) and fracs == sorted(fracs)
+    assert any("depth map 3 of 4" in m or "depth map 4 of 4" in m for _, m in seen)
+    assert seen[-1][0] == 0.9 and seen[0][0] == 0.1
+    assert "Processing view 4 / 4" in (tmp_path / "log.txt").read_text()
