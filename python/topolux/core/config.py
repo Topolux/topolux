@@ -182,9 +182,23 @@ class DenseSection(_Section):
     # "auto": COLMAP PatchMatch when COLMAP has CUDA, otherwise the sparse cloud;
     # "colmap" (needs CUDA) or "sparse"
     backend: str = "auto"
-    max_image_size: int = 2000
-    geom_consistency: bool = True
-    min_num_pixels: int = 5
+    # Speed against detail. Each preset sets the keys below that are left empty
+    # (see docs/dense.md); a key that is set always wins over the preset.
+    preset: Literal["fast", "balanced", "quality"] = "balanced"
+    resolution: float | None = None  # m, wanted point spacing; sets the image size from the GSD
+    max_image_size: int | None = None  # pixels, longest side of the images matched
+    geom_consistency: bool | None = None  # second PatchMatch pass that checks depth maps against each other
+    geom_iterations: int | None = None  # iterations of that pass, started from the photometric maps
+    min_num_pixels: int | None = None  # fusion: depth maps that must agree on a point
+    num_iterations: int | None = None  # PatchMatch iterations (COLMAP default 5)
+    window_radius: int | None = None  # half size of the matching window in pixels (COLMAP default 5)
+    window_step: int | None = None  # 2 uses every second pixel of the window, about 4 times faster
+    num_samples: int | None = None  # source images sampled per pixel (COLMAP default 15)
+    max_sources: int | None = None  # source images per depth map (COLMAP default 20)
+    view_selection: bool | None = None  # compute depth maps only for the images needed to cover the area
+    min_views: int | None = None  # view selection: depth maps that must see each tie point
+    workers: int = 0  # PatchMatch jobs per GPU; 0 picks from the free GPU memory
+    reuse: bool = True  # keep finished depth maps when the settings did not change (resume)
 
 
 class DsmSection(_Section):

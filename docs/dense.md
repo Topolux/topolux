@@ -1,0 +1,104 @@
+# Dense matching speed
+
+The dense stage turns the oriented images into a dense point cloud with
+COLMAP PatchMatch stereo on an NVIDIA GPU. It is usually the longest step,
+so `[dense] preset` sets how much detail to trade for time.
+
+```toml
+[dense]
+preset = "balanced"   # "fast", "balanced" or "quality"
+```
+
+## The presets
+
+| | `fast` | `balanced` (default) | `quality` |
+|---|---|---|---|
+| Image size | 1/4 of the camera, at most 1600 px | 1/3, at most 2400 px | 1/2, at most 2400 px |
+| Geometric pass | off | on, 2 iterations | on, 5 iterations |
+| Iterations (photometric) | 3 | 4 | 5 |
+| Window radius / step | 4 / 2 | 5 / 1 | 5 / 1 |
+| Sampled images per pixel | 8 | 10 | 15 |
+| Source images per depth map | 8 | 10 | 20 |
+| View selection | each point in 4 depth maps | each point in 5 depth maps | off |
+| Fusion: agreeing depth maps | 3 | 4 | 5 |
+
+The image size never goes below 800 pixels or above the camera's own size.
+`fast` follows COLMAP's own medium quality mode (window 4 with step 2, fewer
+samples, no geometric pass). `quality` is COLMAP's default PatchMatch at
+COLMAP's high quality size.
+
+Any key set in `[dense]` wins over the preset, for example:
+
+```toml
+[dense]
+preset = "balanced"
+max_image_size = 2000     # pixels, longest side
+geom_consistency = false
+```
+
+`resolution = 0.05` (metres) sets the image size from the ground sampling
+distance instead: with 1.5 cm GSD the images are matched at 30 % of their size.
+
+## What makes it faster
+
+- **Image size.** Time grows with the number of pixels: 1500 pixels instead
+  of 2000 takes about 56 % of the time.
+- **Geometric pass.** COLMAP first computes every depth map from the photos
+  alone (photometric), then once more checking each map against its
+  neighbours (geometric). The second pass cleans the cloud but cost 25 of 43
+  minutes in a test flight. `balanced` starts it from the photometric maps
+  and runs 2 iterations instead of 5.
+- **Matching cost.** Each pixel compares a window of pixels with sampled
+  source images for several depth guesses per iteration. A window step of 2
+  uses a quarter of the window pixels; fewer samples, source images and
+  iterations cut the rest.
+- **View selection.** In a block with 80 % forward and 70 % side overlap
+  every spot of the ground is seen by about 15 images, so depth maps of
+  every image repeat each other. Topolux picks the images whose depth maps
+  see every sparse point at least `min_views` times; images at the edges of
+  the block are always kept. All images still serve as source images.
+- **Several jobs per GPU.** PatchMatch sweeps an image one row or column at
+  a time with one GPU thread per pixel of that row, so one job keeps only a
+  small part of a GPU busy (a 2000-pixel run used about 1 GB of a 6 GB
+  card). `workers = 0` (default) runs up to three jobs on each GPU, as many
+  as its free memory allows; `workers = 2` fixes two.
+
+## Estimates for a test flight
+
+86 nadir images of 20 MP (DJI FC6310 at 55 m, 1.5 cm GSD) on an RTX 4050
+Laptop with 6 GB. Measured with Topolux 1.2 at 2000 pixels with the
+geometric pass: PatchMatch 43 minutes (17 photometric, 25 geometric), fusion
+41 seconds, all other stages 3.5 minutes together.
+
+The other rows are estimates for one GPU job from the number of cost
+evaluations; they leave out the fixed cost of reading images for each depth
+map and the gain from several jobs, which still has to be measured.
+
+| Settings | Depth maps | PatchMatch, estimated |
+|---|---|---|
+| Topolux 1.2, 2000 px, geometric pass (measured) | 86 | 43 min |
+| 1.2 with `max_image_size = 1500`, `geom_consistency = false` | 86 | about 10 min |
+| `quality` | 86 | about 60 min |
+| `balanced` | about 67 | about 10 min |
+| `fast` | about 53 | 1 to 3 min |
+
+`topolux bench-dense` measures the presets on your own data and computer:
+
+```
+topolux bench-dense -c my_project --views 6
+```
+
+It runs the project up to the orientation (finished stages are skipped),
+times 6 depth maps near the middle of the block with each preset, writes
+into `topolux_out/bench` and prints the time per depth map and the
+estimated time for the whole block.
+
+## Resuming and changed settings
+
+COLMAP skips every depth map that already exists. Topolux therefore keeps
+the depth maps of an earlier run only when the settings and the sparse model
+are the same, so a cancelled run resumes where it stopped, and starts from
+an empty folder otherwise. `reuse = false` always starts from an empty folder.
+
+With Topolux 1.2 and earlier, delete `topolux_out/dense/work/colmap_dense`
+before you rerun with other dense settings.

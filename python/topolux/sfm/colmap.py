@@ -73,11 +73,13 @@ class StepProgress:
             k, n = int(m.group(1)), max(1, int(m.group(2)))
             if label == "depth map":
                 # one line per view and pass; views whose maps exist are skipped silently
+                # with several GPU jobs the views start out of order, so count them
                 self.views += 1
                 total = n * self.passes
                 self.fraction = min(1.0, (self.views - 1) / total)
+                done = (self.views - 1) % n + 1 if self.views <= total else n
                 which = "" if self.passes == 1 else (" (photometric)" if self.views <= n else " (geometric)")
-                self.message = f"depth map {k} of {n}{which}"
+                self.message = f"depth map {done} of {n}{which}"
             else:
                 self.fraction = min(1.0, (k - 1) / n)
                 self.message = f"{label} {k} of {n}"
@@ -125,6 +127,7 @@ class ColmapRunner:
         log_fh = open(self.log_path, "a", encoding="utf-8") if self.log_path else None
         tracker = self._tracker
         lo, hi = self._span
+        lock = threading.Lock()
         try:
             if log_fh:
                 log_fh.write("\n$ " + " ".join(args) + "\n")
@@ -134,11 +137,13 @@ class ColmapRunner:
 
             def read():
                 for line in proc.stdout:
-                    if log_fh:
-                        log_fh.write(line)
+                    with lock:
+                        if log_fh and not log_fh.closed:
+                            log_fh.write(line)
                     tracker.feed(line)
-                if log_fh:
-                    log_fh.flush()
+                with lock:
+                    if log_fh and not log_fh.closed:
+                        log_fh.flush()
 
             reader = threading.Thread(target=read, name="colmap-output", daemon=True)
             reader.start()
@@ -166,7 +171,9 @@ class ColmapRunner:
             reader.join(5)
         finally:
             if log_fh:
-                log_fh.close()
+                # the reader may still run after a cancel; it stops writing once the file is closed
+                with lock:
+                    log_fh.close()
         if code != 0:
             raise ColmapError(f"colmap {args[1]} failed (exit {code}); see {self.log_path}")
         return ""
@@ -201,8 +208,12 @@ class ColmapRunner:
         return self.has_cuda() and self._gpus() > 0
 
     def __call__(self, cmd: str, required: dict[str, object], optional: dict[tuple[str, ...], object] | None = None,
-                 extra: dict[str, object] | None = None, span: tuple[float, float] = (0.0, 1.0)) -> None:
-        """Run one COLMAP step; ``span`` is the part of the stage's progress bar that it fills."""
+                 extra: dict[str, object] | None = None, span: tuple[float, float] = (0.0, 1.0),
+                 passes: int | None = None) -> None:
+        """Run one COLMAP step; ``span`` is the part of the stage's progress bar that it fills.
+
+        ``passes``: how often COLMAP prints the per-image lines (two for PatchMatch with the
+        geometric pass, unless the photometric maps already exist)."""
         args = [self.exe, cmd]
         for k, v in required.items():
             args += [f"--{k}", _fmt(v)]
@@ -220,7 +231,9 @@ class ColmapRunner:
         report_progress(span[0], f"COLMAP {cmd}")
         geom = any(names[0].endswith("geom_consistency") and v for names, v in (optional or {}).items())
         self._cmd, self._span = cmd, span
-        self._tracker = StepProgress(passes=2 if cmd == "patch_match_stereo" and geom else 1)
+        if passes is None:
+            passes = 2 if cmd == "patch_match_stereo" and geom else 1
+        self._tracker = StepProgress(passes=passes)
         started = time.monotonic()
         self._run(args, False)
         report_progress(span[1], f"COLMAP {cmd} done")

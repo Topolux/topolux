@@ -30,13 +30,15 @@ FOLDER_FIELDS = {("project", "images"), ("project", "workdir")}
 # shown first, under "Basic"; everything else goes under its own section
 BASIC = [("project", "name"), ("project", "images"), ("project", "workdir"), ("crs", "target"),
          ("positions", "source"), ("positions", "file"), ("control", "file"), ("control", "observations"),
-         ("dsm", "resolution"), ("ortho", "resolution"), ("mesh", "backend"), ("compute", "threads")]
+         ("dense", "preset"), ("dsm", "resolution"), ("ortho", "resolution"), ("mesh", "backend"),
+         ("compute", "threads")]
 
 BASIC_LABELS = {
     ("positions", "source"): "Camera positions", ("positions", "file"): "Positions file",
     ("control", "file"): "GCP file", ("control", "observations"): "GCP image points",
     ("dsm", "resolution"): "DSM resolution (m)", ("ortho", "resolution"): "Ortho resolution (m)",
-    ("mesh", "backend"): "Mesh type", ("compute", "threads"): "Threads (0 = all)", ("project", "name"): "Project name",
+    ("mesh", "backend"): "Mesh type", ("dense", "preset"): "Dense speed",
+    ("compute", "threads"): "Threads (0 = all)", ("project", "name"): "Project name",
 }
 
 SECTION_TITLES = {
@@ -142,6 +144,8 @@ def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
                 lits = [str(a) for t in typing.get_args(tp) if typing.get_origin(t) is Literal
                         for a in typing.get_args(t)]
                 spec.kind, spec.choices = "choice", (*lits, "true", "false")
+            elif tp is bool and optional:  # empty means "from the preset": a checkbox cannot show that
+                spec.kind, spec.choices = "choice", ("true", "false")
             elif tp is bool:
                 spec.kind = "bool"
             elif tp is int:

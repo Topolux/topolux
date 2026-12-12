@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.0
+
+Faster dense matching on laptops.
+
+- `[dense] preset`: `fast`, `balanced` (default) or `quality` sets the image
+  size from the camera, the PatchMatch iterations, window, samples and
+  source images, and the geometric pass. Every key can still be set on its
+  own; `resolution` sets the image size from the ground sampling distance.
+- `balanced` refines the photometric depth maps with a short geometric pass
+  (2 iterations) instead of running it from scratch.
+- View selection: depth maps only for the images needed so that every part
+  of the area is seen by enough of them; the other images still serve as
+  source images.
+- Several PatchMatch jobs per GPU, chosen from its free memory
+  (`[dense] workers`).
+- Depth maps of an earlier run are reused only when the settings and the
+  sparse model match, so a cancelled run resumes and a run with new settings
+  no longer picks up old maps.
+- `topolux bench-dense` times the presets on a few images of your project
+  and estimates the time for the whole block.
+- The dense stage records the time of undistortion, PatchMatch and fusion
+  in its metrics.
+- Fix: a cancelled COLMAP step could write to its log after it was closed.
+- New page: docs/dense.md.
+
 ## 1.2.0
 
 COLMAP comes with Topolux; nothing has to be installed by hand.

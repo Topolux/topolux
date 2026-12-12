@@ -48,6 +48,23 @@ def cmd_run(a) -> int:
     return 0
 
 
+def cmd_bench_dense(a) -> int:
+    from topolux.api import Project
+    from topolux.dense.bench import bench_dense, format_rows
+
+    project = Project(_config_path(a.config))
+    presets = [p.strip() for p in a.presets.split(",") if p.strip()]
+    bad = [p for p in presets if p not in ("fast", "balanced", "quality")]
+    if bad:
+        print(f"unknown preset: {', '.join(bad)} (use fast, balanced, quality)", file=sys.stderr)
+        return 2
+    rows = bench_dense(project, presets, a.views)
+    print(format_rows(rows))
+    print("est. min: PatchMatch time for the whole block from the time per depth map; "
+          "set [dense] preset = \"...\" in topolux.toml to use one")
+    return 0
+
+
 def cmd_status(a) -> int:
     from topolux.api import Project
 
@@ -356,6 +373,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--blend", type=float, help="seam blending distance in metres (default: overlap / 2)")
     s.add_argument("--threads", type=int)
     s.set_defaults(func=cmd_merge)
+
+    s = sub.add_parser("bench-dense", help="time the dense presets on a few images of a project")
+    s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
+    s.add_argument("--presets", default="fast,balanced,quality", help="comma separated (default: all three)")
+    s.add_argument("--views", type=int, default=6, help="depth maps to time per preset (default 6)")
+    s.set_defaults(func=cmd_bench_dense)
 
     s = sub.add_parser("plugins", help="list registered plugins")
     s.set_defaults(func=cmd_plugins)
