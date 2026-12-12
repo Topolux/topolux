@@ -208,7 +208,7 @@ def apply(app: QApplication, name: str = "dark") -> Colors:
     pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(c.muted))
     app.setPalette(pal)
     app.setFont(font(10))
-    app.setStyleSheet(style_sheet(c))
+    app.setStyleSheet(style_sheet(c) + _arrow_rule(c.muted))
     return c
 
 
@@ -226,3 +226,19 @@ def repolish(widget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
+
+
+def _arrow_rule(color: str) -> str:
+    """A chevron on every drop-down list, drawn from an SVG written to the temp folder."""
+    import tempfile
+    from pathlib import Path
+
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+           'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>')
+    p = Path(tempfile.gettempdir()) / f"topolux-arrow-{color.lstrip('#')}.svg"
+    try:
+        if not p.exists():
+            p.write_text(svg, encoding="utf-8")
+    except OSError:
+        return ""
+    return f"\nQComboBox::down-arrow {{ image: url(\"{p.as_posix()}\"); width: 12px; height: 12px; }}\n"

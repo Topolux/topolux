@@ -25,8 +25,10 @@ from PySide6.QtWidgets import (
 import topolux
 from topolux.gui import fields as F
 from topolux.gui import icons, presets, scan, theme
+from topolux.gui.crs import CrsPicker
+from topolux.gui.crs import describe as crs_describe
 from topolux.gui.i18n import number, tr
-from topolux.gui.project_page import CrsPicker, PathRow, crs_items
+from topolux.gui.project_page import PathRow, crs_items
 from topolux.gui.widgets import Card, ChoiceButton, ClickFrame, Switch, button, label
 
 STEPS = ("Photos", "Location", "Processing", "Save")
@@ -222,8 +224,8 @@ class NewProjectWizard(QDialog):
         lay.setSpacing(12)
         c = Card(tr("Coordinate system of the results"),
                  tr("Maps, surface models and point clouds come out in this system. Topolux suggests one from "
-                    "the photo positions; you can type any EPSG code."))
-        self.crs = CrsPicker()
+                    "the photo positions; More coordinate systems lists every EPSG system."))
+        self.crs = CrsPicker(title=tr("Coordinate system of the results"))
         c.add(self.crs)
         self.crs_note = label("", "muted", wrap=True)
         c.add(self.crs_note)
@@ -238,9 +240,14 @@ class NewProjectWizard(QDialog):
         self.gcp = PathRow(tr("CSV or TXT: name, X, Y, Z"), tr("Point files (*.csv *.txt);;All files (*)"))
         self.gcp.edited.connect(self._gcp_changed)
         form.addWidget(self.gcp, 0, 1)
-        form.addWidget(label(tr("Marks on the photos")), 1, 0)
+        self.gcp_crs_label = label(tr("System of the control points"))
+        form.addWidget(self.gcp_crs_label, 1, 0)
+        self.gcp_crs = CrsPicker(none_text=tr("Same as the output system"), title=tr("System of the control points"))
+        self.gcp_crs.picked.connect(self._gcp_crs_picked)
+        form.addWidget(self.gcp_crs, 1, 1)
+        form.addWidget(label(tr("Marks on the photos")), 2, 0)
         self.obs = PathRow(tr("CSV: point, photo, column, row"), tr("Point files (*.csv *.txt);;All files (*)"))
-        form.addWidget(self.obs, 1, 1)
+        form.addWidget(self.obs, 2, 1)
         form.setColumnStretch(1, 1)
         g.add(form)
         self.gcp_found = label("", "ok", wrap=True)
@@ -411,8 +418,17 @@ class NewProjectWizard(QDialog):
         else:
             note = tr("The photos have no GPS, so Topolux cannot suggest one. With control points, pick their "
                       "coordinate system.")
-        self.crs.fill(items, items[0][0])
+        self.crs.fill(items, items[0][0], s.lat, s.lon)
         self.crs_note.setText(note)
+        has_gcp = bool(self.gcp.edit.text().strip())
+        gitems = [(None, "")] + ([(cc, crs_describe(cc))] if cc else [])
+        gitems += [(c, crs_describe(c)) for c, _ in crs_items(s.lat, s.lon) if c]
+        self.gcp_crs.fill(gitems, cc, s.lat, s.lon)
+        for w in (self.gcp_crs, self.gcp_crs_label):
+            w.setVisible(has_gcp)
+
+    def _gcp_crs_picked(self, code):
+        self.control_crs = code
 
     def _gcp_changed(self, path):
         p = None if path is None else (path if Path(path).is_absolute() else self.gcp.base / path)

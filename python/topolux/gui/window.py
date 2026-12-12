@@ -228,7 +228,7 @@ class MainWindow(QMainWindow):
         s = QSettings("Topolux", "topolux")
         m.addSection(tr("Theme"))
         g = QActionGroup(m)
-        cur = s.value("theme", "dark")
+        cur = s.value("theme", "auto")
         for key, text in (("dark", tr("Dark")), ("light", tr("Light")), ("auto", tr("Same as the system"))):
             a = m.addAction(text)
             a.setCheckable(True)

@@ -62,8 +62,8 @@ TR: dict[str, str] = {
         "Burada ya da komut satırında hazırlanmış bir topolux.toml açın.",
     "A small made-up drone survey with control points, ready in under a minute.":
         "Yer kontrol noktalı küçük, yapay bir drone uçuşu; bir dakikadan kısa sürede hazır.",
-    "Drone photos to maps, surface models and 3D, on your own computer.":
-        "Drone fotoğraflarından harita, yüzey modeli ve 3B, kendi bilgisayarınızda.",
+    "Photos to maps, surface models and 3D models, on your own computer.":
+        "Fotoğraflardan harita, yüzey modeli ve 3B model, kendi bilgisayarınızda.",
     "Recent projects": "Son projeler",
     "Projects you open or create show here.": "Açtığınız ya da oluşturduğunuz projeler burada görünür.",
     "Documentation": "Belgeler",
@@ -85,7 +85,6 @@ TR: dict[str, str] = {
         "Gerekmeyenleri kapatın; işlem hızlanır.",
     "Coordinates and ground control": "Koordinatlar ve yer kontrol",
     "Output coordinate system": "Çıktı koordinat sistemi",
-    "e.g. EPSG:5254": "örn. EPSG:5254",
     "Control points file": "Kontrol noktası dosyası",
     "Marks on the photos": "Fotoğraflardaki işaretler",
     "CSV or TXT: name, X, Y, Z (optional)": "CSV ya da TXT: ad, X, Y, Z (isteğe bağlı)",
@@ -113,9 +112,9 @@ TR: dict[str, str] = {
     "File set": "Dosya seçili",
     "{g} control, {c} check  ·  {f}": "{g} kontrol, {c} denetim  ·  {f}",
     "Optional; improves absolute accuracy": "İsteğe bağlı; mutlak doğruluğu artırır",
-    "The control points look like {g}, but they are read as {u}. Set their system under All settings, "
-    "Ground control.": "Kontrol noktaları {g} sisteminde görünüyor ama {u} olarak okunuyor. Sistemlerini "
-                       "Tüm ayarlar, Yer kontrol altında belirleyin.",
+    "The control points look like {g}, but they are read as {u}. Pick their system under System of the "
+    "control points.": "Kontrol noktaları {g} sisteminde görünüyor ama {u} olarak okunuyor. Sistemlerini "
+                       "Kontrol noktalarının sistemi alanından seçin.",
     "Back": "Geri",
     "Options": "Seçenekler",
     "Project file": "Proje dosyası",
@@ -276,9 +275,9 @@ TR: dict[str, str] = {
     "none found": "bulunamadı",
     "Coordinate system of the results": "Sonuçların koordinat sistemi",
     "Maps, surface models and point clouds come out in this system. Topolux suggests one from the photo "
-    "positions; you can type any EPSG code.":
+    "positions; More coordinate systems lists every EPSG system.":
         "Haritalar, yüzey modelleri ve nokta bulutları bu sistemde üretilir. Topolux fotoğraf konumlarından "
-        "bir öneri yapar; dilediğiniz EPSG kodunu yazabilirsiniz.",
+        "bir öneri yapar; Diğer koordinat sistemleri tüm EPSG sistemlerini listeler.",
     "Ground control points (optional)": "Yer kontrol noktaları (isteğe bağlı)",
     "Surveyed points that are visible in the photos. They tie the results to the ground with centimetre "
     "accuracy. You can also add them later.":
@@ -313,6 +312,37 @@ TR: dict[str, str] = {
     "{f} already has a project. Replace it with this new one?":
         "{f} içinde zaten bir proje var. Yenisiyle değiştirilsin mi?",
     "Could not create the project:\n{e}": "Proje oluşturulamadı:\n{e}",
+    # coordinate system picker
+    "All": "Tümü",
+    "Projected": "Projeksiyonlu",
+    "Geographic": "Coğrafi",
+    "Geographic 3D": "Coğrafi 3B",
+    "With heights": "Yükseklikli",
+    "Search by name, EPSG code or country, e.g. TUREF 30, 5254, Türkiye":
+        "Ad, EPSG kodu ya da ülkeyle arayın, örn. TUREF 30, 5254, Türkiye",
+    "Only systems used at the photo location": "Yalnızca fotoğrafların bulunduğu yerde kullanılan sistemler",
+    "Other system (WKT or PROJ text)": "Başka bir sistem (WKT ya da PROJ metni)",
+    "Use this": "Bunu kullan",
+    "Select": "Seç",
+    "Suggested for this area": "Bu alan için önerilenler",
+    "Common systems": "Sık kullanılanlar",
+    "All coordinate systems": "Tüm koordinat sistemleri",
+    "Search results": "Arama sonuçları",
+    "{n} coordinate systems": "{n} koordinat sistemi",
+    "No coordinate system matches the search.": "Aramaya uyan koordinat sistemi yok.",
+    "The list needs pyproj: pip install pyproj": "Liste için pyproj gerekir: pip install pyproj",
+    "Topolux picks the UTM zone of the photo location.": "Topolux fotoğrafların bulunduğu UTM dilimini seçer.",
+    "Used in: {a}": "Kullanıldığı yer: {a}",
+    "The photos are outside the area of this system.": "Fotoğraflar bu sistemin kullanım alanının dışında.",
+    "Heights in this system need its geoid model; PROJ downloads it when the network is enabled "
+    "(PROJ_NETWORK=ON).": "Bu sistemdeki yükseklikler için jeoit modeli gerekir; ağ erişimi açıkken "
+                          "(PROJ_NETWORK=ON) PROJ onu indirir.",
+    "Maps in degrees are hard to measure on; a projected system is usually better.":
+        "Derece cinsinden haritalarda ölçü almak zordur; genellikle projeksiyonlu bir sistem daha iyidir.",
+    "Not a coordinate system: {e}": "Koordinat sistemi değil: {e}",
+    "More coordinate systems…": "Diğer koordinat sistemleri…",
+    "System of the control points": "Kontrol noktalarının sistemi",
+    "Same as the output system": "Çıktı sistemiyle aynı",
     # survey warnings
     "No photos (JPG, TIFF or PNG) in this folder.": "Bu klasörde fotoğraf (JPG, TIFF ya da PNG) yok.",
     "Fewer than 5 photos: a 3D model needs overlapping photos of the same area.":

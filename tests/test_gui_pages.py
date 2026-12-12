@@ -232,3 +232,56 @@ def test_wizard_creates_project(qapp, sample, tmp_path):
     assert w.project_path == tmp_path / "wiz" / "topolux.toml" and not w.start_now
     proj = topolux.Project(w.project_path)
     assert proj.config.control.file is not None
+
+
+def test_crs_search_and_regional():
+    pytest.importorskip("pyproj")
+    pytest.importorskip("PySide6")
+    from topolux.gui import crs
+
+    assert len(crs.database()) > 5000
+    assert crs.search("5254")[0].code == "EPSG:5254"
+    assert "EPSG:5254" in [e.code for e in crs.search("turef tm30")]
+    assert "EPSG:5254" in [e.code for e in crs.search("TÜRKİYE", "projected")]
+    here = crs.search("", "projected", 41.0, 29.0, here_only=True)
+    assert "EPSG:5254" in [e.code for e in here] and "EPSG:2154" not in [e.code for e in here]
+    reg = crs.regional(41.0, 29.0)
+    assert reg[0] == "EPSG:5254" and {f"EPSG:{c}" for c in range(5253, 5260)} <= set(reg)
+    assert "EPSG:32635" in reg and "EPSG:2320" in reg and "EPSG:4326" in reg
+    assert crs.covers(crs.entry("EPSG:5254"), 41.0, 29.5)
+    assert crs.describe("EPSG:5254") == "TUREF / TM30 (EPSG:5254)"
+
+
+def test_crs_dialog_and_picker(qapp):
+    pytest.importorskip("pyproj")
+    from topolux.gui.crs import MORE, CrsDialog, CrsPicker
+
+    dlg = CrsDialog(None, "EPSG:5254", 41.0, 29.0)
+    assert dlg.code == "EPSG:5254" and dlg.list.currentItem().data(0x0100) == "EPSG:5254"
+    dlg.search_box.setText("ED50 TM30")
+    dlg._refresh()
+    dlg.accept()
+    assert dlg.code == "EPSG:2320"
+    dlg = CrsDialog(None, None, 41.0, 29.0)
+    from pyproj import CRS
+
+    dlg.custom.setText(CRS.from_epsg(32635).to_wkt())
+    dlg._use_custom()
+    assert dlg.code == "EPSG:32635"  # a WKT of a known system becomes its code
+    proj = "+proj=tmerc +lat_0=0 +lon_0=30.5 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs"
+    dlg = CrsDialog(None, None, 41.0, 29.0)
+    dlg.custom.setText(proj)
+    dlg._use_custom()
+    assert dlg.code == proj
+    dlg = CrsDialog(None, None)
+    dlg.custom.setText("not a system")
+    dlg._use_custom()
+    assert dlg.code is None and dlg.custom_msg.text()
+
+    p = CrsPicker(none_text="Same")
+    got = []
+    p.picked.connect(got.append)
+    p.fill([("EPSG:5254", "TUREF")], None, 41.0, 29.0)
+    assert p.findData(MORE) >= 0 and p.findData(None) >= 0 and p.value() is None
+    p.setValue("EPSG:2320")
+    assert got == ["EPSG:2320"] and p.currentData() == "EPSG:2320"

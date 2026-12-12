@@ -26,14 +26,31 @@ passed to `topolux-gui` starts the wizard.
    background: camera, image size, GPS positions (and RTK fix) and flight
    height, and warns about photos without GPS or from several cameras.
 2. **Location:** the coordinate system of the results. Topolux suggests one
-   from the photo positions (UTM, and TUREF TM zones in Türkiye); any EPSG
-   code can be typed. A `gcp.csv` and `gcp_obs.csv` next to the photos are
+   from the photo positions (UTM, and TUREF TM zones in Türkiye) and lists
+   the usual systems of the area; **More coordinate systems** opens the whole
+   EPSG list (below). A `gcp.csv` and `gcp_obs.csv` next to the photos are
    found by themselves, and the coordinate system of the control points is
-   recognised by checking which system puts them under the photos.
+   recognised by checking which system puts them under the photos; it can be
+   changed under **System of the control points**.
 3. **Processing:** quality (Fast, Balanced, High quality) and the outputs to
    make. Fewer outputs and a lower quality finish sooner.
 4. **Save:** project name and folder (the photos stay where they are), and
    whether to start right away.
+
+## Coordinate systems
+
+![Coordinate system list](assets/gui-crs.png)
+
+Every coordinate system of the EPSG database (from PROJ, about 6 700) can be
+picked from a list: search by name, code or country (`TUREF 30`, `5254`,
+`Türkiye`), filter projected, geographic or with heights, and keep only the
+systems used at the photo location. The systems suggested for the area come
+first; in Türkiye these are TUREF TM27 to TM45, TUREF 3-degree Gauss-Krüger,
+ED50 TM and UTM, and WGS 84 / UTM 35N to 38N. The side panel shows where a
+system is used, with the photo location on a small map. A system that is not
+in the list can be given as WKT or PROJ text. Systems with heights need
+their geoid model, which PROJ downloads when its network access is on
+(`PROJ_NETWORK=ON`).
 
 ## Project
 

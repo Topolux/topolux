@@ -11,7 +11,6 @@ from PySide6.QtCore import QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QComboBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -27,6 +26,8 @@ from PySide6.QtWidgets import (
 from topolux.core.config import Config, dump_config
 from topolux.gui import fields as F
 from topolux.gui import presets, scan, theme
+from topolux.gui.crs import CrsPicker
+from topolux.gui.crs import describe as crs_describe
 from topolux.gui.i18n import number, tr
 from topolux.gui.settings import SettingsPanel
 from topolux.gui.widgets import Card, Chip, ChoiceButton, StatCard, Switch, button, label
@@ -61,58 +62,6 @@ def crs_items(lat=None, lon=None, current: str | None = None) -> list[tuple[str 
     if all(c is not None for c, _ in items):
         items.append((None, tr("Automatic (UTM zone of the area)")))
     return items
-
-
-class CrsPicker(QComboBox):
-    """Editable combo: pick a suggestion or type any EPSG code."""
-
-    picked = Signal(object)  # str | None
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setEditable(True)
-        self.setInsertPolicy(QComboBox.NoInsert)
-        self.lineEdit().setPlaceholderText(tr("e.g. EPSG:5254"))
-        self.activated.connect(self._activated)
-        self.lineEdit().editingFinished.connect(self._typed)
-        self.setMinimumWidth(320)
-        self._value: str | None = None
-
-    def fill(self, items, value: str | None):
-        self.blockSignals(True)
-        self.clear()
-        for code, text in items:
-            self.addItem(text, code)
-        self._value = value
-        i = self.findData(value)
-        self.setCurrentIndex(max(i, 0))
-        if i < 0 and value:
-            self.setEditText(value)
-        self.blockSignals(False)
-
-    def value(self):
-        return self._value
-
-    def _activated(self, i):
-        self._set(self.itemData(i))
-
-    def _typed(self):
-        text = self.currentText().strip()
-        i = self.findText(text)
-        if i >= 0:
-            return self._set(self.itemData(i))
-        if not text:
-            return self._set(None)
-        try:
-            code = scan.normalise_crs(text)
-        except ValueError:
-            return
-        self._set(code)
-
-    def _set(self, code):
-        if code != self._value:
-            self._value = code
-            self.picked.emit(code)
 
 
 class PathRow(QWidget):
@@ -238,7 +187,7 @@ class OverviewView(QWidget):
         form.setHorizontalSpacing(14)
         form.setVerticalSpacing(10)
         form.addWidget(label(tr("Output coordinate system")), 0, 0)
-        self.crs = CrsPicker()
+        self.crs = CrsPicker(title=tr("Output coordinate system"))
         self.crs.picked.connect(lambda v: self.edited.emit("crs.target", v))
         form.addWidget(self.crs, 0, 1)
         self.crs_hint = label("", "muted", wrap=True)
@@ -247,11 +196,17 @@ class OverviewView(QWidget):
         self.gcp = PathRow(tr("CSV or TXT: name, X, Y, Z (optional)"), tr("Point files (*.csv *.txt);;All files (*)"))
         self.gcp.edited.connect(lambda v: self.edited.emit("control.file", v))
         form.addWidget(self.gcp, 2, 1)
-        form.addWidget(label(tr("Marks on the photos")), 3, 0)
+        self.gcp_crs_label = label(tr("System of the control points"))
+        form.addWidget(self.gcp_crs_label, 3, 0)
+        self.gcp_crs = CrsPicker(none_text=tr("Same as the output system"),
+                                 title=tr("System of the control points"))
+        self.gcp_crs.picked.connect(lambda v: self.edited.emit("control.crs", v))
+        form.addWidget(self.gcp_crs, 3, 1)
+        form.addWidget(label(tr("Marks on the photos")), 4, 0)
         self.obs = PathRow(tr("CSV: point, photo, column, row (optional)"),
                            tr("Point files (*.csv *.txt);;All files (*)"))
         self.obs.edited.connect(lambda v: self.edited.emit("control.observations", v))
-        form.addWidget(self.obs, 3, 1)
+        form.addWidget(self.obs, 4, 1)
         form.setColumnStretch(1, 1)
         cc.add(form)
         lay.addWidget(cc)
@@ -277,7 +232,13 @@ class OverviewView(QWidget):
             s.blockSignals(False)
         lat = survey.lat if survey else None
         lon = survey.lon if survey else None
-        self.crs.fill(crs_items(lat, lon, cfg.crs.target), cfg.crs.target)
+        self.crs.fill(crs_items(lat, lon, cfg.crs.target), cfg.crs.target, lat, lon)
+        guess = getattr(survey, "control_crs", None) if cfg.control.file else None
+        gitems = [(None, "")] + ([(guess, crs_describe(guess))] if guess else [])
+        gitems += [(c, crs_describe(c)) for c, _ in crs_items(lat, lon) if c]
+        self.gcp_crs.fill(gitems, cfg.control.crs, lat, lon)
+        for w in (self.gcp_crs, self.gcp_crs_label):
+            w.setVisible(bool(cfg.control.file))
         name = scan.crs_name(cfg.crs.target) if cfg.crs.target else None
         self.c_crs.set(cfg.crs.target or tr("Automatic"),
                        name or (tr("UTM zone of the area") if not cfg.crs.target else ""))
@@ -320,8 +281,8 @@ class OverviewView(QWidget):
         used = cfg.control.crs or cfg.crs.target
         guess = getattr(s, "control_crs", None) if cfg.control.file else None
         if guess and used and guess != used:
-            warns.append(tr("The control points look like {g}, but they are read as {u}. Set their system under "
-                            "All settings, Ground control.", g=guess, u=used))
+            warns.append(tr("The control points look like {g}, but they are read as {u}. Pick their system under "
+                            "System of the control points.", g=guess, u=used))
         self.notes.setVisible(bool(warns))
         self.notes.setText("\n".join("• " + w for w in warns))
 

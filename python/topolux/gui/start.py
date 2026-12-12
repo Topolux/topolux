@@ -166,7 +166,7 @@ class StartPage(QWidget):
         col = QVBoxLayout()
         col.setSpacing(2)
         col.addWidget(label("Topolux", "display"))
-        col.addWidget(label(tr("Drone photos to maps, surface models and 3D, on your own computer."), "muted"))
+        col.addWidget(label(tr("Photos to maps, surface models and 3D models, on your own computer."), "muted"))
         hero.addLayout(col, 1)
         lay.addLayout(hero)
         lay.addSpacing(6)

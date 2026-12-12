@@ -29,7 +29,7 @@ def main(argv=None) -> int:
     app.setApplicationDisplayName("Topolux")
     s = QSettings("Topolux", "topolux")
     i18n.set_language(s.value("language", "auto"))
-    theme.apply(app, s.value("theme", "dark"))
+    theme.apply(app, s.value("theme", "auto"))
     app.setWindowIcon(icons.app_icon())
     from topolux.gui.window import MainWindow
 
@@ -38,6 +38,13 @@ def main(argv=None) -> int:
     win = MainWindow(target if target and (target.suffix == ".toml" or (target / "topolux.toml").exists())
                      else None)
     win.show()
+    if "--self-test" in argv:  # used by the installer builds: open the window, then quit
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(1500, app.quit)
+        code = app.exec()
+        print("topolux-gui self-test ok")
+        return code
     if target and target.is_dir() and not (target / "topolux.toml").exists():
         from PySide6.QtCore import QTimer
 

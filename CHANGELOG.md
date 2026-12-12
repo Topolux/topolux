@@ -20,6 +20,11 @@ A new desktop interface, in English and Turkish.
   class, depth shading).
 - Results page with alignment, reprojection, control and check point errors,
   ground sample distance, area, warnings and output files.
+- Coordinate systems are picked from a list: the systems of the area first
+  (TUREF TM, ED50 and UTM zones in Türkiye), then the whole EPSG database,
+  searchable by name, code or country, with the area of use on a small map;
+  WKT or PROJ text for anything else. The same list for the output system
+  and the system of the control points.
 - Dark and light themes, English and Turkish (View menu; the first start
   follows the system).
 - `topolux-gui <photo folder>` opens the wizard for that folder.
