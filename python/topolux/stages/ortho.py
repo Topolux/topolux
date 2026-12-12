@@ -27,7 +27,7 @@ def load_grid(path):
 class OrthoStage(BaseStage):
     name = "ortho"
     version = "1"
-    requires = ("georef", "dsm_grid")
+    requires = ("oriented", "dsm_grid")
     provides = ("ortho",)
     config_sections = ("ortho",)
 
@@ -36,7 +36,7 @@ class OrthoStage(BaseStage):
 
     def run(self, ctx):
         cfg = ctx.config
-        recon = Reconstruction.load(ctx.artifact("georef"))
+        recon = Reconstruction.load(ctx.artifact("oriented"))
         grid, spec = load_grid(ctx.artifact("dsm_grid"))
         o = cfg.ortho
         res = build_ortho(recon, grid, spec, o.resolution, cfg.image_dir, o.image_scale, o.edge_margin,

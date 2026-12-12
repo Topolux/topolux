@@ -51,9 +51,10 @@ code { font-size:13px; }
 
 <h2>Georeferencing</h2>
 <table>
-  <tr><th>Method</th><td>{{ georef.get('method', 'none') }}</td></tr>
+  {% set g0 = georef.get('georef', {}) %}
+  <tr><th>Method</th><td>{{ g0.get('method') ~ ' + bundle adjustment' if georef.get('adjusted') else georef.get('method', 'none') }}</td></tr>
   <tr><th>Coordinate system</th><td>{{ georef.get('target_crs') or 'arbitrary (not georeferenced)' }}</td></tr>
-  <tr><th>Scale of SfM model</th><td>{{ georef.get('scale') | num(6) }}</td></tr>
+  <tr><th>Scale of SfM model</th><td>{{ (g0.get('scale') if georef.get('adjusted') else georef.get('scale')) | num(6) }}</td></tr>
 </table>
 
 {% macro stats_table(title, s) -%}
@@ -74,6 +75,22 @@ code { font-size:13px; }
 {% for r in georef[role] %}<tr><td>{{ r.name }}</td><td>{{ r.dx | num }}</td><td>{{ r.dy | num }}</td><td>{{ r.dz | num }}</td><td>{{ r.views }}</td><td>{{ r.reproj_px | num(2) }}</td></tr>{% endfor %}
 </table>
 {% endif %}{% endfor %}
+
+{% if georef.get('adjusted') %}
+<h2>Bundle adjustment</h2>
+{% set rp = georef.get('reprojection_px', {}) %}{% set ob = georef.get('observations', {}) %}
+<table>
+  <tr><th>Reprojection error RMS / median (px)</th><td>{{ rp.get('rms') | num(3) }} / {{ rp.get('median') | num(3) }}</td></tr>
+  <tr><th>Observations used / dropped</th><td>{{ (ob.get('total', 0) - ob.get('dropped', 0)) }} / {{ ob.get('dropped', 0) }}</td></tr>
+  {% for r in georef.get('rounds', []) %}<tr><th>Round {{ loop.index }}</th><td>{{ r.iterations }} iterations, {{ r.solver }} ({{ r.backend }}), {{ r.termination }}, {{ r.seconds | num(2) }} s</td></tr>{% endfor %}
+</table>
+{% if georef.get('intrinsics') %}
+<h3>Self-calibration</h3>
+<table><tr><th>Camera</th><th></th><th>fx</th><th>fy</th><th>cx</th><th>cy</th><th>k1</th><th>k2</th><th>k3</th><th>p1</th><th>p2</th></tr>
+{% for c in georef.intrinsics %}{% for tag in ('before', 'after') %}<tr><td>{{ c.label if tag == 'before' else '' }}</td><td>{{ tag }}</td>{% for k in ('fx', 'fy', 'cx', 'cy') %}<td>{{ c[tag][k] | num(2) }}</td>{% endfor %}{% for k in ('k1', 'k2', 'k3', 'p1', 'p2') %}<td>{{ c[tag][k] | num(5) }}</td>{% endfor %}</tr>{% endfor %}{% endfor %}
+</table>
+{% endif %}
+{% endif %}
 
 <h2>Cameras</h2>
 <table><tr><th>Camera</th><th>Model</th><th>Size</th><th>Images</th><th>fx</th><th>fy</th><th>cx</th><th>cy</th><th>k1</th><th>k2</th><th>p1</th><th>p2</th></tr>

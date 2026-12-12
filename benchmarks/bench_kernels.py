@@ -9,7 +9,6 @@ import argparse
 import time
 
 import numpy as np
-
 from topolux import accel
 from topolux.accel import _numpy
 

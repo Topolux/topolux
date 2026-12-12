@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 class DsmStage(BaseStage):
     name = "dsm"
     version = "1"
-    requires = ("georef",)
+    requires = ("oriented",)
     optional_requires = ("dense_cloud",)
     provides = ("dsm", "dsm_grid")
     config_sections = ("dsm",)
@@ -31,7 +31,7 @@ class DsmStage(BaseStage):
 
     def run(self, ctx):
         cfg = ctx.config.dsm
-        recon = Reconstruction.load(ctx.artifact("georef"))
+        recon = Reconstruction.load(ctx.artifact("oriented"))
         source = "sparse"
         xyz = recon.points
         if cfg.source == "dense" and ctx.has("dense_cloud"):

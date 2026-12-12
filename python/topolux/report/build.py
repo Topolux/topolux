@@ -34,8 +34,8 @@ def collect(ctx) -> dict:
     """Everything the report shows, as plain JSON-ready data."""
     cfg = ctx.config
     manifest = _load_json(ctx.workdir / "manifest.json")
-    acc = _load_json(ctx.artifact("accuracy"))
-    recon = Reconstruction.load(ctx.artifact("georef"))
+    acc = _load_json(ctx.artifact("accuracy_final"))
+    recon = Reconstruction.load(ctx.artifact("oriented"))
     m = ctx.metrics
     data: dict = {
         "project": cfg.project.name,

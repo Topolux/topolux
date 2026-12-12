@@ -27,6 +27,7 @@ if(TOPOLUX_BUILD_CORE)
 
   nanobind_add_module(_core NB_STATIC
     cpp/bindings/module.cpp
+    cpp/ba/ba.cpp
     cpp/dsm/rasterize.cpp
     cpp/ortho/ortho.cpp)
   if(TOPOLUX_WITH_OPENMP)

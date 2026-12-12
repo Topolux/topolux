@@ -1,0 +1,65 @@
+"""Adjustment stage: bundle adjustment with self-calibration and constraints."""
+
+from __future__ import annotations
+
+import logging
+
+from topolux.ba import AdjustSettings, BundleOptions, adjust
+from topolux.core.model import ControlSet, Reconstruction
+from topolux.core.pipeline import BaseStage
+from topolux.core.registry import STAGES
+from topolux.stages._util import read_json, write_json
+
+log = logging.getLogger(__name__)
+
+
+def settings_from_config(cfg) -> AdjustSettings:
+    a = cfg.adjust
+    opts = BundleOptions(max_iterations=a.max_iterations, huber=a.huber, dense_max_dim=a.dense_max_dim)
+    return AdjustSettings(tuple(a.refine_intrinsics), a.use_positions, a.observation_sigma_px, a.gcp_sigma_px,
+                          a.outlier_px, a.position_outlier_sigma, a.rounds, opts)
+
+
+@STAGES.register("adjust")
+class AdjustStage(BaseStage):
+    """Refines poses, intrinsics and points of the georeferenced model.
+
+    Provides ``oriented`` (the final model) and ``accuracy_final``. With
+    ``adjust.enabled = false`` both point to the georef stage's results.
+    """
+
+    name = "adjust"
+    version = "1"
+    requires = ("georef", "accuracy")
+    optional_requires = ("control",)
+    provides = ("oriented", "accuracy_final")
+    config_sections = ("adjust",)
+
+    def run(self, ctx):
+        cfg = ctx.config
+        if not cfg.adjust.enabled:
+            ctx.metrics[self.name] = {"enabled": False}
+            return {"oriented": ctx.artifact("georef"), "accuracy_final": ctx.artifact("accuracy")}
+        recon = Reconstruction.load(ctx.artifact("georef"))
+        acc0 = read_json(ctx.artifact("accuracy"))
+        control = ControlSet.load(ctx.artifact("control")) if ctx.has("control") else None
+        inliers = {r["image"]: bool(r["inlier"]) for r in acc0.get("camera_residuals", [])}
+        res = adjust(recon, control, settings_from_config(cfg), inliers or None)
+        out = ctx.stage_dir(self.name)
+        model = out / "model"
+        res.recon.save(model)
+        report = dict(res.report)
+        report["georef"] = {k: acc0[k] for k in ("method", "scale", "transform") if k in acc0}
+        report["frame"] = res.recon.frame.to_dict()
+        report["adjusted"] = True
+        acc = write_json(out / "accuracy.json", report)
+        last = report["rounds"][-1]
+        ctx.metrics[self.name] = {
+            "enabled": True, "solver": last["solver"], "backend": last.get("backend"),
+            "iterations": sum(r["iterations"] for r in report["rounds"]),
+            "seconds": sum(r["seconds"] for r in report["rounds"]),
+            "reprojection_rms_px": report["reprojection_px"].get("rms"),
+            **{k: report[k] for k in ("camera_positions", "gcp_stats", "cp_stats") if k in report},
+        }
+        log.info("bundle adjustment done: reprojection RMS %.3f px", report["reprojection_px"].get("rms", 0.0))
+        return {"oriented": model, "accuracy_final": acc}

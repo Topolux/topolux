@@ -78,6 +78,24 @@ class GeorefSection(_Section):
     ransac_iterations: int = 500
 
 
+class AdjustSection(_Section):
+    # Bundle adjustment after georeferencing. Disabled, the similarity
+    # transform of the georef stage is the final orientation.
+    enabled: bool = True
+    # intrinsics to refine: fx fy cx cy k1 k2 p1 p2 k3, or groups f, pp,
+    # radial, tangential, all, none
+    refine_intrinsics: list[str] = Field(default_factory=lambda: ["f", "pp", "k1", "k2", "k3", "p1", "p2"])
+    use_positions: bool = True  # camera positions (GNSS/RTK) as weighted constraints
+    observation_sigma_px: float = 1.0  # tie point measurement sigma
+    gcp_sigma_px: float = 0.5  # GCP image measurement sigma
+    huber: float = 2.0  # robust loss threshold in sigma units; 0 = plain least squares
+    outlier_px: float = 4.0  # tie observations above this many sigma are dropped between rounds
+    position_outlier_sigma: float = 5.0  # camera positions off by more sigma are switched off
+    rounds: int = 2
+    max_iterations: int = 50
+    dense_max_dim: int = 1500  # camera parameters solved with dense Cholesky; more uses PCG
+
+
 class DenseSection(_Section):
     enabled: bool = True
     # "auto": COLMAP PatchMatch when COLMAP has CUDA, otherwise the sparse cloud;
@@ -126,6 +144,7 @@ class Config(_Section):
     control: ControlSection = Field(default_factory=ControlSection)
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)
+    adjust: AdjustSection = Field(default_factory=AdjustSection)
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)

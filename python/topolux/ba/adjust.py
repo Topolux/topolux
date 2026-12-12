@@ -1,0 +1,359 @@
+"""Bundle adjustment of a georeferenced reconstruction.
+
+Builds a :class:`BundleProblem` from a :class:`Reconstruction`, camera
+position priors (GNSS/RTK) and ground control points, runs the solver in
+rounds that drop outlying observations and positions, and writes the
+result back together with an accuracy report.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from topolux.ba.problem import INTRINSIC_NAMES, BundleOptions, BundleProblem, solve
+from topolux.core.camera import CAMERA_MODELS, from_brown
+from topolux.core.model import Camera, ControlSet, Observations, Pose, Reconstruction
+from topolux.georef import crs as crsmod
+from topolux.georef.accuracy import residual_stats, summary
+from topolux.georef.triangulate import triangulate_control
+
+log = logging.getLogger(__name__)
+
+_GROUPS = {
+    "f": ("fx", "fy"),
+    "pp": ("cx", "cy"),
+    "radial": ("k1", "k2", "k3"),
+    "tangential": ("p1", "p2"),
+    "all": INTRINSIC_NAMES,
+    "none": (),
+}
+
+
+def intrinsic_mask(names) -> np.ndarray:
+    """Free-flags of the nine intrinsics from names and groups (f, pp, radial, ...)."""
+    free = set()
+    for n in names:
+        n = n.strip().lower()
+        if n in _GROUPS:
+            free.update(_GROUPS[n])
+        elif n in INTRINSIC_NAMES:
+            free.add(n)
+        else:
+            raise ValueError(f"unknown intrinsic parameter {n!r}; use {', '.join(INTRINSIC_NAMES)} or "
+                             f"{', '.join(_GROUPS)}")
+    return np.array([n in free for n in INTRINSIC_NAMES], np.uint8)
+
+
+@dataclass
+class AdjustSettings:
+    refine_intrinsics: tuple[str, ...] = ("f", "pp", "k1", "k2", "k3", "p1", "p2")
+    use_positions: bool = True
+    observation_sigma_px: float = 1.0
+    gcp_sigma_px: float = 0.5
+    outlier_px: float = 4.0  # observations with a larger error are dropped between rounds
+    position_outlier_sigma: float = 5.0  # positions further than this many sigma are switched off
+    rounds: int = 2
+    options: BundleOptions = field(default_factory=BundleOptions)
+
+
+@dataclass
+class AdjustResult:
+    recon: Reconstruction
+    report: dict
+
+
+@dataclass
+class _Layout:
+    image_ids: list[int]
+    cam_ids: list[int]
+    point_rows: np.ndarray  # recon point row of each problem point (-1 for control)
+    obs_image: np.ndarray   # image id per observation
+    obs_key: np.ndarray     # index of the keypoint in its image (-1 for control)
+    gcp_names: list[str]
+    gcp_first: int          # first problem point index of the GCPs
+
+
+def _upgrade_model(cam: Camera, brown: np.ndarray) -> Camera:
+    """Camera in the smallest COLMAP model that holds the refined Brown vector."""
+    b = np.asarray(brown, float)
+    if np.any(b[8:12] != 0):
+        model = "FULL_OPENCV"
+    elif np.any(b[4:8] != 0) or b[0] != b[1]:
+        model = "OPENCV"
+    else:
+        model = "PINHOLE"
+    if CAMERA_MODELS[cam.model] == CAMERA_MODELS[model]:
+        model = cam.model
+    return Camera(cam.id, model, cam.width, cam.height, from_brown(model, b), cam.label)
+
+
+def _control_in_frame(control: ControlSet, frame) -> dict[str, np.ndarray]:
+    names = list(control.points)
+    if not names:
+        return {}
+    xyz = np.array([control.points[n].xyz for n in names])
+    src = control.crs or frame.crs
+    if src and frame.crs and src != frame.crs:
+        xyz = crsmod.transform(xyz, src, frame.crs)
+    return dict(zip(names, xyz - np.asarray(frame.offset)))
+
+
+def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSettings,
+                  position_inliers: dict[str, bool] | None = None):
+    ids = recon.registered_ids
+    pose_index = {iid: k for k, iid in enumerate(ids)}
+    cam_ids = sorted({recon.images[i].camera_id for i in ids})
+    cam_index = {c: k for k, c in enumerate(cam_ids)}
+    R = np.array([recon.poses[i].R for i in ids])
+    t = np.array([recon.poses[i].t for i in ids])
+    intr = np.array([recon.cameras[c].brown for c in cam_ids])
+    pose_cam = np.array([cam_index[recon.images[i].camera_id] for i in ids], np.int32)
+
+    # tie point observations
+    obs_pose, obs_row, obs_uv, obs_img, obs_key = [], [], [], [], []
+    for iid in ids:
+        o = recon.observations.get(iid)
+        if o is None:
+            continue
+        keys = np.flatnonzero(o.point_ids >= 0)
+        rows = recon.point_index(o.point_ids[keys])
+        ok = rows >= 0
+        keys, rows = keys[ok], rows[ok]
+        obs_pose.append(np.full(len(keys), pose_index[iid], np.int32))
+        obs_row.append(rows)
+        obs_uv.append(o.xy[keys])
+        obs_img.append(np.full(len(keys), iid, np.int64))
+        obs_key.append(keys)
+    cat = lambda xs, shape, dt: np.concatenate(xs) if xs else np.zeros(shape, dt)  # noqa: E731
+    obs_pose = cat(obs_pose, 0, np.int32)
+    obs_row = cat(obs_row, 0, np.int64)
+    obs_uv = cat(obs_uv, (0, 2), float)
+    obs_img = cat(obs_img, 0, np.int64)
+    obs_key = cat(obs_key, 0, np.int64)
+    # points seen at least twice
+    counts = np.bincount(obs_row, minlength=len(recon.points))
+    used_rows = np.flatnonzero(counts >= 2)
+    remap = np.full(len(recon.points), -1, np.int64)
+    remap[used_rows] = np.arange(len(used_rows))
+    keep = remap[obs_row] >= 0
+    obs_pose, obs_uv, obs_img, obs_key = obs_pose[keep], obs_uv[keep], obs_img[keep], obs_key[keep]
+    obs_point = remap[obs_row[keep]].astype(np.int32)
+    obs_sigma = np.full(len(obs_pose), s.observation_sigma_px)
+    X = recon.points[used_rows]
+    point_rows = used_rows.copy()
+
+    # ground control points (role gcp) as points with a position prior
+    gcp_names: list[str] = []
+    gcp_first = len(X)
+    point_prior = np.full((len(X), 3), np.nan)
+    point_sigma = np.full((len(X), 3), np.nan)
+    if control is not None and control.points and recon.frame.is_georeferenced:
+        ctrl = _control_in_frame(control, recon.frame)
+        tri = triangulate_control(recon, control)
+        by_name = {recon.images[i].name: i for i in ids}
+        extra_X, extra_prior, extra_sigma = [], [], []
+        o_pose, o_point, o_uv, o_img = [], [], [], []
+        for name, (Xg, _, _) in tri.items():
+            cp = control.points[name]
+            if cp.role != "gcp":
+                continue
+            j = gcp_first + len(gcp_names)
+            gcp_names.append(name)
+            extra_X.append(Xg)
+            extra_prior.append(ctrl[name])
+            extra_sigma.append(cp.sigma)
+            for ob in control.observations_of(name):
+                iid = by_name.get(ob.image)
+                if iid is None:
+                    continue
+                o_pose.append(pose_index[iid])
+                o_point.append(j)
+                o_uv.append(ob.uv)
+                o_img.append(iid)
+        if gcp_names:
+            X = np.vstack([X, extra_X])
+            point_prior = np.vstack([point_prior, extra_prior])
+            point_sigma = np.vstack([point_sigma, extra_sigma])
+            point_rows = np.r_[point_rows, np.full(len(gcp_names), -1)]
+            obs_pose = np.r_[obs_pose, np.array(o_pose, np.int32)]
+            obs_point = np.r_[obs_point, np.array(o_point, np.int32)]
+            obs_uv = np.vstack([obs_uv, np.array(o_uv, float)])
+            obs_sigma = np.r_[obs_sigma, np.full(len(o_pose), s.gcp_sigma_px)]
+            obs_img = np.r_[obs_img, np.array(o_img, np.int64)]
+            obs_key = np.r_[obs_key, np.full(len(o_pose), -1)]
+
+    # camera position priors in the stored frame
+    center_prior = np.full((len(ids), 3), np.nan)
+    center_sigma = np.full((len(ids), 3), np.nan)
+    if s.use_positions and recon.frame.is_georeferenced:
+        pr = [(k, recon.images[i].prior) for k, i in enumerate(ids) if recon.images[i].prior is not None]
+        if pr:
+            llh = np.array([(p.lat, p.lon, p.h) for _, p in pr])
+            xyz = crsmod.transform(llh, "EPSG:4979", recon.frame.crs) - np.asarray(recon.frame.offset)
+            for (k, p), c in zip(pr, xyz):
+                if position_inliers is not None and not position_inliers.get(recon.images[ids[k]].name, True):
+                    continue
+                center_prior[k] = c
+                center_sigma[k] = p.sigma
+
+    intr_free = np.repeat(intrinsic_mask(s.refine_intrinsics)[None], len(cam_ids), axis=0)
+    pose_free = np.ones((len(ids), 6), np.uint8)
+    has_abs = np.isfinite(center_sigma).any() or len(gcp_names) > 0
+    if not has_abs and len(ids) >= 2:
+        # gauge: first pose fixed, scale fixed by the largest translation component of the second
+        pose_free[0] = 0
+        pose_free[1, 3 + int(np.argmax(np.abs(t[1] - t[0])))] = 0
+
+    prob = BundleProblem(R, t, intr, pose_cam, X, obs_pose, obs_point, obs_uv, obs_sigma,
+                         pose_free=pose_free, intr_free=intr_free, center_prior=center_prior,
+                         center_sigma=center_sigma, point_prior=point_prior, point_sigma=point_sigma)
+    layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first)
+    return prob, layout
+
+
+def _drop_observations(prob: BundleProblem, keep: np.ndarray) -> BundleProblem:
+    return BundleProblem(prob.R, prob.t, prob.intr, prob.pose_cam, prob.X, prob.obs_pose[keep],
+                         prob.obs_point[keep], prob.obs_uv[keep], prob.obs_sigma[keep], prob.pose_free,
+                         prob.intr_free, prob.point_free, prob.center_prior, prob.center_sigma,
+                         prob.point_prior, prob.point_sigma)
+
+
+def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: AdjustSettings | None = None,
+           position_inliers: dict[str, bool] | None = None, native: bool | None = None) -> AdjustResult:
+    s = settings or AdjustSettings()
+    prob, lay = build_problem(recon, control, s, position_inliers)
+    N, C, P, M = prob.sizes
+    if N < 2 or M == 0:
+        raise ValueError("bundle adjustment needs at least two registered images with tie points")
+    log.info("bundle adjustment: %d images, %d cameras, %d points, %d observations", N, C, P, M)
+    rounds = []
+    obs_keep = np.ones(M, bool)
+    pos_off: list[int] = []
+    cur = prob
+    result = None
+    for rnd in range(max(1, s.rounds)):
+        result = solve(cur, s.options, native=native)
+        sm = dict(result.summary)
+        sm.pop("trace", None)
+        rounds.append(sm)
+        log.info("round %d: cost %.6g -> %.6g in %d iterations (%s, %s)", rnd + 1, sm["initial_cost"],
+                 sm["final_cost"], sm["iterations"], sm["solver"], sm["termination"])
+        if rnd == max(1, s.rounds) - 1:
+            break
+        # outliers for the next round, starting from the adjusted state
+        err = result.errors
+        bad_obs = ~(err <= s.outlier_px * cur.obs_sigma)
+        new_prob = result.problem
+        changed = False
+        if bad_obs.any():
+            idx = np.flatnonzero(obs_keep)
+            obs_keep[idx[bad_obs]] = False
+            new_prob = _drop_observations(new_prob, ~bad_obs)
+            changed = True
+        c = new_prob.centers()
+        z = np.abs(c - new_prob.center_prior) / new_prob.center_sigma
+        bad_pos = np.nanmax(np.where(np.isfinite(z), z, 0.0), axis=1) > s.position_outlier_sigma
+        if bad_pos.any():
+            cp = new_prob.center_prior.copy()
+            cs = new_prob.center_sigma.copy()
+            cp[bad_pos] = np.nan
+            cs[bad_pos] = np.nan
+            pos_off.extend(int(k) for k in np.flatnonzero(bad_pos))
+            new_prob.center_prior, new_prob.center_sigma = cp, cs
+            changed = True
+        if not changed:
+            break
+        cur = new_prob
+    assert result is not None
+    out_p = result.problem
+    return AdjustResult(*_write_back(recon, control, prob, out_p, lay, obs_keep, result.errors, pos_off, rounds))
+
+
+def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_off, rounds):
+    poses = dict(recon.poses)
+    for k, iid in enumerate(lay.image_ids):
+        poses[iid] = Pose(p.R[k], p.t[k])
+    cameras = dict(recon.cameras)
+    intr_report = []
+    for k, cid in enumerate(lay.cam_ids):
+        before = recon.cameras[cid].brown
+        cam = _upgrade_model(recon.cameras[cid], p.intr[k])
+        cameras[cid] = cam
+        intr_report.append({"camera": cid, "label": recon.cameras[cid].label, "model": cam.model,
+                            "before": dict(zip(INTRINSIC_NAMES, map(float, before[:9]))),
+                            "after": dict(zip(INTRINSIC_NAMES, map(float, p.intr[k, :9])))})
+    points = recon.points.copy()
+    errs = recon.errors.astype(float).copy()
+    tie = lay.point_rows >= 0
+    rows = lay.point_rows[tie]
+    points[rows] = p.X[: len(rows)]
+    # per-point mean reprojection error of the kept observations
+    kept_point = prob0.obs_point[obs_keep]
+    tie_obs = kept_point < lay.gcp_first
+    e = np.where(np.isfinite(errors), errors, 0.0)
+    sums = np.bincount(kept_point[tie_obs], weights=e[tie_obs], minlength=len(p.X))
+    cnts = np.bincount(kept_point[tie_obs], minlength=len(p.X))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean_err = sums / cnts
+    errs[rows] = np.where(cnts[: len(rows)] > 0, mean_err[: len(rows)], errs[rows])
+    # drop outlier observations from the tracks
+    observations = {i: Observations(o.xy, o.point_ids.copy()) for i, o in recon.observations.items()}
+    dropped = ~obs_keep & (lay.obs_key >= 0)
+    for iid, key in zip(lay.obs_image[dropped], lay.obs_key[dropped]):
+        observations[int(iid)].point_ids[int(key)] = -1
+    out = Reconstruction(cameras, recon.images, poses, recon.point_ids.copy(), points, recon.colors.copy(),
+                         errs, observations, recon.frame)
+
+    rep: dict = {"method": "bundle_adjustment", "rounds": rounds, "intrinsics": intr_report,
+                 "target_crs": recon.frame.crs, "offset": list(recon.frame.offset)}
+    tie_err = errors[(prob0.obs_point[obs_keep] < lay.gcp_first)]
+    rep["reprojection_px"] = summary(tie_err)
+    rep["observations"] = {"total": int(len(obs_keep)), "dropped": int((~obs_keep).sum())}
+    # camera positions
+    c = p.centers()
+    rows_cam = []
+    has = np.isfinite(prob0.center_sigma).any(axis=1)
+    off_set = set(pos_off)
+    for k in np.flatnonzero(has):
+        d = c[k] - prob0.center_prior[k]
+        rows_cam.append({"image": recon.images[lay.image_ids[k]].name, "dx": float(d[0]), "dy": float(d[1]),
+                         "dz": float(d[2]), "inlier": k not in off_set})
+    if rows_cam:
+        res = np.array([[r["dx"], r["dy"], r["dz"]] for r in rows_cam if r["inlier"]])
+        rep["camera_positions"] = residual_stats(res)
+        rep["camera_residuals"] = rows_cam
+        rep["position_outliers"] = [r["image"] for r in rows_cam if not r["inlier"]]
+    # control: GCPs from the adjusted points, check points triangulated with the adjusted poses
+    if control is not None and control.points and recon.frame.is_georeferenced:
+        ctrl = _control_in_frame(control, recon.frame)
+        off = np.asarray(recon.frame.offset)
+        gcp_rows = []
+        for n_, name in enumerate(lay.gcp_names):
+            j = lay.gcp_first + n_
+            d = p.X[j] - ctrl[name]
+            sel = (prob0.obs_point == j) & obs_keep
+            ej = errors[np.flatnonzero(sel[obs_keep])] if sel.any() else np.zeros(0)
+            gcp_rows.append({"name": name, "dx": float(d[0]), "dy": float(d[1]), "dz": float(d[2]),
+                             "views": int(sel.sum()), "reproj_px": float(np.nanmean(ej)) if len(ej) else None,
+                             **dict(zip("xyz", map(float, ctrl[name] + off)))})
+        rep["gcp_residuals"] = gcp_rows
+        rep["gcp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in gcp_rows]))
+        cp_rows = []
+        for name, (Xc, ec, nv) in triangulate_control(out, control).items():
+            if control.points[name].role != "cp":
+                continue
+            d = Xc - ctrl[name]
+            cp_rows.append({"name": name, "dx": float(d[0]), "dy": float(d[1]), "dz": float(d[2]),
+                            "views": int(nv), "reproj_px": float(np.mean(ec)),
+                            **dict(zip("xyz", map(float, ctrl[name] + off)))})
+        rep["cp_residuals"] = cp_rows
+        rep["cp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in cp_rows]))
+        rep["control_not_triangulated"] = sorted(set(control.points) - set(lay.gcp_names)
+                                                 - {r["name"] for r in cp_rows})
+    return out, rep
+
+
+__all__ = ["AdjustResult", "AdjustSettings", "adjust", "build_problem", "intrinsic_mask"]

@@ -10,7 +10,7 @@ from topolux.core.registry import STAGES
 class ReportStage(BaseStage):
     name = "report"
     version = "1"
-    requires = ("georef", "accuracy")
+    requires = ("oriented", "accuracy_final")
     optional_requires = ("images", "sparse", "control", "dense_cloud", "dsm", "dsm_grid", "ortho")
     provides = ("report",)
     config_sections = ("report", "project")
