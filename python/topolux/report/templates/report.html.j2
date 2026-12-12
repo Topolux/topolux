@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ project }} – Topolux quality report</title>
+<style>
+:root { --fg:#111827; --muted:#6b7280; --line:#e5e7eb; --bg:#ffffff; --panel:#f9fafb; --warn:#b45309; }
+* { box-sizing:border-box; }
+body { font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg);
+       margin:0 auto; max-width:1040px; padding:32px 24px 64px; }
+h1 { font-size:26px; margin:0 0 4px; } h2 { font-size:19px; margin:36px 0 12px; padding-top:12px;
+     border-top:1px solid var(--line); } h3 { font-size:15px; margin:20px 0 8px; }
+.muted { color:var(--muted); }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin:20px 0; }
+.kpi { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+.kpi b { display:block; font-size:22px; } .kpi span { color:var(--muted); font-size:13px; }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; margin:8px 0; }
+th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:right; }
+th:first-child, td:first-child { text-align:left; } th { font-weight:600; background:var(--panel); }
+.warn { border-left:4px solid var(--warn); background:#fffbeb; padding:8px 12px; margin:6px 0; }
+.figs { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:16px; }
+figure { margin:0; } figure img, svg.topview { max-width:100%; height:auto; border:1px solid var(--line);
+  border-radius:6px; background:#fff; } figcaption { color:var(--muted); font-size:13px; }
+code { font-size:13px; }
+</style>
+</head>
+<body>
+<h1>{{ project }}</h1>
+<div class="muted">Topolux {{ version }} · {{ created }} · {{ system.kernels }} kernels, {{ system.threads }} threads</div>
+
+{% set sfm = metrics.get('sfm', {}) %}{% set dsm = metrics.get('dsm', {}) %}
+{% set cp = georef.get('cp_stats', {}) %}{% set gcp = georef.get('gcp_stats', {}) %}
+<div class="kpis">
+  <div class="kpi"><b>{{ sfm.get('registered', 0) }} / {{ sfm.get('images', 0) }}</b><span>images registered</span></div>
+  <div class="kpi"><b>{{ sfm.get('points', 0) | num }}</b><span>tie points</span></div>
+  <div class="kpi"><b>{{ sfm.get('reprojection_px', {}).get('mean') | num(2) }} px</b><span>mean reprojection error</span></div>
+  <div class="kpi"><b>{{ ((dsm.get('gsd_m') or 0) * 100) | num(2) }} cm</b><span>ground sampling distance</span></div>
+  {% if cp.get('n') %}<div class="kpi"><b>{{ (cp.rmse_xy * 100) | num(1) }} / {{ (cp.rmse_z * 100) | num(1) }} cm</b><span>check point RMSE XY / Z</span></div>{% endif %}
+  {% if dsm.get('area_m2') %}<div class="kpi"><b>{{ (dsm.area_m2 / 10000) | num(2) }} ha</b><span>area covered</span></div>{% endif %}
+</div>
+
+{% for w in warnings %}<div class="warn">{{ w }}</div>{% endfor %}
+
+<h2>Overview</h2>
+<div class="figs">
+  <figure>{{ top_view_svg | safe }}<figcaption>Camera centres (blue), tie points (grey), GCPs (red), check points (green).</figcaption></figure>
+  {% if ortho_preview %}<figure><img src="{{ ortho_preview }}" alt="Orthomosaic preview"><figcaption>Orthomosaic, {{ ((metrics.get('ortho', {}).get('resolution_m') or 0) * 100) | num(2) }} cm per pixel.</figcaption></figure>{% endif %}
+  {% if dsm_preview %}<figure><img src="{{ dsm_preview }}" alt="DSM preview"><figcaption>DSM, {{ dsm.get('z_min') | num(1) }} to {{ dsm.get('z_max') | num(1) }} m.</figcaption></figure>{% endif %}
+</div>
+
+<h2>Georeferencing</h2>
+<table>
+  <tr><th>Method</th><td>{{ georef.get('method', 'none') }}</td></tr>
+  <tr><th>Coordinate system</th><td>{{ georef.get('target_crs') or 'arbitrary (not georeferenced)' }}</td></tr>
+  <tr><th>Scale of SfM model</th><td>{{ georef.get('scale') | num(6) }}</td></tr>
+</table>
+
+{% macro stats_table(title, s) -%}
+{% if s and s.get('n') %}
+<h3>{{ title }}</h3>
+<table><tr><th>n</th><th>RMSE X (m)</th><th>RMSE Y (m)</th><th>RMSE Z (m)</th><th>RMSE XY (m)</th><th>RMSE XYZ (m)</th><th>Mean Z (m)</th></tr>
+<tr><td>{{ s.n }}</td><td>{{ s.rmse_x | num }}</td><td>{{ s.rmse_y | num }}</td><td>{{ s.rmse_z | num }}</td><td>{{ s.rmse_xy | num }}</td><td>{{ s.rmse_xyz | num }}</td><td>{{ s.mean_z | num }}</td></tr></table>
+{% endif %}
+{%- endmacro %}
+{{ stats_table('Camera positions (inliers)', georef.get('camera_positions')) }}
+{{ stats_table('Ground control points', gcp) }}
+{{ stats_table('Check points (independent)', cp) }}
+
+{% for role, title in (('gcp_residuals', 'GCP residuals'), ('cp_residuals', 'Check point residuals')) %}
+{% if georef.get(role) %}
+<h3>{{ title }}</h3>
+<table><tr><th>Point</th><th>dX (m)</th><th>dY (m)</th><th>dZ (m)</th><th>Images</th><th>Reprojection (px)</th></tr>
+{% for r in georef[role] %}<tr><td>{{ r.name }}</td><td>{{ r.dx | num }}</td><td>{{ r.dy | num }}</td><td>{{ r.dz | num }}</td><td>{{ r.views }}</td><td>{{ r.reproj_px | num(2) }}</td></tr>{% endfor %}
+</table>
+{% endif %}{% endfor %}
+
+<h2>Cameras</h2>
+<table><tr><th>Camera</th><th>Model</th><th>Size</th><th>Images</th><th>fx</th><th>fy</th><th>cx</th><th>cy</th><th>k1</th><th>k2</th><th>p1</th><th>p2</th></tr>
+{% for c in cameras %}<tr><td>{{ c.label }}</td><td>{{ c.model }}</td><td>{{ c.size }}</td><td>{{ c.images }}</td>
+<td>{{ c.params.fx | num(1) }}</td><td>{{ c.params.fy | num(1) }}</td><td>{{ c.params.cx | num(1) }}</td><td>{{ c.params.cy | num(1) }}</td>
+<td>{{ c.params.k1 | num(4) }}</td><td>{{ c.params.k2 | num(4) }}</td><td>{{ c.params.p1 | num(5) }}</td><td>{{ c.params.p2 | num(5) }}</td></tr>{% endfor %}
+</table>
+
+<h2>Reconstruction</h2>
+<table>
+  <tr><th>SfM engine</th><td>{{ sfm.get('engine', '–') }} {{ sfm.get('mapper', '') }}{% if sfm.get('gpu') %} (GPU){% endif %}</td></tr>
+  <tr><th>Image pairs matched</th><td>{{ sfm.get('pairs') | num }} ({{ sfm.get('pairing', '–') }})</td></tr>
+  <tr><th>Mean track length</th><td>{{ sfm.get('mean_track_length') | num(2) }}</td></tr>
+  <tr><th>Reprojection error median / p95</th><td>{{ sfm.get('reprojection_px', {}).get('median') | num(2) }} / {{ sfm.get('reprojection_px', {}).get('p95') | num(2) }} px</td></tr>
+  {% if metrics.get('dense') %}<tr><th>Dense points</th><td>{{ metrics.dense.points | num }} ({{ metrics.dense.engine }})</td></tr>{% endif %}
+  {% if dsm %}<tr><th>DSM</th><td>{{ dsm.cols }} x {{ dsm.rows }} at {{ dsm.resolution_m | num(3) }} m, {{ (dsm.valid_fraction * 100) | num(1) }} % filled, from {{ dsm.source }} cloud</td></tr>{% endif %}
+</table>
+
+<h2>Processing time</h2>
+<table><tr><th>Stage</th><th>Seconds</th></tr>
+{% for k, v in timings.items() %}<tr><td>{{ k }}</td><td>{{ v | num(1) }}</td></tr>{% endfor %}
+</table>
+
+<h2>Outputs</h2>
+<table>{% for k, v in outputs.items() %}<tr><th>{{ k }}</th><td style="text-align:left"><code>{{ v }}</code></td></tr>{% endfor %}</table>
+<p class="muted">{{ system.platform }} · Python {{ system.python }}</p>
+</body>
+</html>

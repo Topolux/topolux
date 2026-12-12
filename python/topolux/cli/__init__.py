@@ -1,16 +1,174 @@
-"""Command-line interface."""
+"""Command-line interface: ``topolux <command>``."""
+
+from __future__ import annotations
 
 import argparse
+import logging
+import shutil
+import sys
+from pathlib import Path
 
 from topolux import __version__
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="topolux",
-        description="Open-source photogrammetry suite (pre-alpha).",
-    )
-    parser.add_argument("--version", action="version", version=f"topolux {__version__}")
-    parser.parse_args(argv)
-    parser.print_help()
+def _config_path(arg: str) -> Path:
+    p = Path(arg)
+    return p / "topolux.toml" if p.is_dir() else p
+
+
+def cmd_init(a) -> int:
+    from topolux.core.config import default_config_toml
+
+    d = Path(a.directory)
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / "topolux.toml"
+    if path.exists() and not a.overwrite:
+        print(f"{path} exists; use --overwrite to replace it", file=sys.stderr)
+        return 1
+    path.write_text(default_config_toml(a.images, a.workdir, a.crs, a.positions, a.control, a.observations,
+                                        a.name or d.resolve().name))
+    print(f"wrote {path}")
     return 0
+
+
+def cmd_run(a) -> int:
+    from topolux.api import Project
+
+    project = Project(_config_path(a.config))
+    cfg = project.config
+    if a.threads is not None:
+        cfg.compute.threads = a.threads
+    if a.no_native:
+        cfg.compute.native = False
+    force = a.force or ()
+    ctx = project.run(a.stages or None, force, a.until)
+    for k in ("report", "ortho", "dsm", "dense_las"):
+        if k in ctx.artifacts:
+            print(f"{k:10s} {ctx.artifacts[k]}")
+    return 0
+
+
+def cmd_status(a) -> int:
+    from topolux.api import Project
+
+    rows = Project(_config_path(a.config)).status()
+    for r in rows:
+        state = "done" if r["done"] else ("off" if not r["enabled"] else "todo")
+        secs = f"{r['seconds']:.1f} s" if r["seconds"] is not None else ""
+        print(f"{r['stage']:10s} {state:5s} {secs}")
+    return 0
+
+
+def cmd_plugins(a) -> int:
+    import topolux.dense.engines  # noqa: F401
+    import topolux.io.control  # noqa: F401
+    import topolux.io.positions  # noqa: F401
+    import topolux.sfm.colmap  # noqa: F401
+    import topolux.stages  # noqa: F401
+    from topolux.core.registry import ALL_REGISTRIES
+
+    for reg in ALL_REGISTRIES:
+        print(f"{reg.group:26s} {', '.join(reg.names()) or '-'}")
+    return 0
+
+
+def cmd_doctor(a) -> int:
+    from topolux import accel
+
+    ok = True
+    print(f"topolux    {__version__}")
+    print(f"python     {sys.version.split()[0]}")
+    core = "compiled core" if accel.native_available() else "NumPy only (compiled core not built)"
+    if accel.native_available():
+        from topolux import _core  # type: ignore[attr-defined]
+
+        core += ", OpenMP" if _core.has_openmp() else ", no OpenMP"
+    print(f"kernels    {core}")
+    for mod, why in (("pyproj", "CRS transforms (pip install topolux[geo])"),
+                     ("pycolmap", "optional"), ("osgeo.gdal", "optional, Cloud Optimized GeoTIFF")):
+        try:
+            m = __import__(mod, fromlist=["__version__"])
+            print(f"{mod:10s} {getattr(m, '__version__', 'found')}")
+        except ImportError:
+            print(f"{mod:10s} missing ({why})")
+    exe = shutil.which(a.colmap)
+    if not exe:
+        print(f"colmap     not found ({a.colmap}); SfM needs COLMAP 3.9 or newer")
+        ok = False
+    else:
+        from topolux.sfm.colmap import ColmapRunner
+
+        r = ColmapRunner(exe)
+        try:
+            head = r.help().strip().splitlines()[0] if r.help().strip() else "found"
+            cuda = "with CUDA" if r.has_cuda() else "without CUDA (dense falls back to the sparse cloud)"
+            print(f"colmap     {exe}: {head}; {cuda}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"colmap     {exe} does not run: {exc}")
+            ok = False
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="topolux", description="Open-source photogrammetry: images to "
+                                "georeferenced point clouds, DSM and orthomosaic.")
+    p.add_argument("--version", action="version", version=f"topolux {__version__}")
+    p.add_argument("-v", "--verbose", action="count", default=0, help="more log output (-vv for debug)")
+    p.add_argument("-q", "--quiet", action="store_true", help="only warnings and errors")
+    sub = p.add_subparsers(dest="command")
+
+    s = sub.add_parser("init", help="write a starter topolux.toml")
+    s.add_argument("directory", nargs="?", default=".")
+    s.add_argument("--images", default="images", help="image folder, relative to the project folder")
+    s.add_argument("--workdir", default="topolux_out")
+    s.add_argument("--crs", help="target CRS, e.g. EPSG:5254 (default: UTM zone of the area)")
+    s.add_argument("--positions", help="camera positions or trajectory file (default: image EXIF)")
+    s.add_argument("--control", help="control points file (name, x, y, z[, role])")
+    s.add_argument("--observations", help="control point image measurements (point, image, u, v)")
+    s.add_argument("--name")
+    s.add_argument("--overwrite", action="store_true")
+    s.set_defaults(func=cmd_init)
+
+    s = sub.add_parser("run", help="run the pipeline (finished stages are skipped)")
+    s.add_argument("stages", nargs="*", help="stages to run with their inputs (default: all)")
+    s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
+    s.add_argument("--until", help="stop after this stage")
+    s.add_argument("--force", nargs="+", metavar="STAGE", help="rerun these stages, or 'all'")
+    s.add_argument("--threads", type=int)
+    s.add_argument("--no-native", action="store_true", help="use the NumPy kernels")
+    s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("status", help="show which stages are done")
+    s.add_argument("-c", "--config", default=".")
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("plugins", help="list registered plugins")
+    s.set_defaults(func=cmd_plugins)
+
+    s = sub.add_parser("doctor", help="check the installation and COLMAP")
+    s.add_argument("--colmap", default="colmap")
+    s.set_defaults(func=cmd_doctor)
+    return p
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    a = parser.parse_args(argv)
+    level = logging.WARNING if a.quiet else (logging.DEBUG if a.verbose > 1 else logging.INFO)
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    if not getattr(a, "func", None):
+        parser.print_help()
+        return 0
+    try:
+        return a.func(a)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:  # noqa: BLE001
+        if a.verbose:
+            raise
+        logging.getLogger("topolux").error("%s", exc)
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

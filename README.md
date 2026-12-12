@@ -8,34 +8,117 @@ Topolux is an open-source photogrammetry suite for drone and aerial imagery.
 It turns overlapping photos into georeferenced point clouds, digital surface
 models (DSM), orthomosaics and quality reports.
 
-**Status:** pre-alpha. The repository holds the project skeleton. No processing
-code is ready yet.
+**Status:** alpha, phase 1. The full pipeline runs from images to a
+georeferenced DSM, orthomosaic and HTML accuracy report. Expect changes to
+file formats and options before 1.0.
 
-## Planned pipeline
+## What phase 1 does
 
-1. Image and metadata import (EXIF, camera positions from file)
-2. Structure from Motion with COLMAP 4.x
-3. Bundle adjustment with ground control points and camera position constraints
-4. Georeferencing to a target coordinate reference system (PROJ)
-5. Dense matching and point cloud generation
-6. DSM and orthomosaic generation (GDAL)
-7. Quality report (accuracy, coverage, residuals)
+| Stage     | What it does |
+|-----------|--------------|
+| `import`  | Reads images, EXIF and DJI XMP tags (GPS, RTK flag and accuracy, gimbal, calibrated focal length). Camera positions can come from the EXIF, a CSV file by image name, or a trajectory (CSV with times or RTKLIB `.pos`) interpolated at the image times. |
+| `control` | Ground control and check points (CSV or ODM-style `gcp_list.txt`) with their image measurements. |
+| `sfm`     | Structure from Motion with COLMAP (global or incremental mapper). Image pairs come from the camera positions, so large blocks match fast. |
+| `georef`  | Robust 7-parameter transform (RANSAC on camera positions, weighted with GCPs) into the target CRS. Residuals for camera positions, GCPs and independent check points. |
+| `dense`   | COLMAP PatchMatch stereo when COLMAP has CUDA; otherwise the sparse tie points. Writes PLY and LAS. |
+| `dsm`     | Gridded surface heights with hole filling, as a tiled, compressed GeoTIFF. |
+| `ortho`   | Orthomosaic on the DSM; each cell takes the image that sees it nearest its centre. RGBA GeoTIFF. |
+| `report`  | Self-contained HTML report and a JSON summary. |
 
-Direct georeferencing through GNSS solver plugins (PRIDE PPP-AR, then
-pygnsslab) is planned for a later phase.
+Each stage is cached. Changing the DSM resolution reruns only DSM, ortho and
+report. Stages, SfM engines, dense engines and file readers are plugins, so a
+new engine plugs in through a Python entry point.
 
-## Design
+The DSM rasterizer, hole filling and orthorectification run in a C++ core
+with OpenMP. A NumPy version of each kernel is the fallback and the test
+reference.
 
-- Python is the main language for the workflow, CLI and Python API.
-- C++ and CUDA handle compute-heavy steps. CUDA stays optional.
-- Linux is the first supported platform.
-- A command-line interface and a Python API come first. A GUI follows later.
+## Install
+
+Linux, Python 3.10 or newer, a C++17 compiler and CMake:
+
+```
+pip install ".[geo]"
+```
+
+SfM needs [COLMAP](https://colmap.github.io) 3.9 or newer on the `PATH`.
+Dense matching needs a COLMAP build with CUDA. Check the setup with:
+
+```
+topolux doctor
+```
+
+## Use
+
+```
+topolux init survey --crs EPSG:5254 --control gcp.csv --observations gcp_obs.csv
+cd survey            # put the photos in survey/images
+topolux run          # whole pipeline
+topolux run dsm      # one stage and what it needs
+topolux status
+```
+
+Outputs go to `topolux_out/`: `dsm/dsm.tif`, `ortho/orthomosaic.tif`,
+`dense/cloud.las` and `report/report.html`.
+
+From Python:
+
+```python
+import topolux
+
+ctx = topolux.Project("survey").run()
+print(ctx.artifacts["ortho"])
+```
+
+### Input files
+
+Camera positions by image name (`[positions] source = "file"`):
+
+```
+image,lat,lon,h,std_e,std_n,std_u
+DJI_0001.JPG,41.0263,28.8891,142.31,0.02,0.02,0.03
+```
+
+Projected coordinates work too (`easting,northing,height` with
+`crs = "EPSG:5254"`). A file with a `time` column instead of image names is a
+trajectory; positions are interpolated at the image times
+(`time_offset_s` corrects a camera clock offset).
+
+Control points (`role` is `gcp` or `cp`; check points stay out of the
+adjustment and give the independent accuracy):
+
+```
+name,x,y,z,role
+G1,412345.120,4541234.560,61.230,gcp
+C1,412400.000,4541300.000,60.100,cp
+```
+
+Image measurements in pixels: `point,image,u,v`.
+
+### Tests
+
+```
+pip install -e ".[dev]" --no-build-isolation
+pytest
+```
+
+The tests run a synthetic survey end to end, so no COLMAP is needed for them.
+
+## Roadmap
+
+1. **Phase 1 (this release):** import, COLMAP SfM, GCP georeferencing, dense
+   cloud, DSM, orthomosaic, HTML report, CLI.
+2. **Phase 2:** own bundle adjustment (Ceres) with self-calibration and RTK
+   priors, true ortho with seamlines, DTM ground filter, tiled processing.
+3. **Phase 3:** desktop GUI, mesh and texture, Windows packages and Docker.
+4. **Phase 4:** GNSS solver plugins for direct georeferencing (PRIDE PPP-AR,
+   then pygnsslab), multispectral and thermal, distributed processing.
 
 ## Repository layout
 
 ```
 python/topolux/   Python package (io, sfm, georef, dense, raster, report, cli, gui, gnss)
-cpp/              C++ and CUDA core (ba, ortho, dsm, bindings)
+cpp/              C++ core (dsm, ortho, bindings; ba in phase 2)
 rust/             optional Rust crates
 tests/            unit and end-to-end tests
 benchmarks/       benchmark datasets, metric scripts, result tables

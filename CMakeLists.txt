@@ -1,12 +1,42 @@
 cmake_minimum_required(VERSION 3.24)
 project(topolux_core LANGUAGES CXX)
 
-# C++ and CUDA core of Topolux. Placeholder; targets are added per module.
+# Compiled core of Topolux, built as the Python extension topolux._core.
+# Every kernel has a NumPy fallback, so the build can be switched off with
+#   pip install . -Ccmake.define.TOPOLUX_BUILD_CORE=OFF
+option(TOPOLUX_BUILD_CORE "Build the C++ core extension" ON)
 option(TOPOLUX_WITH_CUDA "Build CUDA kernels" OFF)
+option(TOPOLUX_WITH_OPENMP "Use OpenMP threads in the C++ core" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
 
 if(TOPOLUX_WITH_CUDA)
   enable_language(CUDA)
+endif()
+
+if(TOPOLUX_BUILD_CORE)
+  find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+  execute_process(
+    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+    OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE nanobind_ROOT)
+  find_package(nanobind CONFIG REQUIRED)
+
+  nanobind_add_module(_core NB_STATIC
+    cpp/bindings/module.cpp
+    cpp/dsm/rasterize.cpp
+    cpp/ortho/ortho.cpp)
+  if(TOPOLUX_WITH_OPENMP)
+    find_package(OpenMP)
+    if(OpenMP_CXX_FOUND)
+      target_link_libraries(_core PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+  endif()
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(_core PRIVATE -O3)
+  endif()
+  install(TARGETS _core LIBRARY DESTINATION topolux)
 endif()

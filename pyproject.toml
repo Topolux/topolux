@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "0.0.1.dev0"
+version = "0.1.0.dev0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,26 +12,59 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "The Topolux Authors" }]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
     "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Scientific/Engineering :: Image Processing",
 ]
-dependencies = []
+dependencies = [
+    "numpy>=1.24",
+    "pydantic>=2.5",
+    "pillow>=10",
+    "jinja2>=3.1",
+    "tomli>=2; python_version < '3.11'",
+]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+geo = ["pyproj>=3.6"]
+colmap = ["pycolmap>=3.11"]
+dev = ["pytest>=8", "pyproj>=3.6"]
 
 [project.scripts]
 topolux = "topolux.cli:main"
+
+[project.entry-points."topolux.stages"]
+import = "topolux.stages.importer:ImportStage"
+control = "topolux.stages.control:ControlStage"
+sfm = "topolux.stages.sfm:SfmStage"
+georef = "topolux.stages.georef:GeorefStage"
+dense = "topolux.stages.dense:DenseStage"
+dsm = "topolux.stages.dsm:DsmStage"
+ortho = "topolux.stages.ortho:OrthoStage"
+report = "topolux.stages.report:ReportStage"
 
 [project.urls]
 Homepage = "https://github.com/Topolux/topolux"
 Issues = "https://github.com/Topolux/topolux/issues"
 
-[tool.setuptools.packages.find]
-where = ["python"]
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+wheel.packages = ["python/topolux"]
+build-dir = "build/{wheel_tag}"
+cmake.build-type = "Release"
+sdist.exclude = ["benchmarks/data", "docs/assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: longer tests, deselect with -m 'not slow'"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E731", "UP037", "B905"]
