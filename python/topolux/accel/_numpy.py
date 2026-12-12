@@ -1,0 +1,136 @@
+"""Pure NumPy versions of the compiled kernels.
+
+They give the same results as the C++ core and serve as fallback and as
+the reference in tests. Grids are north-up: row 0 is the northern edge,
+``y_top`` is the y coordinate of that edge and ``x_left`` the western edge.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+REDUCERS = ("max", "min", "mean")
+
+
+def rasterize(xyz: np.ndarray, x_left: float, y_top: float, res: float, nrows: int, ncols: int,
+              reducer: str = "max"):
+    """Grid point heights. Returns (grid float32 with NaN as nodata, count int32)."""
+    if reducer not in REDUCERS:
+        raise ValueError(f"reducer must be one of {REDUCERS}")
+    xyz = np.asarray(xyz, dtype=np.float64)
+    col = np.floor((xyz[:, 0] - x_left) / res).astype(np.int64)
+    row = np.floor((y_top - xyz[:, 1]) / res).astype(np.int64)
+    ok = (col >= 0) & (col < ncols) & (row >= 0) & (row < nrows) & np.isfinite(xyz[:, 2])
+    flat = row[ok] * ncols + col[ok]
+    z = xyz[ok, 2]
+    n = nrows * ncols
+    count = np.bincount(flat, minlength=n).astype(np.int32)
+    grid = np.full(n, np.nan, dtype=np.float64)
+    if len(flat):
+        if reducer == "mean":
+            s = np.bincount(flat, weights=z, minlength=n)
+            has = count > 0
+            grid[has] = s[has] / count[has]
+        else:
+            # sort by cell, then by height; take the last (max) or first (min) per cell
+            order = np.lexsort((z, flat))
+            fs, zs = flat[order], z[order]
+            if reducer == "max":
+                last = np.r_[fs[1:] != fs[:-1], True]
+                grid[fs[last]] = zs[last]
+            else:
+                first = np.r_[True, fs[1:] != fs[:-1]]
+                grid[fs[first]] = zs[first]
+    return grid.reshape(nrows, ncols).astype(np.float32), count.reshape(nrows, ncols)
+
+
+def fill_nodata(grid: np.ndarray, iterations: int) -> np.ndarray:
+    """Fill NaN cells with the mean of valid 8-neighbours, one ring per pass."""
+    g = np.array(grid, dtype=np.float32)
+    for _ in range(iterations):
+        nan = np.isnan(g)
+        if not nan.any():
+            break
+        v = np.where(nan, 0.0, g)
+        w = (~nan).astype(np.float32)
+        pv = np.pad(v, 1)
+        pw = np.pad(w, 1)
+        s = np.zeros_like(v)
+        c = np.zeros_like(w)
+        for dr in (0, 1, 2):
+            for dc in (0, 1, 2):
+                if dr == 1 and dc == 1:
+                    continue
+                s += pv[dr : dr + g.shape[0], dc : dc + g.shape[1]]
+                c += pw[dr : dr + g.shape[0], dc : dc + g.shape[1]]
+        upd = nan & (c > 0)
+        if not upd.any():
+            break
+        g[upd] = s[upd] / c[upd]
+    return g
+
+
+def _distort(x, y, b):
+    k1, k2, p1, p2, k3, k4, k5, k6 = b[4:12]
+    r2 = x * x + y * y
+    r4 = r2 * r2
+    r6 = r4 * r2
+    radial = (1 + k1 * r2 + k2 * r4 + k3 * r6) / (1 + k4 * r2 + k5 * r4 + k6 * r6)
+    xy = x * y
+    return x * radial + 2 * p1 * xy + p2 * (r2 + 2 * x * x), y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * xy
+
+
+def ortho_update(dsm: np.ndarray, x_left: float, y_top: float, res: float, brown: np.ndarray,
+                 R: np.ndarray, t: np.ndarray, image: np.ndarray, best: np.ndarray, out: np.ndarray,
+                 edge_margin: float = 0.05) -> int:
+    """Colour DSM cells from one image where it sees them better than before.
+
+    The score of a cell is its normalized distance from the image center
+    (0 at the center, 1 at the corner). A cell takes this image's colour
+    when the score is lower than ``best``. ``best`` and ``out`` are updated
+    in place. Returns the number of updated cells.
+    """
+    nrows, ncols = dsm.shape
+    h, w = image.shape[:2]
+    rr, cc = np.mgrid[0:nrows, 0:ncols]
+    X = x_left + (cc + 0.5) * res
+    Y = y_top - (rr + 0.5) * res
+    Z = dsm.astype(np.float64)
+    valid = np.isfinite(Z)
+    P = np.stack([X[valid], Y[valid], Z[valid]], axis=1)
+    pc = P @ R.T + t
+    z = pc[:, 2]
+    front = z > 0
+    xn = np.where(front, pc[:, 0] / np.where(front, z, 1), 0)
+    yn = np.where(front, pc[:, 1] / np.where(front, z, 1), 0)
+    xd, yd = _distort(xn, yn, brown)
+    u = brown[0] * xd + brown[2] - 0.5  # to pixel-center indexing
+    v = brown[1] * yd + brown[3] - 0.5
+    mu, mv = edge_margin * w, edge_margin * h
+    inside = front & (u >= max(mu, 0)) & (u <= min(w - 1 - mu, w - 1))
+    inside &= (v >= max(mv, 0)) & (v <= min(h - 1 - mv, h - 1))
+    du = (u + 0.5 - w / 2) / (w / 2)
+    dv = (v + 0.5 - h / 2) / (h / 2)
+    score = np.sqrt((du * du + dv * dv) / 2.0)
+    vr, vc = np.nonzero(valid)
+    cur = best[vr, vc]
+    take = inside & (score < cur)
+    if not take.any():
+        return 0
+    u, v, score, vr, vc = u[take], v[take], score[take], vr[take], vc[take]
+    u0 = np.clip(np.floor(u).astype(np.int64), 0, w - 2) if w > 1 else np.zeros(len(u), np.int64)
+    v0 = np.clip(np.floor(v).astype(np.int64), 0, h - 2) if h > 1 else np.zeros(len(v), np.int64)
+    fu = (u - u0)[:, None]
+    fv = (v - v0)[:, None]
+    img = image.reshape(h, w, -1).astype(np.float32)
+    u1 = np.minimum(u0 + 1, w - 1)
+    v1 = np.minimum(v0 + 1, h - 1)
+    col = (
+        img[v0, u0] * (1 - fu) * (1 - fv)
+        + img[v0, u1] * fu * (1 - fv)
+        + img[v1, u0] * (1 - fu) * fv
+        + img[v1, u1] * fu * fv
+    )
+    best[vr, vc] = score
+    out[vr, vc] = np.clip(np.rint(col), 0, 255).astype(out.dtype)
+    return int(len(vr))

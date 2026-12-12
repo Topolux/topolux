@@ -1,0 +1,76 @@
+"""Kernel dispatch: compiled C++ core when available, NumPy otherwise.
+
+Usage::
+
+    from topolux import accel
+    grid, count = accel.rasterize(xyz, x_left, y_top, res, nrows, ncols, "max")
+
+Set the environment variable ``TOPOLUX_NATIVE=0`` (or ``compute.native =
+false`` in the project file) to force the NumPy path.
+"""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+
+from topolux.accel import _numpy
+
+try:  # pragma: no cover - depends on the build
+    from topolux import _core  # type: ignore[attr-defined]
+except ImportError:  # pragma: no cover
+    _core = None
+
+_use_native = _core is not None and os.environ.get("TOPOLUX_NATIVE", "1") != "0"
+
+
+def native_available() -> bool:
+    return _core is not None
+
+
+def using_native() -> bool:
+    return _use_native
+
+
+def set_native(enabled: bool) -> None:
+    """Switch between the compiled core and NumPy at runtime."""
+    global _use_native
+    _use_native = bool(enabled) and _core is not None
+
+
+def set_threads(n: int) -> None:
+    if _core is not None and n > 0:
+        _core.set_num_threads(int(n))
+
+
+def backend_name() -> str:
+    return "native" if _use_native else "numpy"
+
+
+def rasterize(xyz, x_left, y_top, res, nrows, ncols, reducer="max"):
+    xyz = np.ascontiguousarray(xyz, dtype=np.float64)
+    if _use_native:
+        return _core.rasterize(xyz, float(x_left), float(y_top), float(res), int(nrows), int(ncols), reducer)
+    return _numpy.rasterize(xyz, x_left, y_top, res, nrows, ncols, reducer)
+
+
+def fill_nodata(grid, iterations):
+    grid = np.ascontiguousarray(grid, dtype=np.float32)
+    if _use_native:
+        return _core.fill_nodata(grid, int(iterations))
+    return _numpy.fill_nodata(grid, iterations)
+
+
+def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin=0.05):
+    """See :func:`topolux.accel._numpy.ortho_update`. ``best`` and ``out`` change in place."""
+    if image.ndim == 2:
+        image = image[:, :, None]
+    if _use_native:
+        return _core.ortho_update(
+            np.ascontiguousarray(dsm, dtype=np.float32), float(x_left), float(y_top), float(res),
+            np.ascontiguousarray(brown, dtype=np.float64), np.ascontiguousarray(R, dtype=np.float64),
+            np.ascontiguousarray(t, dtype=np.float64), np.ascontiguousarray(image, dtype=np.uint8),
+            best, out, float(edge_margin),
+        )
+    return _numpy.ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin)
