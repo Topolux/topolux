@@ -199,6 +199,22 @@ class DtmSection(_Section):
     elevation_scaling: float = 1.25
 
 
+class ClassifySection(_Section):
+    # Point cloud classes (ASPRS): ground, low/medium/high vegetation, building, noise.
+    enabled: bool = True
+    voxel: float = 0.5  # m, neighbourhood of the shape features
+    ground_threshold: float = 0.3  # m from the terrain model
+    low_vegetation_max: float = 0.5  # m above ground
+    medium_vegetation_max: float = 2.0  # m above ground
+    building_min_height: float = 2.0  # m above ground
+    building_min_area: float = 15.0  # m2
+    linearity_max: float = 0.8  # thin lines (wires) are not buildings
+    scattering_max: float = 0.08  # thickness of a surface: smallest / largest spread
+    green_min: float = 0.04  # excess green index; 1 or more turns colour off
+    noise_below: float = 1.0  # m under the terrain
+    min_neighbours: int = 4
+
+
 class OrthoSection(_Section):
     enabled: bool = True
     resolution: float | None = None  # meters; None = DSM resolution
@@ -254,6 +270,7 @@ class Config(_Section):
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
     dtm: DtmSection = Field(default_factory=DtmSection)
+    classify: ClassifySection = Field(default_factory=ClassifySection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     mesh: MeshSection = Field(default_factory=MeshSection)
     report: ReportSection = Field(default_factory=ReportSection)

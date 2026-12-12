@@ -133,6 +133,11 @@ Simple morphological filter (SMRF, Pingel et al. 2013) on the point cloud.
 | `elevation_threshold` | 0.5 | Height above the ground surface that still counts as ground (m). |
 | `elevation_scaling` | 1.25 | Extra tolerance on slopes. |
 
+## `[classify]`
+
+ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
+[Point classification](classification.md) for every key.
+
 ## `[mesh]`
 
 | Key | Default | Meaning |

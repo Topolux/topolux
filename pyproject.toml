@@ -54,6 +54,7 @@ ortho = "topolux.stages.ortho:OrthoStage"
 mesh = "topolux.stages.mesh:MeshStage"
 reflectance = "topolux.stages.multispectral:ReflectanceStage"
 thermal = "topolux.stages.thermal:ThermalStage"
+classify = "topolux.stages.classify:ClassifyStage"
 report = "topolux.stages.report:ReportStage"
 
 [project.entry-points."topolux.gnss_solvers"]

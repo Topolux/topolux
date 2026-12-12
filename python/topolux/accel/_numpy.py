@@ -293,3 +293,36 @@ def face_views(V, F, brown, R, t, width, height, score, uv, buffer_scale=1.0, de
     score[visible] = np.maximum(area[visible], 1e-6)
     uv[visible] = np.stack([corners_u, corners_v], axis=2).reshape(-1, 6)[visible]
     return int(visible.sum())
+
+
+def voxel_features(keys, bits, cnt, s1, s2, sv=None):
+    m = len(keys)
+    mask = (1 << bits) - 1
+    ijk = np.stack([(keys >> (2 * bits)) & mask, (keys >> bits) & mask, keys & mask], 1)
+    ncnt, ns1, ns2 = np.zeros(m), np.zeros((m, 3)), np.zeros((m, 6))
+    nsv = np.zeros(m) if sv is not None else None
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            for dk in (-1, 0, 1):
+                q = ijk + np.array([di, dj, dk])
+                nk = (q[:, 0] << (2 * bits)) | (q[:, 1] << bits) | q[:, 2]
+                j = np.minimum(np.searchsorted(keys, nk), m - 1)
+                ok = keys[j] == nk
+                ncnt[ok] += cnt[j[ok]]
+                ns1[ok] += s1[j[ok]]
+                ns2[ok] += s2[j[ok]]
+                if sv is not None:
+                    nsv[ok] += sv[j[ok]]
+    mean = ns1 / ncnt[:, None]
+    cov = np.empty((m, 3, 3))
+    for (a, b), col in zip([(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)], ns2.T):
+        cov[:, a, b] = cov[:, b, a] = col / ncnt - mean[:, a] * mean[:, b]
+    w, v = np.linalg.eigh(cov)  # ascending
+    w = np.maximum(w, 0.0)
+    l1 = np.maximum(w[:, 2], 1e-12)
+    feat = np.stack([ncnt, (w[:, 2] - w[:, 1]) / l1, (w[:, 1] - w[:, 0]) / l1, w[:, 0] / l1, np.zeros(m)], 1)
+    normal = v[:, :, 0] * np.where(v[:, 2, 0] < 0, -1.0, 1.0)[:, None]
+    few = ncnt < 4
+    feat[few, 1:4] = (0.0, 0.0, 1.0)
+    feat[:, 4] = 1.0 - np.abs(normal[:, 2])
+    return feat, normal, (nsv / ncnt if sv is not None else None)

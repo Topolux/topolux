@@ -6,6 +6,7 @@ Third-party stages register through the ``topolux.stages`` entry-point group.
 
 from topolux.stages import (  # noqa: F401
     adjust,
+    classify,
     control,
     dense,
     dsm,

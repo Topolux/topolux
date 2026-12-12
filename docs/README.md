@@ -7,6 +7,7 @@
 - [GNSS processing](gnss.md): camera positions from raw receiver data (PRIDE PPP-AR, RTKLIB).
 - [Multispectral](multispectral.md): reflectance maps, calibration panels, NDVI and other indices.
 - [Thermal](thermal.md): temperature maps from FLIR radiometric JPEGs and temperature TIFFs.
+- [Point classification](classification.md): ground, vegetation, buildings and noise in the dense cloud.
 - [Python API](python-api.md): projects, background jobs, progress events.
 - [Plugins](plugins.md): new stages, engines and file readers.
 - [Design](design.md): pipeline, caching, the compiled core and accuracy checks.

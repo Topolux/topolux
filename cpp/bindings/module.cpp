@@ -14,6 +14,7 @@
 #endif
 
 #include "../ba/ba.hpp"
+#include "../cloud/features.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
 #include "../mesh/views.hpp"
@@ -241,6 +242,23 @@ static int64_t py_face_views(CArray<const double, nb::shape<-1, 3>> V, CArray<co
                              uv.data());
 }
 
+static void py_voxel_features(CArray<const int64_t, nb::ndim<1>> keys, int bits, CArray<const double, nb::ndim<1>> cnt,
+                              CArray<const double, nb::shape<-1, 3>> s1, CArray<const double, nb::shape<-1, 6>> s2,
+                              CArray<const double, nb::ndim<1>> sv, CArray<double, nb::shape<-1, 5>> feat,
+                              CArray<double, nb::shape<-1, 3>> normal, CArray<double, nb::ndim<1>> mv) {
+  const size_t m = keys.shape(0);
+  if (cnt.shape(0) != m || s1.shape(0) != m || s2.shape(0) != m || feat.shape(0) != m || normal.shape(0) != m)
+    throw std::invalid_argument("voxel_features: arrays need one row per voxel");
+  const bool with_values = sv.shape(0) > 0;
+  if (with_values && (sv.shape(0) != m || mv.shape(0) != m))
+    throw std::invalid_argument("voxel_features: sv and mv need one value per voxel");
+  if (bits < 1 || bits > 21) throw std::invalid_argument("voxel_features: bits must be in 1..21");
+  nb::gil_scoped_release release;
+  topolux::voxel_features(keys.data(), (int64_t)m, bits, cnt.data(), s1.data(), s2.data(),
+                          with_values ? sv.data() : nullptr, feat.data(), normal.data(),
+                          with_values ? mv.data() : nullptr);
+}
+
 static void py_set_num_threads(int n) {
 #ifdef _OPENMP
   if (n > 0) omp_set_num_threads(n);
@@ -276,6 +294,8 @@ NB_MODULE(_core, m) {
   m.def("ortho_accumulate_f32", &ortho_accumulate_impl<float>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0);
+  m.def("voxel_features", &py_voxel_features, "keys"_a, "bits"_a, "cnt"_a, "s1"_a, "s2"_a, "sv"_a, "feat"_a,
+        "normal"_a, "mv"_a);
   m.def("face_views", &py_face_views, "V"_a, "F"_a, "brown"_a, "R"_a, "t"_a, "width"_a, "height"_a, "score"_a,
         "uv"_a, "buffer_scale"_a = 1.0, "depth_tol"_a = 0.01, "edge_margin"_a = 0.01);
   m.def("set_num_threads", &py_set_num_threads, "n"_a);

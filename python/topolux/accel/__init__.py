@@ -120,3 +120,19 @@ def face_views(V, F, brown, R, t, width, height, buffer_scale=1.0, depth_tol=0.0
     else:
         _numpy.face_views(V, F, *args)
     return score, uv
+
+
+def voxel_features(keys, bits, cnt, s1, s2, sv=None):
+    """Neighbourhood shape features per voxel: (feat m x 5, normal m x 3, mean value or None)."""
+    keys = np.ascontiguousarray(keys, dtype=np.int64)
+    cnt = np.ascontiguousarray(cnt, dtype=np.float64)
+    s1 = np.ascontiguousarray(s1, dtype=np.float64)
+    s2 = np.ascontiguousarray(s2, dtype=np.float64)
+    if _use_native:
+        m = len(keys)
+        feat, normal = np.empty((m, 5)), np.empty((m, 3))
+        svv = np.ascontiguousarray(sv, dtype=np.float64) if sv is not None else np.empty(0)
+        mv = np.empty(m) if sv is not None else np.empty(0)
+        _core.voxel_features(keys, int(bits), cnt, s1, s2, svv, feat, normal, mv)
+        return feat, normal, (mv if sv is not None else None)
+    return _numpy.voxel_features(keys, bits, cnt, s1, s2, sv)
