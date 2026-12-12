@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from topolux import accel
+from topolux.core.events import report_progress
 from topolux.core.model import Reconstruction
 from topolux.raster import tiles
 from topolux.raster.grid import GridSpec
@@ -117,7 +118,9 @@ def _build_tiled(xyz, spec: GridSpec, reducer: str, fill_iterations: int, t: int
     starts = np.searchsorted(tid, np.arange(across * down + 1))
     halo = min(max(fill_iterations, 0), t)
     filled = 0
-    for w in tiles.windows(spec.nrows, spec.ncols, t, halo):
+    n_tiles = across * down
+    for k, w in enumerate(tiles.windows(spec.nrows, spec.ncols, t, halo)):
+        report_progress(k / n_tiles, "")
         tr, tc = w.r0 // t, w.c0 // t
         parts = []
         for r in range(max(0, tr - 1), min(down, tr + 2)):

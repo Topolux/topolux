@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from topolux.core.config import SfmSection
+from topolux.core.events import report_progress
 from topolux.core.model import ImageRecord, ImageSet, Reconstruction
 from topolux.core.registry import SFM_BACKENDS
 from topolux.georef import crs as crsmod
@@ -55,12 +56,23 @@ class ColmapRunner:
             if self.log_path:
                 log_fh.write("\n$ " + " ".join(args) + "\n")
                 log_fh.flush()
-            p = subprocess.run(args, stdout=log_fh, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(args, stdout=log_fh, stderr=subprocess.STDOUT)
+            try:
+                while True:
+                    try:
+                        code = proc.wait(timeout=0.5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        report_progress(None)  # raises Cancelled after a cancel request
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
         finally:
             if self.log_path:
                 log_fh.close()
-        if p.returncode != 0:
-            raise ColmapError(f"colmap {args[1]} failed (exit {p.returncode}); see {self.log_path}")
+        if code != 0:
+            raise ColmapError(f"colmap {args[1]} failed (exit {code}); see {self.log_path}")
         return ""
 
     def help(self, cmd: str = "") -> str:
@@ -104,6 +116,7 @@ class ColmapRunner:
         for k, v in (extra or {}).items():
             args += [f"--{k}", _fmt(v)]
         log.info("colmap %s", cmd)
+        report_progress(None, f"COLMAP {cmd}")
         self._run(args, False)
 
 

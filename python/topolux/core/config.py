@@ -252,3 +252,48 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "",
     ]
     return "\n".join(lines)
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if v != v:
+            return "nan"
+        if v in (float("inf"), float("-inf")):
+            return "inf" if v > 0 else "-inf"
+        return repr(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    s = str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    return f'"{s}"'
+
+
+def _toml_table(name: str, data: dict, out: list[str]) -> None:
+    scalars = {k: v for k, v in data.items() if not isinstance(v, dict) and v is not None}
+    tables = {k: v for k, v in data.items() if isinstance(v, dict)}
+    if scalars or not tables:
+        out.append(f"[{name}]")
+        out.extend(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in scalars.items())
+        out.append("")
+    for k, v in tables.items():
+        _toml_table(f"{name}.{_toml_key(k)}", v, out)
+
+
+def _toml_key(k: str) -> str:
+    return k if k.replace("_", "").replace("-", "").isalnum() else _toml_value(k)
+
+
+def dump_config(cfg: Config, full: bool = False) -> str:
+    """TOML text of ``cfg``; only values that differ from the defaults unless ``full``.
+
+    Paths are written as given (relative paths stay relative to the project file).
+    """
+    data = cfg.model_dump(mode="json", exclude_defaults=not full, exclude={"base_dir"})
+    out: list[str] = []
+    for section, values in data.items():
+        if isinstance(values, dict) and (values or full):
+            _toml_table(section, values, out)
+    return "\n".join(out).rstrip() + "\n"

@@ -19,6 +19,7 @@ from PIL import Image
 
 from topolux import accel
 from topolux.core.camera import pixel_to_normalized, scale_brown
+from topolux.core.events import report_progress
 from topolux.core.model import Reconstruction
 from topolux.raster import tiles
 from topolux.raster.grid import GridSpec
@@ -156,7 +157,8 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
             cache[i] = fut
             return fut
 
-        for w in tiles.windows(spec.nrows, spec.ncols, t, halo):
+        wins = list(tiles.windows(spec.nrows, spec.ncols, t, halo))
+        for k_tile, w in enumerate(wins):
             hs = w.spec(spec)
             if same:
                 height = np.ascontiguousarray(dsm[w.halo], dtype=np.float32)
@@ -177,7 +179,10 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                 pending.append((item, fetch(item[0])))
                 if len(pending) >= max(1, prefetch):
                     break
+            done_in_tile = 0
             while pending:
+                report_progress((k_tile + done_in_tile / max(len(todo), 1)) / len(wins), "")
+                done_in_tile += 1
                 (i, (r0, r1, c0, c1)), fut = pending.popleft()
                 nxt = next(queue, None)
                 if nxt is not None:

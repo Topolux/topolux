@@ -23,6 +23,14 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from topolux.core.config import Config
+from topolux.core.events import (
+    Cancelled,
+    CancelToken,
+    Event,
+    EventSink,
+    reset_progress_hook,
+    set_progress_hook,
+)
 from topolux.core.registry import STAGES
 
 log = logging.getLogger("topolux")
@@ -70,6 +78,36 @@ class Context:
     workdir: Path
     artifacts: dict[str, Path] = field(default_factory=dict)
     metrics: dict[str, dict] = field(default_factory=dict)
+    on_event: EventSink | None = None
+    cancel: CancelToken | None = None
+    stage: str | None = None  # stage now running
+    _last_progress: float = 0.0
+
+    def emit(self, kind: str, stage: str | None = None, fraction: float | None = None, message: str = "",
+             **data) -> None:
+        if self.on_event is not None:
+            self.on_event(Event(kind, stage, fraction, message, data=data))
+
+    def progress(self, fraction: float | None = None, message: str = "") -> None:
+        """Report progress of the running stage and stop here if the run was cancelled.
+
+        Calls are cheap; events are sent at most ten times a second unless
+        the message changes or the stage finishes.
+        """
+        if self.cancel is not None:
+            self.cancel.check()
+        if self.on_event is None:
+            return
+        now = time.monotonic()
+        if fraction is not None and fraction < 1.0 and not message and now - self._last_progress < 0.1:
+            return
+        self._last_progress = now
+        f = None if fraction is None else min(max(float(fraction), 0.0), 1.0)
+        self.emit("stage_progress", self.stage, f, message)
+
+    def check_cancelled(self) -> None:
+        if self.cancel is not None:
+            self.cancel.check()
 
     @property
     def threads(self) -> int:
@@ -200,8 +238,14 @@ class Pipeline:
             for n in self.order
         ]
 
-    def run(self, targets=None, force=(), until: str | None = None) -> Context:
-        """Run ``targets`` (default: all) and what they depend on."""
+    def run(self, targets=None, force=(), until: str | None = None, on_event: EventSink | None = None,
+            cancel: CancelToken | None = None) -> Context:
+        """Run ``targets`` (default: all) and what they depend on.
+
+        ``on_event`` gets :class:`~topolux.core.events.Event` objects;
+        ``cancel`` stops the run at the next progress point with
+        :class:`~topolux.core.events.Cancelled`.
+        """
         if until:
             targets = [until]
         names = self.upstream(targets) if targets else list(self.order)
@@ -209,10 +253,23 @@ class Pipeline:
         if "all" in force:
             force = set(names)
         manifest = self.load_manifest()
-        done = manifest["stages"]
-        ctx = Context(self.config, self.workdir)
+        ctx = Context(self.config, self.workdir, on_event=on_event, cancel=cancel)
         fps: dict[str, str] = {}  # artifact -> fingerprint
-        for n in names:
+        ctx.emit("run_start", None, 0.0, "", stages=names)
+        try:
+            self._run_stages(ctx, names, force, manifest, fps)
+        except Cancelled as exc:
+            ctx.emit("cancelled", getattr(exc, "stage", None), None, "run cancelled")
+            raise
+        manifest["timings"] = {k: v.get("seconds") for k, v in manifest["stages"].items()}
+        self._save_manifest(manifest)
+        ctx.emit("run_done", None, 1.0, "", artifacts={k: str(v) for k, v in ctx.artifacts.items()})
+        return ctx
+
+    def _run_stages(self, ctx: Context, names, force, manifest, fps) -> None:
+        done = manifest["stages"]
+        total = len(names)
+        for k, n in enumerate(names):
             stage = self.stages[n]
             reqs = tuple(stage.requires) + tuple(getattr(stage, "optional_requires", ()))
             input_fps = {a: fps[a] for a in reqs if a in fps}
@@ -222,15 +279,35 @@ class Pipeline:
             if not stage.enabled(self.config):
                 log.info("[%s] disabled", n)
                 done.pop(n, None)
+                ctx.emit("stage_skip", n, k / total, "disabled")
                 continue
             if n not in force and prev and prev.get("fingerprint") == fp and outputs_ok:
                 log.info("[%s] up to date, skipped", n)
-                arts = {k: Path(v) for k, v in prev["artifacts"].items()}
+                arts = {a: Path(v) for a, v in prev["artifacts"].items()}
                 ctx.metrics[n] = prev.get("metrics", {})
+                ctx.emit("stage_skip", n, k / total, "up to date")
             else:
+                ctx.check_cancelled()
                 log.info("[%s] running", n)
+                ctx.stage = n
+                ctx.emit("stage_start", n, k / total)
                 t0 = time.perf_counter()
-                arts = stage.run(ctx) or {}
+                hook = set_progress_hook(ctx.progress)
+                try:
+                    arts = stage.run(ctx) or {}
+                except Cancelled as exc:
+                    done.pop(n, None)
+                    self._save_manifest(manifest)
+                    exc.stage = n
+                    raise
+                except Exception as exc:
+                    done.pop(n, None)
+                    self._save_manifest(manifest)
+                    ctx.emit("stage_error", n, None, str(exc), error=type(exc).__name__)
+                    raise
+                finally:
+                    ctx.stage = None
+                    reset_progress_hook(hook)
                 dt = time.perf_counter() - t0
                 missing = set(stage.provides) - set(arts)
                 if missing:
@@ -244,9 +321,7 @@ class Pipeline:
                 }
                 self._save_manifest(manifest)
                 log.info("[%s] done in %.2f s", n, dt)
+                ctx.emit("stage_done", n, (k + 1) / total, f"{dt:.1f} s", seconds=dt, metrics=ctx.metrics.get(n, {}))
             ctx.artifacts.update(arts)
             for a in arts:
                 fps[a] = fp
-        manifest["timings"] = {k: v.get("seconds") for k, v in done.items()}
-        self._save_manifest(manifest)
-        return ctx

@@ -49,13 +49,48 @@ class Project:
             self._pipeline = Pipeline(self.config)
         return self._pipeline
 
-    def run(self, targets=None, force=(), until: str | None = None, stages: list | None = None) -> Context:
+    def run(self, targets=None, force=(), until: str | None = None, stages: list | None = None,
+            on_event=None, cancel=None) -> Context:
+        """Run the pipeline; see :meth:`topolux.core.pipeline.Pipeline.run`."""
         c = self.config.compute
         accel.set_native(c.native)
         if c.threads:
             accel.set_threads(c.threads)
         pipe = Pipeline(self.config, stages) if stages is not None else self.pipeline
-        return pipe.run(targets, force, until)
+        return pipe.run(targets, force, until, on_event=on_event, cancel=cancel)
+
+    def start(self, targets=None, force=(), until: str | None = None, on_event=None):
+        """Run in a background thread; returns a :class:`~topolux.core.jobs.Job` (progress, cancel)."""
+        from topolux.core.jobs import Job
+
+        return Job(self, targets, force, until, on_event).start()
+
+    def reload(self) -> None:
+        """Read ``topolux.toml`` again (after it was edited)."""
+        if self.path is not None:
+            self.config = load_config(self.path)
+            self._pipeline = None
+
+    def save(self, path: str | Path | None = None) -> Path:
+        """Write the current configuration as ``topolux.toml``."""
+        from topolux.core.config import dump_config
+
+        target = Path(path) if path else self.path
+        if target is None:
+            raise ValueError("this project has no file yet; pass a path")
+        target.write_text(dump_config(self.config))
+        self.path = target
+        return target
+
+    def outputs(self) -> dict[str, Path]:
+        """Artifacts of finished stages that still exist."""
+        stages = self.pipeline.load_manifest().get("stages", {})
+        out = {}
+        for st in stages.values():
+            for k, v in st.get("artifacts", {}).items():
+                if Path(v).exists():
+                    out[k] = Path(v)
+        return out
 
     def status(self) -> list[dict]:
         return self.pipeline.status()

@@ -15,6 +15,7 @@ import numpy as np
 
 from topolux.ba.problem import INTRINSIC_NAMES, BundleOptions, BundleProblem, solve
 from topolux.core.camera import CAMERA_MODELS, from_brown
+from topolux.core.events import report_progress
 from topolux.core.model import Camera, ControlSet, Observations, Pose, Reconstruction
 from topolux.georef import crs as crsmod
 from topolux.georef.accuracy import residual_stats, summary
@@ -235,6 +236,7 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
     cur = prob
     result = None
     for rnd in range(max(1, s.rounds)):
+        report_progress(rnd / max(1, s.rounds), f"adjustment round {rnd + 1}")
         result = solve(cur, s.options, native=native)
         sm = dict(result.summary)
         sm.pop("trace", None)
