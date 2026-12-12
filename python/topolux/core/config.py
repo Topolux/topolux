@@ -73,6 +73,23 @@ class GnssSection(_Section):
     max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an exposure
 
 
+class MultispectralSection(_Section):
+    """Multispectral cameras (one image per band): reflectance maps and indices."""
+
+    enabled: bool = False
+    reference_band: str = "auto"  # band used for SfM; auto: Green, else NIR, Red ...
+    bands: list[str] = Field(default_factory=list)  # bands in the reflectance map; empty = all
+    panel_images: list[Path] = Field(default_factory=list)  # band images of a calibration panel
+    panel_reflectance: dict[str, float] = Field(default_factory=dict)  # band -> panel reflectance (0-1)
+    irradiance: bool = True  # divide by the sunlight sensor reading of each image
+    vignetting: bool = True  # lens vignetting correction from the image metadata
+    align: Literal["capture", "rig", "none"] = "capture"  # band offsets per capture, one per band, or none
+    indices: list[str] = Field(default_factory=lambda: ["ndvi", "ndre", "gndvi"])
+    custom_indices: dict[str, str] = Field(default_factory=dict)  # name -> formula, e.g. "(NIR-Red)/(NIR+Red)"
+    resolution: float | None = None  # m; default: the orthomosaic resolution
+    image_scale: float = 1.0  # band images are averaged down to this scale
+
+
 class ControlSection(_Section):
     file: Path | None = None  # points: name, x, y, z [, sx, sy, sz, role]
     observations: Path | None = None  # image measurements: point, image, u, v
@@ -198,6 +215,7 @@ class Config(_Section):
     crs: CrsSection = Field(default_factory=CrsSection)
     positions: PositionsSection = Field(default_factory=PositionsSection)
     gnss: GnssSection = Field(default_factory=GnssSection)
+    multispectral: MultispectralSection = Field(default_factory=MultispectralSection)
     control: ControlSection = Field(default_factory=ControlSection)
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)

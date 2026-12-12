@@ -45,18 +45,89 @@ def look_down(yaw: float) -> np.ndarray:
     return np.stack([x_cam, y_cam, z_cam])
 
 
-def render(R, C, w=W, h=H, brown=BROWN):
+def ground_points(R, C, w=W, h=H, brown=BROWN, shift=(0.0, 0.0)):
+    """Terrain point seen by each pixel; ``shift`` (dy, dx) moves the image content by that many pixels."""
     from topolux.core.camera import pixel_to_normalized
 
-    uu, vv = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
+    uu, vv = np.meshgrid(np.arange(w) + 0.5 - shift[1], np.arange(h) + 0.5 - shift[0])
     xn = pixel_to_normalized(np.stack([uu.ravel(), vv.ravel()], 1), brown)
     rays = np.concatenate([xn, np.ones((len(xn), 1))], 1) @ R
     lam = (H0 - C[2]) / rays[:, 2]
     for _ in range(6):  # intersect with the terrain by fixed-point iteration
         p = C + lam[:, None] * rays
         lam = (terrain(p[:, 0], p[:, 1]) - C[2]) / rays[:, 2]
-    p = C + lam[:, None] * rays
+    return C + lam[:, None] * rays
+
+
+def render(R, C, w=W, h=H, brown=BROWN):
+    p = ground_points(R, C, w, h, brown)
     return texture(p[:, 0], p[:, 1]).reshape(h, w, 3).astype(np.uint8)
+
+
+MS_BANDS = {"Green": 2, "Red": 3, "NIR": 4, "RedEdge": 5}  # MicaSense-style file suffixes
+MS_SHIFT = {"Green": (0.0, 0.0), "Red": (1.0, -2.0), "NIR": (-2.5, 3.0), "RedEdge": (2.0, 1.5)}  # px (dy, dx)
+
+
+def reflectance(band, x, y):
+    """True surface reflectance of a band at local coordinates: vegetation patches and bare soil."""
+    veg = 0.5 + 0.5 * np.sin(x / 3.1) * np.cos(y / 2.7)  # 0 = soil, 1 = dense vegetation
+    soil = {"Green": 0.12, "Red": 0.16, "RedEdge": 0.22, "NIR": 0.28}[band]
+    plant = {"Green": 0.10, "Red": 0.04, "RedEdge": 0.25, "NIR": 0.55}[band]
+    shade = 1.0 + 0.3 * _noise(x, y)  # fine, non-periodic texture seen in every band
+    return (soil + (plant - soil) * veg) * shade
+
+
+_NOISE = np.random.default_rng(11).uniform(-1, 1, (400, 400))
+
+
+def _noise(x, y, cell=0.25, x0=-30.0, y0=-30.0):
+    """Smooth random field in [-1, 1] at local coordinates (bilinear value noise)."""
+    gx = np.clip((np.asarray(x) - x0) / cell, 0, _NOISE.shape[1] - 1.001)
+    gy = np.clip((np.asarray(y) - y0) / cell, 0, _NOISE.shape[0] - 1.001)
+    i, j = gy.astype(int), gx.astype(int)
+    fy, fx = gy - i, gx - j
+    n = _NOISE
+    return (n[i, j] * (1 - fy) * (1 - fx) + n[i, j + 1] * (1 - fy) * fx + n[i + 1, j] * fy * (1 - fx)
+            + n[i + 1, j + 1] * fy * fx)
+
+
+def make_ms_scene(root: Path, nx: int = 3, ny: int = 3, spacing: float = 14.0, height: float = 40.0,
+                  irradiance: float = 1.25) -> Scene:
+    """Multispectral survey: 16-bit band images with XMP band names, offset between bands.
+
+    Digital numbers follow the calibration model with gain 1 and exposure 1 s:
+    DN = reflectance * irradiance / pi * 2**16.
+    """
+    from topolux.georef.crs import transform
+
+    root = Path(root)
+    img_dir = root / "images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    names, poses, rows = [], [], []
+    k = 0
+    for j in range(ny):
+        for i in range(nx):
+            k += 1
+            C = np.array([i * spacing, j * spacing, H0 + height + 0.3 * k])
+            R = look_down(0.05 * k)
+            for band, idx in MS_BANDS.items():
+                p = ground_points(R, C, shift=MS_SHIFT[band])
+                dn = reflectance(band, p[:, 0], p[:, 1]) * irradiance / np.pi * 65536
+                xmp = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/'
+                       '22-rdf-syntax-ns#"><rdf:Description xmlns:Camera="http://pix4d.com/camera/1.0/" '
+                       f'Camera:BandName="{band}" Camera:Irradiance="{irradiance}"/></rdf:RDF></x:xmpmeta>')
+                img = np.clip(dn, 0, 65534).reshape(H, W).astype(np.uint16)
+                Image.fromarray(img).save(img_dir / f"IMG_{k:04d}_{idx}.tif", tiffinfo={700: xmp.encode()})
+            names.append(f"IMG_{k:04d}_2.tif")
+            poses.append(Pose(R, -R @ C))
+            rows.append((names[-1], C))
+    utm = np.array([[E0 + C[0], N0 + C[1], C[2]] for _, C in rows])
+    llh = transform(utm, CRS, "EPSG:4979")
+    with open(root / "positions.csv", "w") as fh:
+        fh.write("image,lat,lon,h,std_e,std_n,std_u\n")
+        for (name, _), (lat, lon, h) in zip(rows, llh):
+            fh.write(f"{name},{lat:.10f},{lon:.10f},{h:.4f},0.02,0.02,0.03\n")
+    return Scene(root, names, poses)
 
 
 @dataclass

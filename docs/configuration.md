@@ -40,6 +40,11 @@ them).
 Raw GNSS processing of the aircraft receiver, used with
 `positions.source = "gnss"`. See [GNSS processing](gnss.md) for every key.
 
+## `[multispectral]`
+
+Reflectance maps and vegetation indices from multispectral cameras. See
+[Multispectral](multispectral.md) for every key.
+
 ## `[control]`
 
 | Key | Default | Meaning |

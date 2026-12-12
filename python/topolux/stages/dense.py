@@ -15,7 +15,7 @@ from topolux.georef.helmert import Similarity
 from topolux.io.pointcloud import write_las, write_ply
 from topolux.sfm.colmap import ColmapError, ColmapRunner
 from topolux.sfm.colmap_model import write_model_txt
-from topolux.stages._util import read_json, write_json
+from topolux.stages._util import image_root, read_json, write_json
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ class DenseStage(BaseStage):
                 write_model_txt(recon, engine_model)
         else:
             sim = Similarity.from_dict(acc["transform"])
-        inp = DenseInput(recon, sim, cfg.image_dir, out / "work", engine_model, ctx.threads,
+        inp = DenseInput(recon, sim, image_root(cfg), out / "work", engine_model, ctx.threads,
                          {"colmap": cfg.sfm.colmap})
         (out / "work").mkdir(exist_ok=True)
         res = engine.run(inp, cfg.dense)

@@ -52,6 +52,7 @@ dsm = "topolux.stages.dsm:DsmStage"
 dtm = "topolux.stages.dtm:DtmStage"
 ortho = "topolux.stages.ortho:OrthoStage"
 mesh = "topolux.stages.mesh:MeshStage"
+reflectance = "topolux.stages.multispectral:ReflectanceStage"
 report = "topolux.stages.report:ReportStage"
 
 [project.entry-points."topolux.gnss_solvers"]

@@ -110,7 +110,7 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                 image_root: Path | None = None, image_scale: float = 0.5, edge_margin: float = 0.02,
                 prefetch: int = 4, loader=load_image, visibility: bool = True, blend: float = 0.05,
                 occlusion_tol: float = 1.0, tile: int | None = None, sink=None,
-                cache_images: int = 16) -> OrthoResult:
+                cache_images: int = 16, bands: int = 3, floating: bool = False) -> OrthoResult:
     """Build a (true) orthomosaic.
 
     With ``visibility`` each image keeps a depth buffer of the DSM, so cells
@@ -122,6 +122,10 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
     mapped); each finished tile goes to ``sink(window, rgba)`` and the result
     holds no full-size array. Decoded images are kept in a small cache so
     neighbouring tiles reuse them.
+
+    With ``floating`` the loader returns float32 images of ``bands`` channels
+    (NaN = no data) and the result is float32 with NaN where no image covers a
+    cell, for example reflectance; otherwise RGBA uint8.
     """
     same = not resolution or abs(resolution - dsm_spec.res) < 1e-12
     spec = dsm_spec if same else dsm_spec.with_resolution(resolution)
@@ -138,7 +142,12 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
     halo = 0
     if visibility and t < max(spec.nrows, spec.ncols):
         halo = occlusion_halo(recon, [i for i, _ in ids], z_max - z_min, spec.res, cap=t // 2)
-    full = None if sink is not None else np.zeros((spec.nrows, spec.ncols, 4), np.uint8)
+    if sink is not None:
+        full = None
+    elif floating:
+        full = np.full((spec.nrows, spec.ncols, bands), np.nan, np.float32)
+    else:
+        full = np.zeros((spec.nrows, spec.ncols, 4), np.uint8)
     used: dict[int, int] = {}
 
     def path_of(i):
@@ -166,7 +175,7 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                 height = resample_window(dsm, dsm_spec, hs)
             best = np.full((hs.nrows, hs.ncols), np.inf, dtype=np.float32)
             wsum = np.zeros((hs.nrows, hs.ncols), dtype=np.float32)
-            acc = np.zeros((hs.nrows, hs.ncols, 3), dtype=np.float32)
+            acc = np.zeros((hs.nrows, hs.ncols, bands if floating else 3), dtype=np.float32)
             todo = []
             for i, (r0, r1, c0, c1) in ids:
                 r0, r1, c0, c1 = max(r0, w.hr0), min(r1, w.hr1), max(c0, w.hc0), min(c1, w.hc1)
@@ -215,7 +224,7 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                     used[i] = used.get(i, 0) + n
                 while len(cache) > max(cache_images, prefetch):
                     cache.popitem(last=False)
-            rgba = _finish(wsum[w.inner], acc[w.inner])
+            rgba = _finish_float(wsum[w.inner], acc[w.inner]) if floating else _finish(wsum[w.inner], acc[w.inner])
             if sink is not None:
                 sink(w, rgba)
             else:
@@ -242,6 +251,13 @@ def _finish(wsum: np.ndarray, acc: np.ndarray) -> np.ndarray:
     rgba[covered, :3] = np.clip(acc[covered] / wsum[covered, None] + 0.5, 0, 255).astype(np.uint8)
     rgba[covered, 3] = 255
     return rgba
+
+
+def _finish_float(wsum: np.ndarray, acc: np.ndarray) -> np.ndarray:
+    out = np.full(acc.shape, np.nan, np.float32)
+    covered = wsum > 0
+    out[covered] = acc[covered] / wsum[covered, None]
+    return out
 
 
 __all__ = ["OrthoResult", "build_ortho", "footprint", "load_image", "scale_brown"]

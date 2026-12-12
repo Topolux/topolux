@@ -67,3 +67,14 @@ def name_index(names) -> dict[str, str]:
     for k in clash:
         idx.pop(k, None)
     return idx
+
+
+def image_root(cfg) -> Path:
+    """Folder the image names of the reconstruction refer to.
+
+    Multispectral projects run SfM on 8-bit copies of the reference band,
+    written by the import stage.
+    """
+    if cfg.multispectral.enabled:
+        return cfg.workdir / "import" / "sfm_images"
+    return cfg.image_dir

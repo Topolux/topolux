@@ -202,6 +202,13 @@ def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, ac
     img = image.reshape(h, w, ch).astype(np.float32)
     col = (img[v0, u0] * (1 - fu) * (1 - fv) + img[v0, u1] * fu * (1 - fv) + img[v1, u0] * (1 - fu) * fv
            + img[v1, u1] * fu * fv)
+    if image.dtype.kind == "f":  # NaN pixels are masked: leave those cells to other images
+        good = np.isfinite(img[v0, u0]).all(1) & np.isfinite(img[v0, u1]).all(1) & \
+            np.isfinite(img[v1, u0]).all(1) & np.isfinite(img[v1, u1]).all(1)
+        if not good.all():
+            r, c, s, cur, col = r[good], c[good], s[good], cur[good], col[good]
+            if not len(r):
+                return 0
     if blend <= 0:
         best[r, c] = s
         wsum[r, c] = 1.0

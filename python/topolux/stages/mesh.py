@@ -15,6 +15,7 @@ from topolux.mesh.engines import MeshInput
 from topolux.mesh.mesh import write_obj, write_ply
 from topolux.mesh.texture import texture_mesh
 from topolux.raster import tiles
+from topolux.stages._util import image_root
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class MeshStage(BaseStage):
         texture = None
         if m.texture == "views" and mesh.n_faces:
             ctx.progress(0.2, "texturing")
-            texture = texture_mesh(mesh, recon, cfg.image_dir, m.texture_scale, m.page_size,
+            texture = texture_mesh(mesh, recon, image_root(cfg), m.texture_scale, m.page_size,
                                    prefetch=min(ctx.threads, 8))
         obj = out / "mesh.obj"
         write_obj(obj, mesh, texture, offset=off)

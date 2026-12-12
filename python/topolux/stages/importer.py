@@ -95,7 +95,7 @@ class ImportStage(BaseStage):
     version = "1"
     provides = ("images",)
     optional_requires = ("gnss_positions",)
-    config_sections = ("project", "positions")
+    config_sections = ("project", "positions", "multispectral")
 
     def input_signature(self, cfg):
         root = cfg.image_dir
@@ -108,6 +108,18 @@ class ImportStage(BaseStage):
         if not root.is_dir():
             raise PipelineError(f"image folder {root} does not exist")
         paths = scan_images(root, cfg.project.image_extensions, cfg.project.recursive)
+        ms = None
+        if cfg.multispectral.enabled:
+            from topolux.msi import prepare
+
+            try:
+                caps, ref, paths = prepare.select(paths, root, cfg.multispectral.reference_band,
+                                                  [cfg.resolve(p) for p in cfg.multispectral.panel_images])
+            except ValueError as exc:
+                raise PipelineError(str(exc)) from exc
+            ms = {"captures": len(caps), "reference_band": ref,
+                  "bands": sorted({b for c in caps.values() for b in c.files})}
+            log.info("multispectral: %d captures, SfM on the %s band", len(caps), ref)
         if len(paths) < 2:
             raise PipelineError(f"found {len(paths)} images in {root}; at least 2 are needed")
         metas = read_many(paths, ctx.threads)
@@ -146,6 +158,10 @@ class ImportStage(BaseStage):
         if pos.source == "exif" and any(r.meta.get("alt_ref") == "msl" for r in with_prior):
             metrics["warning_heights"] = "EXIF heights are above sea level, not ellipsoidal"
         out = ctx.stage_dir(self.name)
+        if ms is not None:
+            metrics["multispectral"] = ms
+            ctx.progress(0.5, "8-bit copies of the reference band")
+            iset.root = str(prepare.write_8bit(paths, root, out / "sfm_images"))
         path = out / "images.json"
         iset.save(path)
         write_json(out / "metrics.json", metrics)

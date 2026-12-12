@@ -143,6 +143,23 @@ int64_t ortho_accumulate(const OrthoGrid& g, const double* brown, const double* 
       }
       const double du = (q.u - hw) / hw, dv = (q.v - hh) / hh;
       const float score = (float)std::sqrt((du * du + dv * dv) / 2.0);
+      // bilinear sample at pixel-centre coordinates
+      const double uc = q.u - 0.5, vc = q.v - 0.5;
+      int64_t u0 = std::clamp<int64_t>((int64_t)std::floor(uc), 0, std::max<int64_t>(w - 2, 0));
+      int64_t v0 = std::clamp<int64_t>((int64_t)std::floor(vc), 0, std::max<int64_t>(h - 2, 0));
+      const int64_t u1 = std::min(u0 + 1, w - 1), v1 = std::min(v0 + 1, h - 1);
+      const double fu = std::clamp(uc - u0, 0.0, 1.0), fv = std::clamp(vc - v0, 0.0, 1.0);
+      const int64_t i00 = (v0 * w + u0) * ch, i01 = (v0 * w + u1) * ch;
+      const int64_t i10 = (v1 * w + u0) * ch, i11 = (v1 * w + u1) * ch;
+      const double w00 = (1 - fu) * (1 - fv), w01 = fu * (1 - fv), w10 = (1 - fu) * fv, w11 = fu * fv;
+      if (im.fdata) {  // masked float pixel: leave the cell to other images
+        const float* d = im.fdata;
+        bool finite = true;
+        for (int64_t s = 0; s < ch && finite; ++s)
+          finite = std::isfinite(d[i00 + s]) && std::isfinite(d[i01 + s]) && std::isfinite(d[i10 + s]) &&
+                   std::isfinite(d[i11 + s]);
+        if (!finite) continue;
+      }
       const int64_t k = r * g.ncols + c;
       float* a = acc + k * ch;
       if (tau <= 0) {
@@ -163,20 +180,14 @@ int64_t ortho_accumulate(const OrthoGrid& g, const double* brown, const double* 
         }
       }
       const float wgt = tau <= 0 ? 1.0f : (float)std::exp(-(score - best[k]) / tau);
-      // bilinear sample at pixel-centre coordinates
-      const double uc = q.u - 0.5, vc = q.v - 0.5;
-      int64_t u0 = std::clamp<int64_t>((int64_t)std::floor(uc), 0, std::max<int64_t>(w - 2, 0));
-      int64_t v0 = std::clamp<int64_t>((int64_t)std::floor(vc), 0, std::max<int64_t>(h - 2, 0));
-      const int64_t u1 = std::min(u0 + 1, w - 1), v1 = std::min(v0 + 1, h - 1);
-      const double fu = std::clamp(uc - u0, 0.0, 1.0), fv = std::clamp(vc - v0, 0.0, 1.0);
-      const uint8_t* p00 = im.data + (v0 * w + u0) * ch;
-      const uint8_t* p01 = im.data + (v0 * w + u1) * ch;
-      const uint8_t* p10 = im.data + (v1 * w + u0) * ch;
-      const uint8_t* p11 = im.data + (v1 * w + u1) * ch;
-      for (int64_t s = 0; s < ch; ++s) {
-        const double val = p00[s] * (1 - fu) * (1 - fv) + p01[s] * fu * (1 - fv) + p10[s] * (1 - fu) * fv +
-                           p11[s] * fu * fv;
-        a[s] += wgt * (float)val;
+      if (im.fdata) {
+        const float* d = im.fdata;
+        for (int64_t s = 0; s < ch; ++s)
+          a[s] += wgt * (float)(d[i00 + s] * w00 + d[i01 + s] * w01 + d[i10 + s] * w10 + d[i11 + s] * w11);
+      } else {
+        const uint8_t* d = im.data;
+        for (int64_t s = 0; s < ch; ++s)
+          a[s] += wgt * (float)(d[i00 + s] * w00 + d[i01 + s] * w01 + d[i10 + s] * w10 + d[i11 + s] * w11);
       }
       wsum[k] += wgt;
       ++used;
