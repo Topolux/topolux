@@ -49,9 +49,18 @@ def test_values_roundtrip_and_validation(tmp_path):
 
 
 @pytest.fixture
-def qapp():
+def qapp(tmp_path_factory):
     qt = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    return qt.QApplication.instance() or qt.QApplication([])
+    from PySide6.QtCore import QSettings
+
+    # keep the recent-projects list and timings of the tests out of the user's settings
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, str(tmp_path_factory.mktemp("qsettings")))
+    app = qt.QApplication.instance() or qt.QApplication([])
+    from topolux.gui import i18n, theme
+
+    i18n.set_language("en")
+    theme.apply(app, "dark")
+    return app
 
 
 def _wait(app, cond, timeout=60.0):
@@ -75,8 +84,8 @@ def test_window_runs_project(qapp, tmp_path):
     FakeSfm.scene = scene
     SFM_BACKENDS.register("fake")(FakeSfm)
     write_config(tmp_path, ortho_resolution=0.25)
-    win = MainWindow(tmp_path / "topolux.toml")
-    assert win.stage_table.rowCount() >= 10
+    win = MainWindow(tmp_path / "topolux.toml", check_colmap=False)
+    assert len(win.process.rows) >= 10
     # an edit in the form changes the config and marks the project changed
     ed = win.settings.editors["mesh.max_faces"][0]
     ed.w.setText("20000")
@@ -121,7 +130,7 @@ def test_window_stop(qapp, tmp_path):
             return {}
 
     (tmp_path / "topolux.toml").write_text('[project]\nimages = "."\n')
-    win = MainWindow(tmp_path / "topolux.toml")
+    win = MainWindow(tmp_path / "topolux.toml", check_colmap=False)
     win.project._pipeline = None
     from topolux.core.pipeline import Pipeline
 

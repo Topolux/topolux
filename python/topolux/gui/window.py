@@ -1,44 +1,49 @@
-"""Main window: project settings, run with live progress, outputs and previews."""
+"""Main window: a navigation rail on the left and one page per task.
+
+Start (new, open, sample, recent projects) - Project (what it holds, quality,
+outputs, coordinates, all settings) - Process (stage timeline and log) - Map
+(orthomosaic and elevation models) - 3D (point clouds) - Results (accuracy and
+files).
+"""
 
 from __future__ import annotations
 
 import logging
 import queue
+import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QFont, QKeySequence
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QComboBox,
+    QApplication,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
-    QPlainTextEdit,
-    QProgressBar,
-    QPushButton,
-    QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
+    QProgressDialog,
+    QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 import topolux
-from topolux.core.config import dump_config
-from topolux.gui import colmap_setup
-from topolux.gui import fields as F
-from topolux.gui.imageview import ImageView
-from topolux.gui.settings import SettingsPanel
+from topolux.gui import colmap_setup, i18n, icons, theme
+from topolux.gui.i18n import duration, tr
+from topolux.gui.mapview import MapPage
+from topolux.gui.process import ProcessPage, stage_title
+from topolux.gui.project_page import ProjectPage
+from topolux.gui.report_page import ReportPage
+from topolux.gui.start import StartPage, forget_project, remember_project
+from topolux.gui.viewer3d import ViewerPage
+from topolux.gui.widgets import Chip, button, label
 
-STATE_TEXT = {"pending": "", "skipped": "up to date", "running": "running", "done": "done", "failed": "failed",
-              "cancelled": "stopped", "disabled": "off", "cached": "done earlier"}
+PAGES = (("start", "Home", "home"), ("project", "Project", "project"), ("process", "Process", "timeline"),
+         ("map", "Map", "map"), ("view3d", "3D", "cube"), ("results", "Results", "report"))
 
 
 class QueueHandler(logging.Handler):
@@ -57,10 +62,12 @@ class QueueHandler(logging.Handler):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, project_path: str | Path | None = None):
+    def __init__(self, project_path: str | Path | None = None, check_colmap: bool = True):
         super().__init__()
         self.setWindowTitle("Topolux")
-        self.resize(1280, 820)
+        self.setWindowIcon(icons.app_icon())
+        self.resize(1360, 860)
+        self.setMinimumSize(980, 640)
         self.project: topolux.Project | None = None
         self.job = None
         self.dirty = False
@@ -69,171 +76,289 @@ class MainWindow(QMainWindow):
         self.log_handler = QueueHandler(self.log_queue)
         logging.getLogger("topolux").addHandler(self.log_handler)
         logging.getLogger("topolux").setLevel(logging.INFO)
+        self._actions()
         self._build()
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._poll)
         self.timer.start()
+        self.tick = QTimer(self)
+        self.tick.setInterval(1000)
+        self.tick.timeout.connect(lambda: self.process.tick())
+        self.tick.start()
         self._update_actions()
         if project_path:
             self.open_project(project_path)
-        QTimer.singleShot(400, lambda: colmap_setup.check_on_start(self))
+        if check_colmap:
+            QTimer.singleShot(600, lambda: colmap_setup.check_on_start(self))
 
-    # -- layout ---------------------------------------------------------------
-    def _build(self):
-        tb = self.addToolBar("Main")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
-
-        def act(text, slot, key=None, tip=""):
+    # -- actions and shortcuts -------------------------------------------------------
+    def _actions(self):
+        def act(text, slot, key=None):
             a = QAction(text, self)
             a.triggered.connect(slot)
             if key:
                 a.setShortcut(QKeySequence(key))
-            a.setToolTip(tip or text)
-            tb.addAction(a)
+            self.addAction(a)
             return a
 
-        self.a_new = act("New", self.new_project, "Ctrl+N", "Create a project in a folder")
-        self.a_open = act("Open", self.choose_project, "Ctrl+O", "Open a topolux.toml project")
-        self.a_save = act("Save", self.save_project, "Ctrl+S", "Save the settings to topolux.toml")
-        tb.addSeparator()
-        self.a_run = act("Run", lambda: self.run(), "F5", "Run every stage that is not up to date")
-        self.a_rerun = act("Run all again", lambda: self.run(force=("all",)), "Shift+F5", "Run every stage again")
-        self.a_stop = act("Stop", self.stop, "Esc", "Stop after the current step")
-        tb.addSeparator()
-        self.a_report = act("Report", self.open_report, None, "Open the quality report")
-        self.a_folder = act("Output folder", self.open_workdir, None, "Open the output folder")
-        tb.addSeparator()
-        self.a_colmap = act("COLMAP", lambda: colmap_setup.manage(self), None,
-                            "Show which COLMAP is used, or download the official build")
+        self.a_new = act(tr("New project"), self.new_project, "Ctrl+N")
+        self.a_open = act(tr("Open project"), self.choose_project, "Ctrl+O")
+        self.a_save = act(tr("Save"), self.save_project, "Ctrl+S")
+        self.a_run = act(tr("Start processing"), lambda: self.run(), "F5")
+        self.a_rerun = act(tr("Process all again"), lambda: self.run(force=("all",)), "Shift+F5")
+        self.a_stop = act(tr("Stop"), self.stop, "Esc")
+        self.a_report = act(tr("Open full report"), self.open_report)
+        self.a_folder = act(tr("Open output folder"), self.open_workdir)
+        for i, (key, _, _) in enumerate(PAGES):
+            act("", lambda _=False, k=key: self.show_page(k), f"Ctrl+{i + 1}")
 
-        self.settings = SettingsPanel()
-        self.settings.changed.connect(self._config_edited)
-
-        right = QTabWidget()
-        self.tabs = right
-        # run tab
-        run = QWidget()
-        rl = QVBoxLayout(run)
-        self.overall = QProgressBar()
-        self.overall.setRange(0, 1000)
-        self.overall.setFormat("%p %")
-        rl.addWidget(self.overall)
-        self.stage_table = QTableWidget(0, 4)
-        self.stage_table.setHorizontalHeaderLabels(["Stage", "State", "Progress", "Time"])
-        self.stage_table.verticalHeader().setVisible(False)
-        self.stage_table.verticalHeader().setDefaultSectionSize(24)
-        self.stage_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.stage_table.setSelectionMode(QTableWidget.NoSelection)
-        hh = self.stage_table.horizontalHeader()
-        hh.setSectionResizeMode(2, QHeaderView.Stretch)
-        rl.addWidget(self.stage_table, 2)
-        self.step_label = QLabel()
-        rl.addWidget(self.step_label)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(5000)
-        mono = QFont("monospace")
-        mono.setStyleHint(QFont.Monospace)
-        self.log_view.setFont(mono)
-        rl.addWidget(self.log_view, 3)
-        right.addTab(run, "Run")
-        # outputs tab
-        out = QWidget()
-        ol = QVBoxLayout(out)
-        self.outputs = QListWidget()
-        self.outputs.itemDoubleClicked.connect(lambda it: self._open_path(it.data(Qt.UserRole)))
-        ol.addWidget(QLabel("Double-click a file to open it."))
-        ol.addWidget(self.outputs)
-        right.addTab(out, "Outputs")
-        # preview tab
-        prev = QWidget()
-        pl = QVBoxLayout(prev)
-        row = QHBoxLayout()
-        self.preview_pick = QComboBox()
-        self.preview_pick.currentIndexChanged.connect(self._show_preview)
-        row.addWidget(QLabel("Show"))
-        row.addWidget(self.preview_pick, 1)
-        pl.addLayout(row)
-        self.image = ImageView()
-        pl.addWidget(self.image, 1)
-        right.addTab(prev, "Preview")
-        # project file tab
-        tf = QWidget()
-        tl = QVBoxLayout(tf)
-        self.toml = QPlainTextEdit()
-        self.toml.setFont(mono)
-        tl.addWidget(self.toml)
-        brow = QHBoxLayout()
-        self.toml_status = QLabel()
-        apply = QPushButton("Apply")
-        apply.clicked.connect(self._apply_toml)
-        brow.addWidget(self.toml_status, 1)
-        brow.addWidget(apply)
-        tl.addLayout(brow)
-        right.addTab(tf, "Project file")
-        right.currentChanged.connect(self._tab_changed)
-
-        split = QSplitter()
-        split.addWidget(self.settings)
-        split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([400, 880])
-        self.setCentralWidget(split)
-        self.status = QLabel()
+    # -- layout ----------------------------------------------------------------------
+    def _build(self):
+        c = theme.colors()
+        root = QWidget()
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        # navigation rail
+        nav = QFrame()
+        nav.setObjectName("nav")
+        nav.setFixedWidth(84)
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(8, 14, 8, 12)
+        nl.setSpacing(4)
+        logo = label()
+        logo.setPixmap(icons.app_icon().pixmap(40, 40))
+        logo.setAlignment(Qt.AlignHCenter)
+        nl.addWidget(logo)
+        nl.addSpacing(14)
+        self.nav_buttons: dict[str, QToolButton] = {}
+        for key, title, ico in PAGES:
+            b = self._nav_button(tr(title), ico)
+            b.clicked.connect(lambda _=False, k=key: self.show_page(k))
+            nl.addWidget(b)
+            self.nav_buttons[key] = b
+        nl.addStretch(1)
+        self.colmap_btn = self._nav_button("COLMAP", "chip", checkable=False)
+        self.colmap_btn.setToolTip(tr("Which COLMAP is used, or download the official build"))
+        self.colmap_btn.clicked.connect(lambda: colmap_setup.manage(self))
+        nl.addWidget(self.colmap_btn)
+        self.view_btn = self._nav_button(tr("View"), "moon" if c.name == "dark" else "sun", checkable=False)
+        self.view_btn.setToolTip(tr("Theme and language"))
+        self.view_btn.setPopupMode(QToolButton.InstantPopup)
+        self.view_btn.setMenu(self._view_menu())
+        nl.addWidget(self.view_btn)
+        h.addWidget(nav)
+        # header + pages
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        header = QFrame()
+        header.setObjectName("header")
+        header.setFixedHeight(60)
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(24, 0, 18, 0)
+        hl.setSpacing(10)
+        self.h_title = label("Topolux", "h2")
+        hl.addWidget(self.h_title)
+        self.h_chip = Chip("")
+        self.h_chip.hide()
+        hl.addWidget(self.h_chip)
+        hl.addStretch(1)
+        self.h_progress = label("", "muted")
+        hl.addWidget(self.h_progress)
+        self.save_btn = button(tr("Save"), "flat", "check", self.save_project, tr("Save the settings (Ctrl+S)"))
+        hl.addWidget(self.save_btn)
+        self.run_btn = button(tr("Start processing"), "primary", "play", lambda: self.run(),
+                              tr("Run every step that is not up to date (F5)"))
+        self.stop_btn = button(tr("Stop"), "danger", "stop", self.stop, tr("Stop after the current step (Esc)"))
+        hl.addWidget(self.run_btn)
+        hl.addWidget(self.stop_btn)
+        rl.addWidget(header)
+        self.pages = QStackedWidget()
+        self.start = StartPage()
+        self.start.new_requested.connect(self.new_project)
+        self.start.open_requested.connect(self.choose_project)
+        self.start.sample_requested.connect(self.make_sample)
+        self.start.project_chosen.connect(self.open_project)
+        self.project_page = ProjectPage()
+        self.project_page.changed.connect(self._config_edited)
+        self.process = ProcessPage()
+        self.process.run_btn.clicked.connect(lambda: self.run())
+        self.process.rerun_btn.clicked.connect(lambda: self.run(force=("all",)))
+        self.process.stop_btn.clicked.connect(self.stop)
+        self.map = MapPage()
+        self.viewer = ViewerPage()
+        self.results = ReportPage()
+        self.page_index = {}
+        for key, w in (("start", self.start), ("project", self.project_page), ("process", self.process),
+                       ("map", self.map), ("view3d", self.viewer), ("results", self.results)):
+            self.page_index[key] = self.pages.addWidget(w)
+        rl.addWidget(self.pages, 1)
+        h.addWidget(right, 1)
+        self.setCentralWidget(root)
+        self.status = label("", "muted")
         self.statusBar().addWidget(self.status, 1)
+        self.statusBar().setSizeGripEnabled(False)
+        # names the tests and older code use
+        self.settings = self.project_page.settings
+        self.overall = self.process.overall
+        self.step_label = self.process.step_label
+        self.outputs = self.results.outputs
+        self.show_page("start")
 
-    # -- project ----------------------------------------------------------------
-    def new_project(self):
-        d = QFileDialog.getExistingDirectory(self, "Project folder")
-        if not d:
+    def _nav_button(self, text, ico, checkable=True) -> QToolButton:
+        c = theme.colors()
+        b = QToolButton()
+        b.setProperty("nav", "true")
+        b.setText(text)
+        b.setIcon(icons.icon(ico, c.nav_text, 22, active=c.nav_active))
+        b.setIconSize(QSize(22, 22))
+        b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        b.setCheckable(checkable)
+        b.setAutoExclusive(checkable)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFixedWidth(68)
+        b.setMinimumHeight(58)
+        return b
+
+    def _view_menu(self) -> QMenu:
+        m = QMenu(self)
+        s = QSettings("Topolux", "topolux")
+        m.addSection(tr("Theme"))
+        g = QActionGroup(m)
+        cur = s.value("theme", "dark")
+        for key, text in (("dark", tr("Dark")), ("light", tr("Light")), ("auto", tr("Same as the system"))):
+            a = m.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(cur == key)
+            a.setActionGroup(g)
+            a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+        m.addSection(tr("Language"))
+        g2 = QActionGroup(m)
+        cur = s.value("language", "auto")
+        for key, text in (("auto", tr("Same as the system")), *i18n.LANGUAGES.items()):
+            a = m.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(cur == key)
+            a.setActionGroup(g2)
+            a.triggered.connect(lambda _=False, k=key: self.set_language(k))
+        return m
+
+    def show_page(self, key: str):
+        b = self.nav_buttons.get(key)
+        if b is not None and not b.isEnabled():
             return
-        imgs = QFileDialog.getExistingDirectory(self, "Images folder", d)
-        if not imgs:
+        self.pages.setCurrentIndex(self.page_index[key])
+        if b is not None:
+            b.setChecked(True)
+        if key == "start":
+            self.start.refresh()
+        elif key == "view3d":
+            self.viewer.ensure_loaded()
+
+    def current_page(self) -> str:
+        i = self.pages.currentIndex()
+        return next(k for k, v in self.page_index.items() if v == i)
+
+    # -- theme and language: rebuild the window in place -----------------------------
+    def set_theme(self, name: str):
+        QSettings("Topolux", "topolux").setValue("theme", name)
+        theme.apply(QApplication.instance(), name)
+        self._rebuild()
+
+    def set_language(self, code: str):
+        QSettings("Topolux", "topolux").setValue("language", code)
+        i18n.set_language(code)
+        self._rebuild()
+
+    def _rebuild(self):
+        page = self.current_page()
+        log = self.process.log_view.toPlainText()
+        running = self.job is not None
+        states = {n: (r.state, r.fraction, r.seconds) for n, r in self.process.rows.items()}
+        for a in list(self.actions()):
+            self.removeAction(a)
+        self._actions()
+        old = self.centralWidget()
+        self._build()
+        old.deleteLater()
+        self.process.log_view.setPlainText(log)
+        if self.project is not None:
+            self.project_page.set_config(self.project.config)
+            self._fill_stages()
+            for n, (st, fr, secs) in states.items():
+                self.process.set_stage(n, st, fr, secs)
+            self._refresh_outputs()
+            if running:
+                self.process.set_running(True)
+                self.process.run_started = self.run_started
+                self.project_page.set_running(True)
+        self._update_title()
+        self._update_actions()
+        self.show_page(page)
+
+    # -- project ---------------------------------------------------------------------
+    def new_project(self, images: str | None = None):
+        if self.job is not None or not self._confirm_discard():
             return
-        images = F.relative_path(Path(imgs), Path(d)).as_posix()
-        try:
-            p = topolux.Project.create(d, images=images, name=Path(d).name)
-        except FileExistsError:
-            p = Path(d) / "topolux.toml"
-            if QMessageBox.question(self, "Topolux", f"{p} exists. Open it?") != QMessageBox.Yes:
-                return
-            return self.open_project(p)
-        self.open_project(p.path)
+        from topolux.gui.wizard import NewProjectWizard
+
+        w = NewProjectWizard(self, images if isinstance(images, str) else None)
+        if w.exec() and w.project_path:
+            self.dirty = False
+            self.open_project(w.project_path)
+            if w.start_now and self.project is not None:
+                self.run()
 
     def choose_project(self):
         start = QSettings("Topolux", "topolux").value("last_project", "")
-        p, _ = QFileDialog.getOpenFileName(self, "Open project", str(start), "Topolux project (*.toml)")
+        p, _ = QFileDialog.getOpenFileName(self, tr("Open project"), str(start),
+                                           tr("Topolux project (*.toml)"))
         if p:
             self.open_project(p)
 
     def open_project(self, path):
-        if not self._confirm_discard():
+        if self.job is not None or not self._confirm_discard():
             return
+        path = Path(path)
+        if path.is_dir():
+            path = path / "topolux.toml"
         try:
             self.project = topolux.Project(path)
         except Exception as exc:  # noqa: BLE001 - any parse error is shown
-            QMessageBox.critical(self, "Topolux", f"Could not open {path}:\n{exc}")
+            if not path.exists():
+                forget_project(path)
+                self.start.refresh()
+            QMessageBox.critical(self, "Topolux", tr("Could not open {p}:\n{e}", p=path, e=exc))
             return
-        QSettings("Topolux", "topolux").setValue("last_project", str(self.project.path))
+        remember_project(self.project.path)
         self.dirty = False
-        self.settings.set_config(self.project.config)
+        self.project_page.set_config(self.project.config, rescan=True)
         self._fill_stages()
         self._refresh_outputs()
         self._update_title()
         self._update_actions()
-        self.log(f"Opened {self.project.path}")
+        self.log(tr("Opened {p}", p=self.project.path))
+        self.show_page("results" if self._has_results() else "project")
+
+    def _has_results(self) -> bool:
+        try:
+            return bool(self.project and "report" in self.project.outputs())
+        except Exception:  # noqa: BLE001
+            return False
 
     def save_project(self) -> bool:
-        if self.project is None:
+        if self.project is None or self.job is not None:
             return False
-        if not self._apply_toml_if_edited():
+        if not self.project_page.apply_toml_if_edited():
             return False
         self.project.save()
         self.dirty = False
         self._update_title()
-        self.log(f"Saved {self.project.path}")
+        self._update_actions()
+        self.log(tr("Saved {p}", p=self.project.path))
         return True
 
     def _config_edited(self, cfg):
@@ -242,72 +367,87 @@ class MainWindow(QMainWindow):
         self.dirty = True
         self._fill_stages()
         self._update_title()
+        self._update_actions()
 
     def _confirm_discard(self) -> bool:
         if not self.dirty or self.project is None:
             return True
-        r = QMessageBox.question(self, "Topolux", "Save the changed settings first?",
+        r = QMessageBox.question(self, "Topolux", tr("Save the changed settings first?"),
                                  QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         if r == QMessageBox.Save:
             return self.save_project()
-        return r == QMessageBox.Discard
+        if r == QMessageBox.Discard:
+            self.dirty = False
+            return True
+        return False
 
-    def _tab_changed(self, i):
-        if self.tabs.tabText(i) == "Project file" and self.project is not None:
-            self.toml.setPlainText(dump_config(self.project.config))
-            self.toml.document().setModified(False)
-            self.toml_status.clear()
+    def make_sample(self):
+        """Render the synthetic sample survey into a folder and open it."""
+        from topolux.sample import make_sample
 
-    def _apply_toml(self) -> bool:
-        if self.project is None:
-            return False
-        try:
-            cfg = F.config_from_toml(self.toml.toPlainText(), self.project.config.base_dir)
-        except ValueError as exc:
-            self.toml_status.setText(f"Not applied: {exc}")
-            self.toml_status.setStyleSheet("color: #c33;")
-            return False
-        self.toml_status.setText("Applied")
-        self.toml_status.setStyleSheet("")
-        self.toml.document().setModified(False)
-        self.settings.set_config(cfg)
-        self._config_edited(cfg)
-        return True
+        docs = Path.home() / "Documents"
+        root = (docs if docs.is_dir() else Path.home()) / "Topolux" / "sample"
+        if (root / "topolux.toml").exists():
+            return self.open_project(root / "topolux.toml")
+        state = {"f": 0.0, "error": None}
 
-    def _apply_toml_if_edited(self) -> bool:
-        if self.toml.document().isModified():
-            return self._apply_toml()
-        return True
+        def work():
+            try:
+                make_sample(root, progress=lambda f: state.__setitem__("f", f))
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                state["error"] = exc
 
-    # -- running ----------------------------------------------------------------
+        t = threading.Thread(target=work, name="topolux-sample", daemon=True)
+        dlg = QProgressDialog(tr("Making the sample survey…"), "", 0, 1000, self)
+        dlg.setWindowTitle(tr("Try the sample"))
+        dlg.setCancelButton(None)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        t.start()
+        while t.is_alive():
+            dlg.setValue(int(1000 * state["f"]))
+            QApplication.processEvents()
+            t.join(0.05)
+        dlg.close()
+        if state["error"] is not None:
+            QMessageBox.warning(self, "Topolux", tr("Could not make the sample:\n{e}", e=state["error"]))
+            return
+        self.open_project(root / "topolux.toml")
+        self.log(tr("The sample survey is in {p}", p=root))
+
+    # -- running ---------------------------------------------------------------------
     def run(self, force=()):
         if self.project is None or self.job is not None:
             return
         if colmap_setup.downloading(self):
-            QMessageBox.information(self, "Topolux", "COLMAP is still downloading; run again when it has finished.")
+            QMessageBox.information(self, "Topolux", tr("COLMAP is still downloading; start again when it has "
+                                                        "finished."))
             return
-        if not self._apply_toml_if_edited():
-            self.tabs.setCurrentIndex(3)
+        if not self.project_page.apply_toml_if_edited():
+            self.show_page("project")
+            self.project_page.setCurrentIndex(1)
             return
         if self.dirty:
             self.save_project()
         self._fill_stages()
-        self.settings.setEnabled(False)
+        self.project_page.set_running(True)
         self.run_started = time.monotonic()
+        self.process.set_running(True)
+        self.process.headline.setText(tr("Processing"))
         self.job = self.project.start(force=force)
-        self.log("Run started")
-        self.tabs.setCurrentIndex(0)
+        self.log(tr("Processing started"))
+        self.show_page("process")
         self._update_actions()
 
     def stop(self):
         if self.job is not None:
             self.job.cancel()
-            self.step_label.setText("Stopping after the current step…")
+            self.step_label.setText(tr("Stopping after the current step…"))
 
     def _poll(self):
         while True:
             try:
-                self.log_view.appendPlainText(self.log_queue.get_nowait())
+                self.process.log(self.log_queue.get_nowait())
             except queue.Empty:
                 break
         if self.job is None:
@@ -321,154 +461,105 @@ class MainWindow(QMainWindow):
 
     def _on_event(self, ev):
         k = ev.kind
+        p = self.process
         if k == "run_start":
             for name in ev.data.get("stages", []):
-                self._set_stage(name, "pending", 0.0)
+                p.set_stage(name, "pending", 0.0)
         elif k == "stage_skip":
             off = ev.message == "disabled"
-            self._set_stage(ev.stage, "disabled" if off else "skipped", 0.0 if off else 1.0)
+            p.set_stage(ev.stage, "disabled" if off else "skipped", 0.0 if off else 1.0)
         elif k == "stage_start":
-            self._set_stage(ev.stage, "running", 0.0)
-            self.step_label.setText(f"{ev.stage}…")
+            p.set_stage(ev.stage, "running", 0.0)
+            p.step_label.setText(stage_title(ev.stage)[0] + "…")
         elif k == "stage_progress":
-            if ev.fraction is not None:
-                self._set_stage(ev.stage, "running", ev.fraction)
+            p.set_stage(ev.stage, "running", ev.fraction, None, ev.message or None)
             if ev.message:
-                self.step_label.setText(f"{ev.stage}: {ev.message}")
+                p.step_label.setText(f"{stage_title(ev.stage)[0]}: {ev.message}")
         elif k == "stage_done":
-            self._set_stage(ev.stage, "done", 1.0, ev.data.get("seconds"))
+            p.set_stage(ev.stage, "done", 1.0, ev.data.get("seconds"))
+            if ev.stage in ("dsm", "dtm", "ortho", "dense", "classify", "report"):
+                self._refresh_outputs()
         elif k == "stage_error":
-            self._set_stage(ev.stage, "failed", None)
+            p.set_stage(ev.stage, "failed", None, None, ev.message or None)
         elif k == "cancelled" and ev.stage:
-            self._set_stage(ev.stage, "cancelled", None)
-        self._update_overall()
+            p.set_stage(ev.stage, "cancelled", None)
+        p.update_overall()
+        self.h_progress.setText(f"{self.overall.value() / 10:.0f} %")
 
     def _finished(self):
         job, self.job = self.job, None
         secs = time.monotonic() - self.run_started
-        self.settings.setEnabled(True)
-        msg = {"done": f"Finished in {secs:.1f} s", "cancelled": "Stopped",
-               "failed": f"Failed: {job.error}"}.get(job.state, job.state)
+        self.project_page.set_running(False)
+        self.process.set_running(False)
+        msg = {"done": tr("Finished in {t}", t=duration(secs)), "cancelled": tr("Stopped"),
+               "failed": tr("Failed: {e}", e=job.error)}.get(job.state, job.state)
+        self.process.headline.setText({"done": tr("All done"), "cancelled": tr("Stopped"),
+                                       "failed": tr("Processing failed")}.get(job.state, msg))
         self.step_label.setText(msg)
+        self.h_progress.clear()
         self.log(msg)
         self.status.setText(msg)
         self._refresh_outputs()
         self._update_actions()
+        if job.state == "done" and self.current_page() == "process":
+            QTimer.singleShot(1500, lambda: self.current_page() == "process" and self.show_page("results"))
         if job.state == "failed":
-            QMessageBox.warning(self, "Topolux", f"The run failed:\n{job.error}\n\nThe log has the details.")
+            QMessageBox.warning(self, "Topolux", tr("Processing failed:\n{e}\n\nThe log on the Process page has "
+                                                    "the details.", e=job.error))
 
-    # -- stage table --------------------------------------------------------------
     def _fill_stages(self):
-        t = self.stage_table
-        t.setRowCount(0)
-        self.rows: dict[str, int] = {}
         if self.project is None:
+            self.process.set_stages([])
             return
         try:
             status = self.project.status()
         except Exception as exc:  # noqa: BLE001 - e.g. a plugin missing in this install
-            self.log(f"Cannot list stages: {exc}")
+            self.log(tr("Cannot list the steps: {e}", e=exc))
             return
-        for st in status:
-            r = t.rowCount()
-            t.insertRow(r)
-            self.rows[st["stage"]] = r
-            t.setItem(r, 0, QTableWidgetItem(st["stage"]))
-            t.setItem(r, 1, QTableWidgetItem())
-            bar = QProgressBar()
-            bar.setRange(0, 1000)
-            bar.setTextVisible(False)
-            bar.setMaximumHeight(14)
-            t.setCellWidget(r, 2, bar)
-            t.setItem(r, 3, QTableWidgetItem())
-            if not st["enabled"]:
-                self._set_stage(st["stage"], "disabled", 0.0)
-            elif st["done"]:
-                self._set_stage(st["stage"], "cached", 1.0, st.get("seconds"))
-        t.resizeColumnToContents(0)
-        self._update_overall()
-
-    def _set_stage(self, name, state, fraction, seconds=None):
-        r = getattr(self, "rows", {}).get(name)
-        if r is None:
-            return
-        t = self.stage_table
-        t.item(r, 1).setText(STATE_TEXT.get(state, state))
-        t.item(r, 1).setData(Qt.UserRole, state)
-        bar = t.cellWidget(r, 2)
-        if fraction is not None:
-            bar.setValue(int(1000 * max(0.0, min(1.0, fraction))))
-        if seconds is not None:
-            t.item(r, 3).setText(f"{seconds:.1f} s")
-        color = {"failed": Qt.red, "cancelled": Qt.darkYellow, "disabled": Qt.gray}.get(state)
-        t.item(r, 1).setForeground(color if color is not None else self.palette().text())
+        self.process.n_images = len(self.project_page.survey.images) if self.project_page.survey else 0
+        self.process.set_stages(status)
 
     def stage_state(self, name) -> str | None:
-        r = getattr(self, "rows", {}).get(name)
-        return None if r is None else self.stage_table.item(r, 1).data(Qt.UserRole)
+        return self.process.stage_state(name)
 
-    def _update_overall(self):
-        t = self.stage_table
-        active = [r for r in range(t.rowCount()) if t.item(r, 1).data(Qt.UserRole) != "disabled"]
-        if not active:
-            self.overall.setValue(0)
-            return
-        total = sum(t.cellWidget(r, 2).value() for r in active)
-        self.overall.setValue(total // len(active))
-
-    # -- outputs ------------------------------------------------------------------
+    # -- outputs ---------------------------------------------------------------------
     def _refresh_outputs(self):
-        self.outputs.clear()
-        self.preview_pick.blockSignals(True)
-        self.preview_pick.clear()
-        if self.project is None:
-            self.preview_pick.blockSignals(False)
-            return
-        try:
-            outs = self.project.outputs()
-        except Exception:  # noqa: BLE001 - no manifest yet
-            outs = {}
-        for key, path in sorted(outs.items()):
-            it = QListWidgetItem(f"{key}  —  {path}")
-            it.setData(Qt.UserRole, str(path))
-            self.outputs.addItem(it)
-        wd = self.project.config.workdir
-        for p in sorted(wd.glob("*/*preview*.png")) if wd.exists() else []:
-            self.preview_pick.addItem(p.parent.name, str(p))
-        self.preview_pick.blockSignals(False)
-        if self.preview_pick.count():
-            i = max(0, self.preview_pick.findText("ortho"))
-            self.preview_pick.setCurrentIndex(i)
-            self._show_preview(i)
-        else:
-            self.image.clear()
+        outs, wd = {}, None
+        if self.project is not None:
+            wd = self.project.config.workdir
+            try:
+                outs = self.project.outputs()
+            except Exception:  # noqa: BLE001 - no manifest yet
+                outs = {}
+        self.map.set_outputs(outs, wd)
+        self.viewer.set_outputs(outs, active=self.current_page() == "view3d")
+        self.results.set_results(outs, wd)
         self._update_actions()
 
-    def _show_preview(self, i):
-        p = self.preview_pick.itemData(i)
-        if p:
-            self.image.show_file(p)
+    @property
+    def preview_pick(self):
+        return self.map.layer_pick
 
     def open_report(self):
         p = self.project.outputs().get("report") if self.project else None
         if p:
-            self._open_path(p)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
     def open_workdir(self):
         if self.project:
             self.project.config.workdir.mkdir(parents=True, exist_ok=True)
-            self._open_path(self.project.config.workdir)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.project.config.workdir)))
 
-    def _open_path(self, p):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
-
-    # -- misc ---------------------------------------------------------------------
+    # -- misc ------------------------------------------------------------------------
     def log(self, text: str):
-        self.log_view.appendPlainText(f"{time.strftime('%H:%M:%S')} {text}")
+        self.process.log(f"{time.strftime('%H:%M:%S')} {text}")
 
     def _update_title(self):
         name = self.project.config.project.name if self.project else ""
         self.setWindowTitle(f"Topolux — {name}{' *' if self.dirty else ''}" if name else "Topolux")
+        self.h_title.setText(name or "Topolux")
+        self.h_chip.set(tr("Unsaved changes"), "chip-warn")
+        self.h_chip.setVisible(self.dirty)
 
     def _update_actions(self):
         has, running = self.project is not None, self.job is not None
@@ -484,10 +575,19 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 report = False
         self.a_report.setEnabled(report)
+        self.save_btn.setVisible(has and self.dirty and not running)
+        self.run_btn.setVisible(has and not running)
+        self.stop_btn.setVisible(running)
+        self.run_btn.setText(tr("Process again") if report else tr("Start processing"))
+        for key in ("project", "process", "map", "view3d", "results"):
+            self.nav_buttons[key].setEnabled(has)
+        self.process.run_btn.setEnabled(has and not running)
+        self.process.rerun_btn.setEnabled(has and not running)
 
     def closeEvent(self, ev):  # noqa: N802 - Qt naming
         if self.job is not None:
-            if QMessageBox.question(self, "Topolux", "A run is in progress. Stop it and quit?") != QMessageBox.Yes:
+            if QMessageBox.question(self, "Topolux", tr("Processing is running. Stop it and quit?")) \
+                    != QMessageBox.Yes:
                 ev.ignore()
                 return
             self.job.cancel()
