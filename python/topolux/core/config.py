@@ -128,7 +128,10 @@ class OrthoSection(_Section):
     enabled: bool = True
     resolution: float | None = None  # meters; None = DSM resolution
     image_scale: float = 0.5  # decode images at this scale (JPEG decodes faster)
-    edge_margin: float = 0.05  # fraction of the image border not used
+    edge_margin: float = 0.02  # fraction of the image border not used
+    true_ortho: bool = True  # depth-buffer visibility test against the DSM
+    blend: float = 0.05  # seam blending width (score units); 0 = hard seams
+    occlusion_tol: float = 1.0  # meters of depth tolerance in the visibility test
 
 
 class ReportSection(_Section):

@@ -26,7 +26,7 @@ def load_grid(path):
 @STAGES.register("ortho")
 class OrthoStage(BaseStage):
     name = "ortho"
-    version = "1"
+    version = "2"
     requires = ("oriented", "dsm_grid")
     provides = ("ortho",)
     config_sections = ("ortho",)
@@ -40,7 +40,8 @@ class OrthoStage(BaseStage):
         grid, spec = load_grid(ctx.artifact("dsm_grid"))
         o = cfg.ortho
         res = build_ortho(recon, grid, spec, o.resolution, cfg.image_dir, o.image_scale, o.edge_margin,
-                          prefetch=min(ctx.threads, 8))
+                          prefetch=min(ctx.threads, 8), visibility=o.true_ortho, blend=o.blend,
+                          occlusion_tol=o.occlusion_tol)
         off = recon.frame.offset
         tif = ctx.stage_dir(self.name) / "orthomosaic.tif"
         s = res.spec

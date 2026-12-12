@@ -69,9 +69,33 @@ def footprint(recon: Reconstruction, image_id: int, z_min: float, z_max: float, 
     return pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()
 
 
+def _buffer_scale(cell_heights: np.ndarray, center_z: float, focal: float, res: float) -> float:
+    """Depth-buffer pixel size so that one buffer pixel holds about one DSM cell.
+
+    A buffer finer than the projected cell leaves gaps that let hidden cells
+    look visible; the roof level (90th percentile height) gives the largest
+    projected cells, which keeps the test conservative.
+    """
+    finite = cell_heights[np.isfinite(cell_heights)]
+    if len(finite) == 0:
+        return 1.0
+    depth = center_z - float(np.percentile(finite, 90))
+    if depth <= 1e-6:
+        return 1.0
+    return max(1.0, 1.5 * res * focal / depth)
+
+
 def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, resolution: float | None = None,
-                image_root: Path | None = None, image_scale: float = 0.5, edge_margin: float = 0.05,
-                prefetch: int = 4, loader=load_image) -> OrthoResult:
+                image_root: Path | None = None, image_scale: float = 0.5, edge_margin: float = 0.02,
+                prefetch: int = 4, loader=load_image, visibility: bool = True, blend: float = 0.05,
+                occlusion_tol: float = 1.0) -> OrthoResult:
+    """Build a (true) orthomosaic.
+
+    With ``visibility`` each image keeps a depth buffer of the DSM, so cells
+    that a building hides from it are left to other images (true ortho).
+    ``blend`` > 0 mixes images whose view of a cell is almost as good as the
+    best one, which hides seams; ``blend`` <= 0 gives hard seams.
+    """
     same = not resolution or abs(resolution - dsm_spec.res) < 1e-12
     spec = dsm_spec if same else dsm_spec.with_resolution(resolution)
     height = dsm if spec is dsm_spec else resample_nearest(dsm, dsm_spec, spec)
@@ -81,7 +105,8 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
         raise ValueError("DSM has no valid cells")
     z_min, z_max = float(finite.min()), float(finite.max())
     best = np.full((spec.nrows, spec.ncols), np.inf, dtype=np.float32)
-    out = np.zeros((spec.nrows, spec.ncols, 3), dtype=np.uint8)
+    wsum = np.zeros((spec.nrows, spec.ncols), dtype=np.float32)
+    acc = np.zeros((spec.nrows, spec.ncols, 3), dtype=np.float32)
     used: dict[int, int] = {}
     ids = []
     for i in recon.registered_ids:
@@ -110,19 +135,26 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
             brown[[0, 2]] *= sx
             brown[[1, 3]] *= sy
             pose = recon.poses[i]
+            h = np.ascontiguousarray(height[r0:r1, c0:c1])
+            bs = _buffer_scale(h, float(pose.center[2]), 0.5 * (brown[0] + brown[1]), spec.res)
             b = np.ascontiguousarray(best[r0:r1, c0:c1])
-            o = np.ascontiguousarray(out[r0:r1, c0:c1])
-            n = accel.ortho_update(
-                np.ascontiguousarray(height[r0:r1, c0:c1]),
-                spec.x_left + c0 * spec.res, spec.y_top - r0 * spec.res, spec.res,
-                brown, pose.R, pose.t, img, b, o, edge_margin,
+            ws = np.ascontiguousarray(wsum[r0:r1, c0:c1])
+            ac = np.ascontiguousarray(acc[r0:r1, c0:c1])
+            n = accel.ortho_accumulate(
+                h, spec.x_left + c0 * spec.res, spec.y_top - r0 * spec.res, spec.res,
+                brown, pose.R, pose.t, img, b, ws, ac, edge_margin=edge_margin, blend=blend,
+                visibility=visibility, buffer_scale=bs, occlusion_tol=occlusion_tol,
             )
             if n:
                 best[r0:r1, c0:c1] = b
-                out[r0:r1, c0:c1] = o
+                wsum[r0:r1, c0:c1] = ws
+                acc[r0:r1, c0:c1] = ac
                 used[i] = n
-    alpha = np.where(np.isfinite(best), 255, 0).astype(np.uint8)
-    rgba = np.concatenate([out, alpha[:, :, None]], axis=2)
+    covered = wsum > 0
+    rgb = np.zeros((spec.nrows, spec.ncols, 3), dtype=np.uint8)
+    rgb[covered] = np.clip(acc[covered] / wsum[covered, None] + 0.5, 0, 255).astype(np.uint8)
+    alpha = np.where(covered, 255, 0).astype(np.uint8)
+    rgba = np.concatenate([rgb, alpha[:, :, None]], axis=2)
     log.info("orthomosaic %d x %d from %d images", spec.nrows, spec.ncols, len(used))
     return OrthoResult(rgba, spec, used)
 

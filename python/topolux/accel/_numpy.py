@@ -150,3 +150,68 @@ def ortho_update(dsm: np.ndarray, x_left: float, y_top: float, res: float, brown
     best[vr, vc] = score
     out[vr, vc] = np.clip(np.rint(col), 0, 255).astype(out.dtype)
     return int(len(vr))
+
+
+def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, acc, edge_margin=0.02,
+                     blend=0.05, visibility=True, buffer_scale=1.0, occlusion_tol=1.0) -> int:
+    """True-orthophoto accumulation of one image (see the C++ kernel for the model).
+
+    ``best``, ``wsum`` and ``acc`` change in place.
+    """
+    nrows, ncols = dsm.shape
+    h, w = image.shape[:2]
+    ch = image.shape[2]
+    vr, vc = np.nonzero(np.isfinite(dsm))
+    P = np.stack([x_left + (vc + 0.5) * res, y_top - (vr + 0.5) * res, dsm[vr, vc].astype(np.float64)], axis=1)
+    pc = P @ np.asarray(R).T + t
+    z = pc[:, 2]
+    front = z > 0
+    zs = np.where(front, z, 1.0)
+    xd, yd = _distort(pc[:, 0] / zs, pc[:, 1] / zs, brown)
+    u = brown[0] * xd + brown[2]
+    v = brown[1] * yd + brown[3]
+    keep = front
+    if visibility:
+        bs = max(1.0, float(buffer_scale))
+        bw, bh = int(np.ceil(w / bs)), int(np.ceil(h / bs))
+        inimg = front & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        bu = np.minimum((np.where(inimg, u, 0) / bs).astype(np.int64), bw - 1)
+        bv = np.minimum((np.where(inimg, v, 0) / bs).astype(np.int64), bh - 1)
+        depth = np.full(bw * bh, np.inf, np.float32)
+        np.minimum.at(depth, (bv * bw + bu)[inimg], z[inimg].astype(np.float32))
+    mu, mv = max(edge_margin * w, 0.0), max(edge_margin * h, 0.0)
+    keep &= (u >= mu) & (u <= w - mu) & (v >= mv) & (v <= h - mv)
+    if visibility:
+        keep &= z <= depth[bv * bw + bu] + occlusion_tol
+    du = (u - w / 2) / (w / 2)
+    dv = (v - h / 2) / (h / 2)
+    score = np.sqrt((du * du + dv * dv) / 2.0).astype(np.float32)
+    cur = best[vr, vc]
+    if blend <= 0:
+        keep &= score < cur
+    else:
+        keep &= score - cur <= 8.0 * blend
+    if not keep.any():
+        return 0
+    r, c, uu, vv, s, cur = vr[keep], vc[keep], u[keep] - 0.5, v[keep] - 0.5, score[keep], cur[keep]
+    u0 = np.clip(np.floor(uu).astype(np.int64), 0, max(w - 2, 0))
+    v0 = np.clip(np.floor(vv).astype(np.int64), 0, max(h - 2, 0))
+    u1, v1 = np.minimum(u0 + 1, w - 1), np.minimum(v0 + 1, h - 1)
+    fu = np.clip(uu - u0, 0, 1)[:, None]
+    fv = np.clip(vv - v0, 0, 1)[:, None]
+    img = image.reshape(h, w, ch).astype(np.float32)
+    col = (img[v0, u0] * (1 - fu) * (1 - fv) + img[v0, u1] * fu * (1 - fv) + img[v1, u0] * (1 - fu) * fv
+           + img[v1, u1] * fu * fv)
+    if blend <= 0:
+        best[r, c] = s
+        wsum[r, c] = 1.0
+        acc[r, c] = col
+        return int(len(r))
+    nb = np.minimum(cur, s)
+    with np.errstate(invalid="ignore", over="ignore"):
+        f = np.where(np.isfinite(cur), np.exp(-(cur - nb) / blend), 0.0).astype(np.float32)
+    wgt = np.exp(-(s - nb) / blend).astype(np.float32)
+    best[r, c] = nb
+    wsum[r, c] = wsum[r, c] * f + wgt
+    acc[r, c] = acc[r, c] * f[:, None] + wgt[:, None] * col
+    return int(len(r))
