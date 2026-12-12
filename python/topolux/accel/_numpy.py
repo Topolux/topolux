@@ -70,6 +70,22 @@ def fill_nodata(grid: np.ndarray, iterations: int) -> np.ndarray:
     return g
 
 
+def minmax_filter(grid: np.ndarray, radius: int, take_max: bool) -> np.ndarray:
+    """Separable square-window min/max; cells outside the grid are ignored."""
+    g = np.array(grid, dtype=np.float32)
+    if radius <= 0:
+        return g
+    fill = -np.inf if take_max else np.inf
+    red = np.max if take_max else np.min
+    for axis in (1, 0):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (radius, radius)
+        p = np.pad(g, pad, constant_values=fill)
+        win = np.lib.stride_tricks.sliding_window_view(p, 2 * radius + 1, axis=axis)
+        g = red(win, axis=-1).astype(np.float32)
+    return g
+
+
 def _distort(x, y, b):
     k1, k2, p1, p2, k3, k4, k5, k6 = b[4:12]
     r2 = x * x + y * y

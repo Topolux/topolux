@@ -114,6 +114,16 @@ class DsmSection(_Section):
     source: Literal["dense", "sparse"] = "dense"
 
 
+class DtmSection(_Section):
+    # Ground filter (SMRF) and terrain model on the DSM grid.
+    enabled: bool = True
+    cell: float = 1.0  # filter cell size (m)
+    slope: float = 0.15  # terrain slope tolerance (rise over run)
+    window: float = 18.0  # largest object to remove (m), e.g. the widest building
+    elevation_threshold: float = 0.5  # m
+    elevation_scaling: float = 1.25
+
+
 class OrthoSection(_Section):
     enabled: bool = True
     resolution: float | None = None  # meters; None = DSM resolution
@@ -147,6 +157,7 @@ class Config(_Section):
     adjust: AdjustSection = Field(default_factory=AdjustSection)
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
+    dtm: DtmSection = Field(default_factory=DtmSection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     report: ReportSection = Field(default_factory=ReportSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)

@@ -13,6 +13,7 @@
 #endif
 
 #include "../ba/ba.hpp"
+#include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
 #include "../ortho/ortho.hpp"
 
@@ -49,6 +50,20 @@ static nb::object py_fill_nodata(CArray<const float, nb::ndim<2>> grid, int iter
   {
     nb::gil_scoped_release release;
     topolux::fill_nodata(out, nrows, ncols, iterations);
+  }
+  nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<float*>(p); });
+  size_t shape[2] = {static_cast<size_t>(nrows), static_cast<size_t>(ncols)};
+  return nb::cast(nb::ndarray<nb::numpy, float, nb::ndim<2>>(out, 2, shape, owner));
+}
+
+static nb::object py_minmax_filter(CArray<const float, nb::ndim<2>> grid, int radius, bool take_max) {
+  const int64_t nrows = grid.shape(0), ncols = grid.shape(1);
+  const size_t cells = static_cast<size_t>(nrows * ncols);
+  float* out = new float[cells];
+  std::copy(grid.data(), grid.data() + cells, out);
+  {
+    nb::gil_scoped_release release;
+    topolux::minmax_filter(out, nrows, ncols, radius, take_max);
   }
   nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<float*>(p); });
   size_t shape[2] = {static_cast<size_t>(nrows), static_cast<size_t>(ncols)};
@@ -195,6 +210,7 @@ NB_MODULE(_core, m) {
   m.def("rasterize", &py_rasterize, "xyz"_a, "x_left"_a, "y_top"_a, "res"_a, "nrows"_a, "ncols"_a,
         "reducer"_a = "max");
   m.def("fill_nodata", &py_fill_nodata, "grid"_a, "iterations"_a);
+  m.def("minmax_filter", &py_minmax_filter, "grid"_a, "radius"_a, "take_max"_a);
   m.def("ortho_update", &py_ortho_update, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "out"_a, "edge_margin"_a = 0.05);
   m.def("bundle_adjust", &py_bundle_adjust, "R"_a, "t"_a, "intr"_a, "pose_cam"_a, "pose_free"_a, "intr_free"_a,

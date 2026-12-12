@@ -10,6 +10,7 @@ pytest.importorskip("pyproj")
 import topolux  # noqa: E402
 from synthetic import CRS, E0, N0, FakeSfm, make_scene, terrain, texture  # noqa: E402
 from topolux.core.registry import SFM_BACKENDS  # noqa: E402
+from topolux.io.pointcloud import read_las  # noqa: E402
 from topolux.raster.geotiff import read_geotiff  # noqa: E402
 
 
@@ -96,3 +97,16 @@ def test_report_and_cache(survey):
     project.run()
     after = json.loads((root / "out" / "manifest.json").read_text())["stages"]["sfm"]["finished"]
     assert before == after
+
+
+def test_dtm_on_bare_ground(survey):
+    root, scene, project, ctx = survey
+    dtm, geo = read_geotiff(ctx.artifacts["dtm"])
+    rows, cols = np.nonzero(dtm > -9000)
+    x = geo.x_left + (cols + 0.5) * geo.res - E0
+    y = geo.y_top - (rows + 0.5) * geo.res - N0
+    inner = (x > 2) & (x < 26) & (y > 2) & (y < 26)
+    err = dtm[rows[inner], cols[inner]] - terrain(x[inner], y[inner])
+    assert np.median(np.abs(err)) < 0.1
+    _, _, cls = read_las(ctx.artifacts["ground_las"], with_classification=True)
+    assert (cls == 2).mean() > 0.95

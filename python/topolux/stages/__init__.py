@@ -4,7 +4,7 @@ Importing this package registers the stages in :data:`topolux.core.registry.STAG
 Third-party stages register through the ``topolux.stages`` entry-point group.
 """
 
-from topolux.stages import adjust, control, dense, dsm, georef, importer, ortho, report, sfm  # noqa: F401
+from topolux.stages import adjust, control, dense, dsm, dtm, georef, importer, ortho, report, sfm  # noqa: F401
 from topolux.stages._util import file_signature
 
 __all__ = ["file_signature"]

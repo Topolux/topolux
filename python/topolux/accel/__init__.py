@@ -62,6 +62,14 @@ def fill_nodata(grid, iterations):
     return _numpy.fill_nodata(grid, iterations)
 
 
+def minmax_filter(grid, radius, take_max):
+    """Square-window erosion (``take_max=False``) or dilation of a float grid."""
+    grid = np.ascontiguousarray(grid, dtype=np.float32)
+    if _use_native:
+        return _core.minmax_filter(grid, int(radius), bool(take_max))
+    return _numpy.minmax_filter(grid, radius, take_max)
+
+
 def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin=0.05):
     """See :func:`topolux.accel._numpy.ortho_update`. ``best`` and ``out`` change in place."""
     if image.ndim == 2:

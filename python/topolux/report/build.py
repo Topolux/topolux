@@ -81,7 +81,8 @@ def collect(ctx) -> dict:
     ctrl += [(r["name"], r["x"], r["y"], "cp") for r in acc.get("cp_residuals", [])]
     data["top_view_svg"] = top_view_svg(centers, pts, ctrl, len(unreg))
     for key, art, name in (("ortho_preview", "ortho", "orthomosaic_preview.png"),
-                           ("dsm_preview", "dsm", "dsm_preview.png")):
+                           ("dsm_preview", "dsm", "dsm_preview.png"),
+                           ("dtm_preview", "dtm", "dtm_preview.png")):
         p = Path(ctx.artifacts[art]).parent / name if art in ctx.artifacts else None
         data[key] = _png_data_uri(p) if p else None
     data["outputs"] = {k: str(v) for k, v in ctx.artifacts.items()}
@@ -110,7 +111,7 @@ def _num(v, digits: int = 3) -> str:
 def write_report(ctx, out_dir: Path) -> Path:
     data = collect(ctx)
     out_dir = Path(out_dir)
-    plain = {k: v for k, v in data.items() if k not in ("top_view_svg", "ortho_preview", "dsm_preview")}
+    plain = {k: v for k, v in data.items() if k not in ("top_view_svg", "ortho_preview", "dsm_preview", "dtm_preview")}
     (out_dir / "report.json").write_text(json.dumps(plain, indent=1, default=str))
     html = out_dir / "report.html"
     html.write_text(render_html(data), encoding="utf-8")

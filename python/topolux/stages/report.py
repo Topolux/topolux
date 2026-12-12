@@ -11,7 +11,7 @@ class ReportStage(BaseStage):
     name = "report"
     version = "1"
     requires = ("oriented", "accuracy_final")
-    optional_requires = ("images", "sparse", "control", "dense_cloud", "dsm", "dsm_grid", "ortho")
+    optional_requires = ("images", "sparse", "control", "dense_cloud", "dsm", "dsm_grid", "dtm", "ortho")
     provides = ("report",)
     config_sections = ("report", "project")
 

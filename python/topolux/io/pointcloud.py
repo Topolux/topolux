@@ -98,8 +98,11 @@ def _header_lines(path) -> int:
 
 
 def write_las(path, xyz: np.ndarray, rgb: np.ndarray | None = None, offset=(0.0, 0.0, 0.0),
-              scale: float = 0.001) -> None:
-    """LAS 1.2, point format 2 (XYZ + RGB). ``xyz`` + ``offset`` are the true coordinates."""
+              scale: float = 0.001, classification: np.ndarray | None = None) -> None:
+    """LAS 1.2, point format 2 (XYZ + RGB). ``xyz`` + ``offset`` are the true coordinates.
+
+    ``classification`` holds ASPRS codes per point (1 unclassified, 2 ground).
+    """
     xyz = np.asarray(xyz, dtype=np.float64)
     off = np.asarray(offset, dtype=np.float64)
     true_min = xyz.min(axis=0) + off if len(xyz) else off
@@ -116,7 +119,7 @@ def write_las(path, xyz: np.ndarray, rgb: np.ndarray | None = None, offset=(0.0,
     )
     rec["X"], rec["Y"], rec["Z"] = ints[:, 0], ints[:, 1], ints[:, 2]
     rec["flags"] = 0b00001001  # return 1 of 1
-    rec["classification"] = 1  # unclassified
+    rec["classification"] = 1 if classification is None else np.asarray(classification, np.uint8)
     if rgb is not None:
         c = np.asarray(rgb, dtype=np.uint16) * 257  # 8 bit -> 16 bit
         rec["red"], rec["green"], rec["blue"] = c[:, 0], c[:, 1], c[:, 2]
@@ -136,8 +139,11 @@ def write_las(path, xyz: np.ndarray, rgb: np.ndarray | None = None, offset=(0.0,
         rec.tofile(fh)
 
 
-def read_las(path):
-    """Read a LAS 1.2 point format 2 file written by :func:`write_las`."""
+def read_las(path, with_classification: bool = False):
+    """Read a LAS 1.2 point format 2 file written by :func:`write_las`.
+
+    Returns ``(xyz, rgb)``, or ``(xyz, rgb, classification)``.
+    """
     with open(path, "rb") as fh:
         head = fh.read(227)
     vals = struct.unpack("<4sHHIHH8sBB32s32sHHHIIBHI5I3d3d6d", head)
@@ -146,9 +152,12 @@ def read_las(path):
     off = np.array(vals[27:30])
     if fmt != 2:
         raise ValueError("only point format 2 is supported")
-    dt = np.dtype([("X", "<i4"), ("Y", "<i4"), ("Z", "<i4"), ("rest", f"V{rec_len - 12 - 6}"),
+    dt = np.dtype([("X", "<i4"), ("Y", "<i4"), ("Z", "<i4"), ("intensity", "<u2"), ("flags", "u1"),
+                   ("classification", "u1"), ("rest", f"V{rec_len - 12 - 4 - 6}"),
                    ("red", "<u2"), ("green", "<u2"), ("blue", "<u2")])
     rec = np.fromfile(path, dtype=dt, count=n, offset=offset_to_points)
     xyz = np.stack([rec["X"], rec["Y"], rec["Z"]], axis=1) * scale + off
     rgb = (np.stack([rec["red"], rec["green"], rec["blue"]], axis=1) // 257).astype(np.uint8)
+    if with_classification:
+        return xyz, rgb, rec["classification"].copy()
     return xyz, rgb
