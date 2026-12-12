@@ -128,6 +128,7 @@ def test_guess_control_crs():
 
 def test_scan_and_create_project(sample, tmp_path):
     pytest.importorskip("pyproj")
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)  # the wizard module is a Qt page
     import topolux
     from topolux.gui import scan
     from topolux.gui.wizard import create_project
@@ -152,6 +153,7 @@ def test_scan_and_create_project(sample, tmp_path):
 
 
 def test_render_points():
+    pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
     from topolux.gui.viewer3d import render
 
     rng = np.random.default_rng(1)
