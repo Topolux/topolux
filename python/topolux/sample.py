@@ -1,0 +1,395 @@
+"""Sample survey for trying Topolux without downloading data.
+
+``topolux sample DIR`` renders a small drone survey of a procedural scene
+(rolling ground, roads, a few buildings) seen by nadir cameras with lens
+distortion. The images carry EXIF GPS positions and focal length like a
+drone's, and ground control points are painted as checkerboard targets
+with their image measurements in ``gcp_obs.csv``. The true camera centres
+and surface are kept in ``truth/`` so results can be checked.
+
+The scene is rendered by marching rays through a height grid, so it is
+fully deterministic for a given seed.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from topolux.core.camera import pixel_to_normalized, project
+
+CRS = "EPSG:32635"  # UTM 35N
+ORIGIN = (660_000.0, 4_540_000.0)  # near Istanbul
+GROUND = 50.0  # ellipsoidal height of the ground (m)
+
+
+@dataclass
+class SampleSpec:
+    nx: int = 5  # flight lines
+    ny: int = 5  # images per line
+    width: int = 1200
+    height: int = 900
+    flight_height: float = 60.0  # above ground (m)
+    focal_px: float = 1400.0
+    forward_overlap: float = 0.75
+    side_overlap: float = 0.65
+    seed: int = 0
+    k1: float = -0.04  # radial distortion
+    buildings: int = 6
+    jpeg_quality: int = 92
+    # consumer GNSS in the EXIF: a constant offset plus noise (metres)
+    gnss_bias: tuple[float, float, float] = (1.2, -0.8, 2.5)
+    gnss_noise_h: float = 0.8
+    gnss_noise_v: float = 1.5
+
+    @property
+    def gsd(self) -> float:
+        return self.flight_height / self.focal_px
+
+
+@dataclass
+class Sample:
+    root: Path
+    names: list[str]
+    centers: np.ndarray  # (N, 3) local coordinates
+    gcps: dict[str, np.ndarray] = field(default_factory=dict)
+    info: dict = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# procedural scene
+
+
+def _hash(ix, iy, seed):
+    h = (ix.astype(np.int64) * 374761393 + iy.astype(np.int64) * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((h ^ (h >> 16)) & 0xFFFF) / 65535.0
+
+
+def value_noise(x, y, wavelength: float, seed: int):
+    """Smooth lattice noise in [0, 1]."""
+    u, v = x / wavelength, y / wavelength
+    ix, iy = np.floor(u), np.floor(v)
+    fx, fy = u - ix, v - iy
+    fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+    a, b = _hash(ix, iy, seed), _hash(ix + 1, iy, seed)
+    c, d = _hash(ix, iy + 1, seed), _hash(ix + 1, iy + 1, seed)
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+
+
+def fbm(x, y, wavelengths, seed: int):
+    out, amp, tot = 0.0, 1.0, 0.0
+    for k, w in enumerate(wavelengths):
+        out = out + amp * value_noise(x, y, w, seed + 17 * k)
+        tot += amp
+        amp *= 0.55
+    return out / tot
+
+
+class Scene:
+    def __init__(self, extent: tuple[float, float, float, float], spec: SampleSpec):
+        self.spec = spec
+        self.xmin, self.ymin, self.xmax, self.ymax = extent
+        rng = np.random.default_rng(spec.seed)
+        cx, cy = (self.xmin + self.xmax) / 2, (self.ymin + self.ymax) / 2
+        self.road_y = cy + rng.uniform(-5, 5)
+        self.road_x = cx + rng.uniform(-10, 10)
+        self.boxes = []  # (x0, y0, x1, y1, height, colour)
+        tries = 0
+        while len(self.boxes) < spec.buildings and tries < 500:
+            tries += 1
+            w, d = rng.uniform(6, 14, 2)
+            x0 = rng.uniform(self.xmin + 8, self.xmax - 8 - w)
+            y0 = rng.uniform(self.ymin + 8, self.ymax - 8 - d)
+            box = (x0, y0, x0 + w, y0 + d)
+            if abs((y0 + d / 2) - self.road_y) < d / 2 + 5 or abs((x0 + w / 2) - self.road_x) < w / 2 + 5:
+                continue
+            if any(not (box[2] + 3 < b[0] or b[2] + 3 < box[0] or box[3] + 3 < b[1] or b[3] + 3 < box[1])
+                   for b in self.boxes):
+                continue
+            colour = np.array([[170, 70, 55], [150, 150, 155], [190, 120, 80], [110, 110, 120]][len(self.boxes) % 4])
+            self.boxes.append((*box, rng.uniform(4, 12), colour))
+        self.targets: dict[str, tuple[float, float]] = {}
+
+    def ground(self, x, y):
+        return GROUND + 3.0 * fbm(x, y, (60.0, 25.0), self.spec.seed + 1) + 0.01 * x
+
+    def height(self, x, y):
+        z = self.ground(x, y)
+        for x0, y0, x1, y1, h, _ in self.boxes:
+            inside = (x >= x0) & (x < x1) & (y >= y0) & (y < y1)
+            # flat roofs at the ground height of the corner
+            z = np.where(inside, self.ground(np.array(x0), np.array(y0)) + h, z)
+        return z
+
+    def colour(self, x, y, z):
+        s = self.spec.seed
+        n_low = fbm(x, y, (18.0, 7.0), s + 3)
+        n_mid = fbm(x, y, (2.5, 1.1), s + 5)
+        n_hi = fbm(x, y, (0.45, 0.2, 0.09), s + 7)
+        grass = np.array([70, 120, 45])
+        soil = np.array([140, 110, 75])
+        t = np.clip((n_low - 0.35) * 3, 0, 1)[..., None]
+        rgb = grass * (1 - t) + soil * t
+        rgb = rgb * (0.75 + 0.5 * n_mid[..., None]) * (0.8 + 0.4 * n_hi[..., None])
+        road = (np.abs(y - self.road_y) < 3.0) | (np.abs(x - self.road_x) < 3.0)
+        asphalt = np.array([85, 85, 90]) * (0.85 + 0.3 * n_hi[..., None])
+        rgb = np.where(road[..., None], asphalt, rgb)
+        line = ((np.abs(y - self.road_y) < 0.08) & ((x // 3) % 2 == 0)) | (
+            (np.abs(x - self.road_x) < 0.08) & ((y // 3) % 2 == 0))
+        rgb = np.where(line[..., None], 235.0, rgb)
+        g = self.ground(x, y)
+        for x0, y0, x1, y1, _, col in self.boxes:
+            inside = (x >= x0 - 1e-6) & (x < x1 + 1e-6) & (y >= y0 - 1e-6) & (y < y1 + 1e-6)
+            roof = inside & (z > g + 1.0)
+            tile = col * (0.8 + 0.35 * n_hi[..., None]) * (0.9 + 0.1 * (((x - x0) // 0.6) % 2))[..., None]
+            rgb = np.where(roof[..., None], tile, rgb)
+            wall = (z > g + 0.3) & ~roof & (np.abs(z - g) > 0.3)
+            rgb = np.where((wall & inside)[..., None], col * 0.55, rgb)
+        for tx, ty in self.targets.values():  # 1 m checkerboard targets
+            dx, dy = x - tx, y - ty
+            on = (np.abs(dx) < 0.5) & (np.abs(dy) < 0.5)
+            white = (dx >= 0) == (dy >= 0)
+            rgb = np.where(on[..., None], np.where(white[..., None], 245.0, 15.0), rgb)
+        return np.clip(rgb, 0, 255)
+
+
+# ---------------------------------------------------------------------------
+# rendering
+
+
+class HeightGrid:
+    def __init__(self, scene: Scene, res: float):
+        self.res = res
+        self.x0, self.y0 = scene.xmin - 20, scene.ymin - 20
+        nx = int((scene.xmax + 20 - self.x0) / res) + 1
+        ny = int((scene.ymax + 20 - self.y0) / res) + 1
+        xs = self.x0 + np.arange(nx) * res
+        ys = self.y0 + np.arange(ny) * res
+        X, Y = np.meshgrid(xs, ys)
+        self.z = scene.height(X, Y).astype(np.float32)
+        self.zmax = float(self.z.max())
+        self.zmin = float(self.z.min())
+
+    def __call__(self, x, y):
+        c = np.clip(((x - self.x0) / self.res + 0.5).astype(np.int64), 0, self.z.shape[1] - 1)
+        r = np.clip(((y - self.y0) / self.res + 0.5).astype(np.int64), 0, self.z.shape[0] - 1)
+        return self.z[r, c]
+
+
+def look_down(yaw: float) -> np.ndarray:
+    c, s = np.cos(yaw), np.sin(yaw)
+    x_cam = np.array([c, s, 0.0])
+    z_cam = np.array([0.0, 0.0, -1.0])
+    return np.stack([x_cam, np.cross(z_cam, x_cam), z_cam])
+
+
+def render(scene: Scene, grid: HeightGrid, R, C, brown, w, h, step: float = 0.4):
+    """Ray march against the height grid, then refine by bisection."""
+    uu, vv = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
+    xn = pixel_to_normalized(np.stack([uu.ravel(), vv.ravel()], 1), brown)
+    d = np.concatenate([xn, np.ones((len(xn), 1))], 1) @ R  # world directions, d_z < 0
+    d /= -d[:, 2:3]  # unit drop in z per unit t
+    t_lo = np.full(len(d), C[2] - grid.zmax - 0.01)
+    t_hi = np.full(len(d), C[2] - grid.zmin + 0.01)
+    active = np.arange(len(d))
+    t = t_lo.copy()
+    while len(active):
+        ta = t[active]
+        p = C + ta[:, None] * d[active]
+        below = p[:, 2] <= grid(p[:, 0], p[:, 1])
+        hit = active[below]
+        t_hi[hit] = ta[below]
+        t_lo[hit] = ta[below] - step
+        rest = active[~below]
+        t[rest] += step
+        active = rest[t[rest] < t_hi[rest]]
+    for _ in range(8):
+        tm = 0.5 * (t_lo + t_hi)
+        p = C + tm[:, None] * d
+        below = p[:, 2] <= grid(p[:, 0], p[:, 1])
+        t_hi = np.where(below, tm, t_hi)
+        t_lo = np.where(below, t_lo, tm)
+    p = C + t_hi[:, None] * d
+    rgb = scene.colour(p[:, 0], p[:, 1], p[:, 2])
+    return rgb.reshape(h, w, 3).astype(np.uint8), p
+
+
+# ---------------------------------------------------------------------------
+# metadata
+
+
+def _rational(v: float, den: int = 10000):
+    from PIL.TiffImagePlugin import IFDRational
+
+    f = Fraction(v).limit_denominator(den)
+    return IFDRational(f.numerator, f.denominator)
+
+
+def _dms(deg: float):
+    deg = abs(deg)
+    d = int(deg)
+    m = int((deg - d) * 60)
+    s = (deg - d - m / 60) * 3600
+    return (_rational(d, 1), _rational(m, 1), _rational(s, 100000))
+
+
+def exif_bytes(lat: float, lon: float, h: float, focal_px: float, index: int) -> bytes:
+    exif = Image.Exif()
+    exif[271] = "Topolux"
+    exif[272] = "Sample camera"
+    exif[306] = f"2026:06:01 10:{index // 60:02d}:{index % 60:02d}"
+    focal_mm = 8.8
+    exif[0x8769] = {
+        37386: _rational(focal_mm),  # FocalLength
+        41486: _rational(focal_px / focal_mm),  # FocalPlaneXResolution (pixels per mm)
+        41487: _rational(focal_px / focal_mm),
+        41488: 4,  # unit: mm
+        36867: f"2026:06:01 10:{index // 60:02d}:{index % 60:02d}",
+    }
+    exif[0x8825] = {
+        1: "N" if lat >= 0 else "S", 2: _dms(lat), 3: "E" if lon >= 0 else "W", 4: _dms(lon),
+        5: 0, 6: _rational(h, 1000),
+    }
+    return exif.tobytes()
+
+
+# ---------------------------------------------------------------------------
+
+
+def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: int = 0) -> Sample:
+    """Write the sample survey into ``root``; see the module docs."""
+    import os
+
+    from topolux.georef.crs import transform
+
+    spec = spec or SampleSpec()
+    threads = threads or os.cpu_count() or 1
+    root = Path(root)
+    (root / "images").mkdir(parents=True, exist_ok=True)
+    (root / "truth").mkdir(exist_ok=True)
+    fw = spec.width * spec.gsd
+    fh = spec.height * spec.gsd
+    # image x runs along the flight line, so the footprint is fh wide across it
+    dx = fh * (1 - spec.side_overlap)
+    dy = fw * (1 - spec.forward_overlap)
+    xs = np.arange(spec.nx) * dx
+    ys = np.arange(spec.ny) * dy
+    extent = (xs[0] - fh / 2, ys[0] - fw / 2, xs[-1] + fh / 2, ys[-1] + fw / 2)
+    scene = Scene(extent, spec)
+    rng = np.random.default_rng(spec.seed + 99)
+    # control targets near the corners of the flown block (inside it, so that
+    # each one is seen from several strips) and two check points, off the buildings
+    cx, cy = (xs[0] + xs[-1]) / 2, (ys[0] + ys[-1]) / 2
+    hx, hy = (xs[-1] - xs[0]) / 2 - 0.25 * dx, (ys[-1] - ys[0]) / 2 - 0.25 * dy
+    cand = {"G1": (cx - hx, cy - hy), "G2": (cx + hx, cy - hy), "G3": (cx - hx, cy + hy),
+            "G4": (cx + hx, cy + hy), "C1": (cx + 0.3 * hx, cy - 0.2 * hy), "C2": (cx - 0.4 * hx, cy + 0.3 * hy)}
+    for name, (x, y) in cand.items():
+        for _ in range(50):
+            if all(not (b[0] - 2 < x < b[2] + 2 and b[1] - 2 < y < b[3] + 2) for b in scene.boxes):
+                break
+            x, y = x + rng.uniform(-4, 4), y + rng.uniform(-4, 4)
+        scene.targets[name] = (x, y)
+    grid = HeightGrid(scene, min(0.1, spec.gsd))
+    brown = np.array([spec.focal_px, spec.focal_px, spec.width / 2 + 3.2, spec.height / 2 - 2.1, spec.k1,
+                      0.008, 0.0004, -0.0003, 0, 0, 0, 0])
+    names, centers, poses = [], [], []
+    k = 0
+    for i, x in enumerate(xs):
+        line = ys if i % 2 == 0 else ys[::-1]  # serpentine flight
+        yaw = np.pi / 2 if i % 2 == 0 else -np.pi / 2
+        for y in line:
+            k += 1
+            C = np.array([x + rng.normal(0, 0.3), y + rng.normal(0, 0.3),
+                          GROUND + spec.flight_height + rng.normal(0, 0.3)])
+            R = look_down(yaw + rng.normal(0, 0.02))
+            tilt = rng.normal(0, 0.015, 2)  # small pitch and roll
+            Rt = np.array([[1, 0, tilt[0]], [0, 1, tilt[1]], [-tilt[0], -tilt[1], 1]])
+            u, _, vt = np.linalg.svd(Rt @ R)
+            R = u @ vt
+            names.append(f"DJI_{k:04d}.JPG")
+            centers.append(C)
+            poses.append(R)
+    gnss = np.array(spec.gnss_bias) + rng.normal(0, 1, (len(centers), 3)) * [
+        spec.gnss_noise_h, spec.gnss_noise_h, spec.gnss_noise_v]
+    true_utm = np.array([[ORIGIN[0] + c[0], ORIGIN[1] + c[1], c[2]] for c in centers])
+    utm = true_utm + gnss
+    llh = transform(utm, CRS, "EPSG:4979")
+    obs = []
+
+    def shoot(n):
+        img, _ = render(scene, grid, poses[n], centers[n], brown, spec.width, spec.height)
+        lat, lon, h = llh[n]
+        Image.fromarray(img).save(root / "images" / names[n], quality=spec.jpeg_quality,
+                                  exif=exif_bytes(lat, lon, h, spec.focal_px, n))
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=max(1, min(threads, 8))) as ex:
+        for done, _ in enumerate(ex.map(shoot, range(len(names))), 1):
+            if progress:
+                progress(done / len(names))
+    for name, C, R in zip(names, centers, poses):
+        t = -R @ C
+        for gname, (gx, gy) in scene.targets.items():
+            gz = float(grid(np.array([gx]), np.array([gy]))[0])
+            uv, depth = project(np.array([[gx, gy, gz]]), R, t, brown)
+            u, v = uv[0]
+            if depth[0] > 0 and 20 < u < spec.width - 20 and 20 < v < spec.height - 20:
+                obs.append((gname, name, u, v))
+    gcps = {}
+    with open(root / "gcp.csv", "w") as fh_:
+        fh_.write("name,x,y,z,role\n")
+        for gname, (gx, gy) in scene.targets.items():
+            gz = float(grid(np.array([gx]), np.array([gy]))[0])
+            gcps[gname] = np.array([gx, gy, gz])
+            role = "gcp" if gname.startswith("G") else "cp"
+            fh_.write(f"{gname},{ORIGIN[0] + gx:.4f},{ORIGIN[1] + gy:.4f},{gz:.4f},{role}\n")
+    with open(root / "gcp_obs.csv", "w") as fo:
+        fo.write("point,image,u,v\n")
+        for gname, name, u, v in obs:
+            fo.write(f"{gname},{name},{u:.3f},{v:.3f}\n")
+    # truth: camera centres and a DSM in the target CRS
+    with open(root / "truth" / "cameras.csv", "w") as ft:
+        ft.write("image,x,y,z\n")
+        for name, (E, N, h) in zip(names, true_utm):
+            ft.write(f"{name},{E:.4f},{N:.4f},{h:.4f}\n")
+    tres = max(0.1, 2 * spec.gsd)
+    tx = np.arange(extent[0], extent[2], tres) + tres / 2
+    ty = np.arange(extent[3], extent[1], -tres) - tres / 2
+    TX, TY = np.meshgrid(tx, ty)
+    from topolux.raster.geotiff import GeoInfo, write_geotiff
+
+    write_geotiff(root / "truth" / "dsm.tif", scene.height(TX, TY).astype(np.float32)[..., None],
+                  GeoInfo(ORIGIN[0] + extent[0], ORIGIN[1] + extent[3], tres, CRS, -9999.0))
+    info = {"images": len(names), "gsd_m": spec.gsd, "extent_local": extent, "crs": CRS,
+            "origin": ORIGIN, "buildings": len(scene.boxes), "spec": spec.__dict__}
+    (root / "truth" / "info.json").write_text(json.dumps(info, indent=2))
+    (root / "topolux.toml").write_text(SAMPLE_TOML)
+    return Sample(root, names, np.array(centers), gcps, info)
+
+
+SAMPLE_TOML = """# Topolux sample survey (made with `topolux sample`)
+[project]
+name = "sample"
+images = "images"
+workdir = "topolux_out"
+
+[crs]
+target = "EPSG:32635"
+
+[positions]
+source = "exif"
+sigma_h = 2.0
+sigma_v = 3.0
+
+[control]
+file = "gcp.csv"
+observations = "gcp_obs.csv"
+crs = "EPSG:32635"
+"""

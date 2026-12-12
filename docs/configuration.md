@@ -75,7 +75,7 @@ are weighted by their sigmas; check points are never used.
 |-----|---------|---------|
 | `enabled` | `true` | |
 | `refine_intrinsics` | `["f", "pp", "k1", "k2", "k3", "p1", "p2"]` | Self-calibration. Groups: `f`, `pp`, `radial`, `tangential`, `all`, `none`. |
-| `use_positions` | `true` | Camera positions as constraints. |
+| `use_positions` | `"auto"` | Camera positions as constraints: `true`, `false` or `"auto"`. Auto leaves them out when three or more GCPs are measured and the positions are not RTK/PPK grade (median vertical sigma above 0.3 m): a GNSS height offset of a few metres otherwise bends a nadir block through the focal length. The report still lists the cameras against the positions. |
 | `observation_sigma_px` | 1.0 | Tie point measurement sigma. |
 | `gcp_sigma_px` | 0.5 | GCP measurement sigma. |
 | `huber` | 2.0 | Robust loss threshold (sigma); 0 = least squares. |
@@ -117,6 +117,19 @@ Simple morphological filter (SMRF, Pingel et al. 2013) on the point cloud.
 | `window` | 18.0 | Widest object to remove (m). |
 | `elevation_threshold` | 0.5 | Height above the ground surface that still counts as ground (m). |
 | `elevation_scaling` | 1.25 | Extra tolerance on slopes. |
+
+## `[mesh]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `backend` | `"dsm"` | `"dsm"`: 2.5D mesh of the DSM, fast, no overhangs. `"colmap_poisson"`: screened Poisson surface of the dense cloud with COLMAP. |
+| `max_faces` | 1000000 | The DSM mesh is thinned to stay below this. |
+| `texture` | `"views"` | `"views"` builds a texture atlas from the original images; `"none"` keeps vertex colours only. |
+| `texture_scale` | 0.5 | Images are decoded at this scale for the atlas. |
+| `page_size` | 4096 | Atlas page side in pixels. |
+| `poisson_depth` | 11 | Octree depth of the Poisson solver. |
+| `poisson_trim` | 7.0 | Trims low-density surface; higher removes more. |
 
 ## `[ortho]`
 

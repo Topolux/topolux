@@ -101,12 +101,52 @@ def cmd_doctor(a) -> int:
         r = ColmapRunner(exe)
         try:
             head = r.help().strip().splitlines()[0] if r.help().strip() else "found"
-            cuda = "with CUDA" if r.has_cuda() else "without CUDA (dense falls back to the sparse cloud)"
+            if r.gpu_usable():
+                cuda = "with CUDA and an NVIDIA GPU"
+            elif r.has_cuda():
+                cuda = "with CUDA but no NVIDIA GPU found (dense falls back to the sparse cloud)"
+            else:
+                cuda = "without CUDA (dense falls back to the sparse cloud)"
             print(f"colmap     {exe}: {head}; {cuda}")
         except Exception as exc:  # noqa: BLE001
             print(f"colmap     {exe} does not run: {exc}")
             ok = False
     return 0 if ok else 1
+
+
+def cmd_gui(a) -> int:
+    from topolux.gui import main as gui_main
+
+    target = a.project
+    if target and Path(target).is_dir():
+        target = str(Path(target) / "topolux.toml")
+    return gui_main([target] if target else [])
+
+
+def cmd_sample(a) -> int:
+    from topolux.sample import SampleSpec, make_sample
+
+    root = Path(a.directory)
+    if (root / "topolux.toml").exists() and not a.overwrite:
+        print(f"{root / 'topolux.toml'} exists; use --overwrite")
+        return 1
+    try:
+        w, h = (int(x) for x in a.image_size.lower().split("x"))
+    except ValueError:
+        print(f"--image-size wants WIDTHxHEIGHT, not {a.image_size!r}")
+        return 2
+    base = SampleSpec()
+    # keep the field of view and the overlaps when the image size changes
+    spec = SampleSpec(nx=a.strips, ny=a.images_per_strip, seed=a.seed, width=w, height=h,
+                      focal_px=base.focal_px * w / base.width)
+    n = spec.nx * spec.ny
+    sample = make_sample(root, spec, threads=a.threads or 0,
+                         progress=None if a.quiet else (lambda f: print(f"\rrendering {round(f * n)}/{n}", end="")))
+    if not a.quiet:
+        print()
+    print(f"sample survey in {sample.root}: {len(sample.names)} images, {len(sample.gcps)} control points")
+    print(f"run it with: topolux run -c {sample.root}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -144,6 +184,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("plugins", help="list registered plugins")
     s.set_defaults(func=cmd_plugins)
+
+    s = sub.add_parser("gui", help="open the desktop interface (needs PySide6)")
+    s.add_argument("project", nargs="?", help="project file or folder to open")
+    s.set_defaults(func=cmd_gui)
+
+    s = sub.add_parser("sample", help="render a small synthetic drone survey to try Topolux on")
+    s.add_argument("directory", nargs="?", default="topolux_sample")
+    s.add_argument("--strips", type=int, default=5, help="flight lines")
+    s.add_argument("--images-per-strip", type=int, default=5)
+    s.add_argument("--image-size", default="1200x900", help="WIDTHxHEIGHT in pixels")
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--threads", type=int)
+    s.add_argument("--overwrite", action="store_true")
+    s.set_defaults(func=cmd_sample)
 
     s = sub.add_parser("doctor", help="check the installation and COLMAP")
     s.add_argument("--colmap", default="colmap")

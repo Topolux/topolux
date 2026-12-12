@@ -215,3 +215,74 @@ def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, ac
     wsum[r, c] = wsum[r, c] * f + wgt
     acc[r, c] = acc[r, c] * f[:, None] + wgt[:, None] * col
     return int(len(r))
+
+
+def _project_points(P, brown, R, t):
+    pc = np.asarray(P, float) @ np.asarray(R).T + t
+    z = pc[:, 2]
+    zs = np.where(z > 0, z, 1.0)
+    xd, yd = _distort(pc[:, 0] / zs, pc[:, 1] / zs, brown)
+    u = brown[0] * xd + brown[2]
+    v = brown[1] * yd + brown[3]
+    bad = z <= 0
+    u[bad] = np.nan
+    v[bad] = np.nan
+    return u, v, z
+
+
+def face_views(V, F, brown, R, t, width, height, score, uv, buffer_scale=1.0, depth_tol=0.01, edge_margin=0.01) -> int:
+    """Reference for the C++ ``face_views`` (see cpp/mesh/views.hpp); fills ``score`` and ``uv``."""
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64)
+    pu, pv, pz = _project_points(V, brown, R, t)
+    bs = max(1.0, float(buffer_scale))
+    bw, bh = int(np.ceil(width / bs)), int(np.ceil(height / bs))
+    zbuf = np.full((bh, bw), np.inf, np.float32)
+    a, b, c = F[:, 0], F[:, 1], F[:, 2]
+    front = (pz[a] > 0) & (pz[b] > 0) & (pz[c] > 0) & np.isfinite(pu[a]) & np.isfinite(pu[b]) & np.isfinite(pu[c])
+    for f in np.nonzero(front)[0]:
+        ia, ib, ic = F[f]
+        ax, ay, bx, by, cx, cy = pu[ia] / bs, pv[ia] / bs, pu[ib] / bs, pv[ib] / bs, pu[ic] / bs, pv[ic] / bs
+        area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if abs(area) < 1e-12:
+            continue
+        x0 = max(0, int(np.floor(min(ax, bx, cx))))
+        x1 = min(bw - 1, int(np.ceil(max(ax, bx, cx))))
+        y0 = max(0, int(np.floor(min(ay, by, cy))))
+        y1 = min(bh - 1, int(np.ceil(max(ay, by, cy))))
+        if x1 < x0 or y1 < y0:
+            continue
+        px, py = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+        wa = ((cx - bx) * (py - by) - (cy - by) * (px - bx)) / area
+        wb = ((ax - cx) * (py - cy) - (ay - cy) * (px - cx)) / area
+        wc = 1.0 - wa - wb
+        inv = wa / pz[ia] + wb / pz[ib] + wc / pz[ic]
+        ok = (wa >= -1e-9) & (wb >= -1e-9) & (wc >= -1e-9) & (inv > 0)
+        if not ok.any():
+            continue
+        d = np.where(ok, 1.0 / np.where(ok, inv, 1.0), np.inf).astype(np.float32)
+        blk = zbuf[y0 : y1 + 1, x0 : x1 + 1]
+        np.minimum(blk, d, out=blk)
+    score[:] = 0.0
+    mu, mv = max(edge_margin * width, 0.0), max(edge_margin * height, 0.0)
+    corners_u = pu[F]
+    corners_v = pv[F]
+    inside = front & ((corners_u >= mu) & (corners_u <= width - mu) & (corners_v >= mv)
+                      & (corners_v <= height - mv)).all(axis=1)
+    A, B, Cc = V[a], V[b], V[c]
+    n = np.cross(B - A, Cc - A)
+    g = (A + B + Cc) / 3
+    C = -np.asarray(R).T @ t
+    inside &= np.einsum("ij,ij->i", n, C - g) > 0
+    visible = inside.copy()
+    for s in range(4):
+        P = g if s == 0 else 0.4 * g + 0.6 * V[F[:, s - 1]]
+        u, v, z = _project_points(P, brown, R, t)
+        bx = np.clip((np.nan_to_num(u) / bs).astype(np.int64), 0, bw - 1)
+        by = np.clip((np.nan_to_num(v) / bs).astype(np.int64), 0, bh - 1)
+        visible &= z <= zbuf[by, bx] + depth_tol * z
+    area = 0.5 * np.abs((corners_u[:, 1] - corners_u[:, 0]) * (corners_v[:, 2] - corners_v[:, 0])
+                        - (corners_v[:, 1] - corners_v[:, 0]) * (corners_u[:, 2] - corners_u[:, 0]))
+    score[visible] = np.maximum(area[visible], 1e-6)
+    uv[visible] = np.stack([corners_u, corners_v], axis=2).reshape(-1, 6)[visible]
+    return int(visible.sum())

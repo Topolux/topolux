@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "0.1.0.dev0"
+version = "1.0.0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,7 +12,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "The Topolux Authors" }]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
@@ -31,19 +31,26 @@ dependencies = [
 [project.optional-dependencies]
 geo = ["pyproj>=3.6"]
 colmap = ["pycolmap>=3.11"]
+gui = ["PySide6-Essentials>=6.6"]
 dev = ["pytest>=8", "pyproj>=3.6"]
 
 [project.scripts]
 topolux = "topolux.cli:main"
+
+[project.gui-scripts]
+topolux-gui = "topolux.gui:main"
 
 [project.entry-points."topolux.stages"]
 import = "topolux.stages.importer:ImportStage"
 control = "topolux.stages.control:ControlStage"
 sfm = "topolux.stages.sfm:SfmStage"
 georef = "topolux.stages.georef:GeorefStage"
+adjust = "topolux.stages.adjust:AdjustStage"
 dense = "topolux.stages.dense:DenseStage"
 dsm = "topolux.stages.dsm:DsmStage"
+dtm = "topolux.stages.dtm:DtmStage"
 ortho = "topolux.stages.ortho:OrthoStage"
+mesh = "topolux.stages.mesh:MeshStage"
 report = "topolux.stages.report:ReportStage"
 
 [project.urls]
@@ -68,3 +75,22 @@ target-version = "py310"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E731", "UP037", "B905"]
+
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-*"
+skip = "*-musllinux* *-win32 *_i686"
+test-requires = ["pytest", "pyproj"]
+test-command = "pytest {project}/tests -q -x"
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64"]
+
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]
+# bundle the OpenMP runtime (vcomp140.dll) into the wheel
+before-build = "pip install delvewheel"
+repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel}"
+
+[tool.cibuildwheel.macos]
+archs = ["arm64"]
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }

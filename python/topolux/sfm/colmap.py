@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from topolux.core.config import SfmSection
+from topolux.core.events import report_progress
 from topolux.core.model import ImageRecord, ImageSet, Reconstruction
 from topolux.core.registry import SFM_BACKENDS
 from topolux.georef import crs as crsmod
@@ -37,11 +38,32 @@ class ColmapError(RuntimeError):
     pass
 
 
+_GPU_COUNT: int | None = None
+
+
+def nvidia_gpu_count() -> int:
+    """Number of NVIDIA GPUs that ``nvidia-smi -L`` lists (0 without a driver), cached."""
+    global _GPU_COUNT
+    if _GPU_COUNT is None:
+        exe = shutil.which("nvidia-smi")
+        n = 0
+        if exe:
+            try:
+                out = subprocess.run([exe, "-L"], capture_output=True, text=True, timeout=10).stdout
+                n = sum(1 for line in out.splitlines() if line.startswith("GPU"))
+            except (OSError, subprocess.SubprocessError):
+                n = 0
+        _GPU_COUNT = n
+    return _GPU_COUNT
+
+
 class ColmapRunner:
-    def __init__(self, exe: str = "colmap", log_path: Path | None = None, run: RunFn | None = None):
+    def __init__(self, exe: str = "colmap", log_path: Path | None = None, run: RunFn | None = None,
+                 gpus: Callable[[], int] | None = None):
         self.exe = exe
         self.log_path = Path(log_path) if log_path else None
         self._run = run or self._subprocess
+        self._gpus = gpus or nvidia_gpu_count
         self._help: dict[str, str] = {}
 
     def _subprocess(self, args: list[str], capture: bool) -> str:
@@ -55,12 +77,23 @@ class ColmapRunner:
             if self.log_path:
                 log_fh.write("\n$ " + " ".join(args) + "\n")
                 log_fh.flush()
-            p = subprocess.run(args, stdout=log_fh, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(args, stdout=log_fh, stderr=subprocess.STDOUT)
+            try:
+                while True:
+                    try:
+                        code = proc.wait(timeout=0.5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        report_progress(None)  # raises Cancelled after a cancel request
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
         finally:
             if self.log_path:
                 log_fh.close()
-        if p.returncode != 0:
-            raise ColmapError(f"colmap {args[1]} failed (exit {p.returncode}); see {self.log_path}")
+        if code != 0:
+            raise ColmapError(f"colmap {args[1]} failed (exit {code}); see {self.log_path}")
         return ""
 
     def help(self, cmd: str = "") -> str:
@@ -88,6 +121,10 @@ class ColmapRunner:
         head = self.help("")
         return "with CUDA" in head and "without CUDA" not in head
 
+    def gpu_usable(self) -> bool:
+        """A CUDA build of COLMAP and at least one NVIDIA GPU on this machine."""
+        return self.has_cuda() and self._gpus() > 0
+
     def __call__(self, cmd: str, required: dict[str, object], optional: dict[tuple[str, ...], object] | None = None,
                  extra: dict[str, object] | None = None) -> None:
         args = [self.exe, cmd]
@@ -104,6 +141,7 @@ class ColmapRunner:
         for k, v in (extra or {}).items():
             args += [f"--{k}", _fmt(v)]
         log.info("colmap %s", cmd)
+        report_progress(None, f"COLMAP {cmd}")
         self._run(args, False)
 
 
@@ -118,7 +156,7 @@ def _gpu(runner: ColmapRunner, setting: str) -> bool:
         return True
     if setting == "no":
         return False
-    return runner.has_cuda()
+    return runner.gpu_usable()
 
 
 def _prior_enu(images: list[ImageRecord]) -> np.ndarray | None:

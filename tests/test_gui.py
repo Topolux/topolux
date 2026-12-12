@@ -1,0 +1,132 @@
+"""Desktop interface: generated settings form and a full run, headless."""
+
+import os
+
+import pytest
+from topolux.core.config import Config
+from topolux.gui import fields as F
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def test_field_specs_cover_config():
+    specs = F.field_specs()
+    assert set(specs) == {k for k in Config.model_fields if k != "base_dir"}
+    by_key = {s.key: s for v in specs.values() for s in v}
+    assert by_key["dsm.resolution"].kind == "float" and by_key["dsm.resolution"].optional
+    assert by_key["positions.source"].choices == ("exif", "file", "none")
+    assert by_key["project.images"].kind == "path" and by_key["project.images"].folder
+    assert by_key["mesh.backend"].kind == "plugin" and "dsm" in F.plugin_choices(by_key["mesh.backend"])
+    assert "auto" in F.plugin_choices(by_key["dense.backend"])
+    assert "GSD" in by_key["dsm.resolution"].help or "ground sampling" in by_key["dsm.resolution"].help
+    assert all(f"{a}.{b}" in by_key for a, b in F.BASIC)
+    up = by_key["adjust.use_positions"]  # bool | "auto" becomes a choice
+    assert up.kind == "choice" and up.choices == ("auto", "true", "false")
+    assert F.with_value(Config(), up.key, "false").adjust.use_positions is False
+    assert F.to_text(up, True) == "true"
+
+
+def test_values_roundtrip_and_validation(tmp_path):
+    cfg = Config()
+    cfg.base_dir = tmp_path
+    by_key = {s.key: s for v in F.field_specs().values() for s in v}
+    s = by_key["dsm.resolution"]
+    assert F.from_text(s, "") is None and F.from_text(s, "0.05") == 0.05
+    new = F.with_value(cfg, "dsm.resolution", 0.05)
+    assert new.dsm.resolution == 0.05 and new.base_dir == tmp_path and cfg.dsm.resolution is None
+    lst = by_key["project.image_extensions"]
+    assert F.from_text(lst, F.to_text(lst, [".jpg", ".tif"])) == [".jpg", ".tif"]
+    with pytest.raises(ValueError, match="compute.threads"):
+        F.with_value(cfg, "compute.threads", -1)
+    with pytest.raises(ValueError):
+        F.config_from_toml("[dsm]\nresolution = 'x'\n", tmp_path)
+    assert F.config_from_toml("[dsm]\nresolution = 0.2\n", tmp_path).dsm.resolution == 0.2
+    assert F.relative_path(tmp_path / "a" / "b", tmp_path).as_posix() == "a/b"
+
+
+@pytest.fixture
+def qapp():
+    qt = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    return qt.QApplication.instance() or qt.QApplication([])
+
+
+def _wait(app, cond, timeout=60.0):
+    import time
+
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    return cond()
+
+
+def test_window_runs_project(qapp, tmp_path):
+    from synthetic import FakeSfm, make_scene
+    from test_pipeline_e2e import write_config
+    from topolux.core.registry import SFM_BACKENDS
+    from topolux.gui.window import MainWindow
+
+    scene = make_scene(tmp_path)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(tmp_path, ortho_resolution=0.25)
+    win = MainWindow(tmp_path / "topolux.toml")
+    assert win.stage_table.rowCount() >= 10
+    # an edit in the form changes the config and marks the project changed
+    ed = win.settings.editors["mesh.max_faces"][0]
+    ed.w.setText("20000")
+    ed.w.editingFinished.emit()
+    assert win.project.config.mesh.max_faces == 20000 and win.dirty
+    ed.w.setText("-")
+    ed.w.editingFinished.emit()
+    assert win.project.config.mesh.max_faces == 20000  # bad text is not applied
+    win.run()
+    assert win.job is not None and not win.settings.isEnabled()
+    assert _wait(qapp, lambda: win.job is None)
+    assert not win.dirty  # saved before the run
+    assert "max_faces = 20000" in (tmp_path / "topolux.toml").read_text()
+    for name in ("sfm", "dsm", "ortho", "mesh", "report"):
+        assert win.stage_state(name) == "done", name
+    assert win.overall.value() == 1000
+    assert win.outputs.count() > 5 and win.preview_pick.count() >= 3
+    assert win.a_report.isEnabled()
+    assert "Finished" in win.step_label.text()
+    # second run: everything is up to date
+    win.run()
+    assert _wait(qapp, lambda: win.job is None)
+    assert win.stage_state("mesh") == "skipped"
+    win.dirty = False
+    win.close()
+
+
+def test_window_stop(qapp, tmp_path):
+    import time
+
+    from topolux.core.pipeline import BaseStage
+    from topolux.gui.window import MainWindow
+
+    class Slow(BaseStage):
+        name = "slow_gui"
+        provides = ("slow_gui",)
+
+        def run(self, ctx):
+            for i in range(200):
+                ctx.progress(i / 200)
+                time.sleep(0.01)
+            return {}
+
+    (tmp_path / "topolux.toml").write_text('[project]\nimages = "."\n')
+    win = MainWindow(tmp_path / "topolux.toml")
+    win.project._pipeline = None
+    from topolux.core.pipeline import Pipeline
+
+    win.project._pipeline = Pipeline(win.project.config, [Slow()])
+    win._fill_stages()
+    win.run()
+    assert _wait(qapp, lambda: win.stage_state("slow_gui") == "running", 10)
+    win.stop()
+    assert _wait(qapp, lambda: win.job is None, 10)
+    assert win.stage_state("slow_gui") == "cancelled"
+    assert "Stopped" in win.step_label.text()
+    win.close()

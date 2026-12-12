@@ -15,6 +15,7 @@
 #include "../ba/ba.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
+#include "../mesh/views.hpp"
 #include "../ortho/ortho.hpp"
 
 namespace nb = nanobind;
@@ -212,6 +213,26 @@ static int64_t py_ortho_accumulate(CArray<const float, nb::ndim<2>> dsm, double 
   return topolux::ortho_accumulate(g, brown.data(), R.data(), t.data(), im, p, best.data(), wsum.data(), acc.data());
 }
 
+static int64_t py_face_views(CArray<const double, nb::shape<-1, 3>> V, CArray<const int32_t, nb::shape<-1, 3>> F,
+                             CArray<const double, nb::shape<12>> brown, CArray<const double, nb::shape<3, 3>> R,
+                             CArray<const double, nb::shape<3>> t, int64_t width, int64_t height,
+                             CArray<float, nb::ndim<1>> score, CArray<float, nb::shape<-1, 6>> uv,
+                             double buffer_scale, double depth_tol, double edge_margin) {
+  const int64_t nv = V.shape(0), nf = F.shape(0);
+  if (score.shape(0) != (size_t)nf || uv.shape(0) != (size_t)nf)
+    throw std::invalid_argument("face_views: score and uv need one row per face");
+  const int32_t* f = F.data();
+  for (int64_t i = 0; i < 3 * nf; ++i)
+    if (f[i] < 0 || f[i] >= nv) throw std::invalid_argument("face_views: face index out of range");
+  topolux::FaceViewParams p;
+  p.buffer_scale = buffer_scale;
+  p.depth_tol = depth_tol;
+  p.edge_margin = edge_margin;
+  nb::gil_scoped_release release;
+  return topolux::face_views(V.data(), nv, f, nf, brown.data(), R.data(), t.data(), width, height, p, score.data(),
+                             uv.data());
+}
+
 static void py_set_num_threads(int n) {
 #ifdef _OPENMP
   if (n > 0) omp_set_num_threads(n);
@@ -244,6 +265,8 @@ NB_MODULE(_core, m) {
   m.def("ortho_accumulate", &py_ortho_accumulate, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0);
+  m.def("face_views", &py_face_views, "V"_a, "F"_a, "brown"_a, "R"_a, "t"_a, "width"_a, "height"_a, "score"_a,
+        "uv"_a, "buffer_scale"_a = 1.0, "depth_tol"_a = 0.01, "edge_margin"_a = 0.01);
   m.def("set_num_threads", &py_set_num_threads, "n"_a);
   m.def("has_openmp", &py_has_openmp);
 }

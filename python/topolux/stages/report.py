@@ -9,9 +9,10 @@ from topolux.core.registry import STAGES
 @STAGES.register("report")
 class ReportStage(BaseStage):
     name = "report"
-    version = "1"
+    version = "2"
     requires = ("oriented", "accuracy_final")
-    optional_requires = ("images", "sparse", "control", "dense_cloud", "dsm", "dsm_grid", "dtm", "ortho")
+    optional_requires = ("images", "sparse", "control", "dense_cloud", "dsm", "dsm_grid", "dtm", "ortho",
+                         "mesh")
     provides = ("report",)
     config_sections = ("report", "project")
 

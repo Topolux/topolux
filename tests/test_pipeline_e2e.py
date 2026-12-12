@@ -14,12 +14,8 @@ from topolux.io.pointcloud import read_las  # noqa: E402
 from topolux.raster.geotiff import read_geotiff  # noqa: E402
 
 
-@pytest.fixture(scope="module")
-def survey(tmp_path_factory):
-    root = tmp_path_factory.mktemp("survey")
-    scene = make_scene(root)
-    FakeSfm.scene = scene
-    SFM_BACKENDS.register("fake")(FakeSfm)
+def write_config(root, ortho_resolution=0.1):
+    """Project file of the synthetic survey (fake SfM engine, GCPs, positions)."""
     (root / "topolux.toml").write_text(f"""
 [project]
 name = "synthetic"
@@ -39,11 +35,20 @@ backend = "fake"
 resolution = 0.5
 fill_iterations = 8
 [ortho]
-resolution = 0.1
+resolution = {ortho_resolution}
 image_scale = 1.0
 [compute]
 threads = 2
 """)
+
+
+@pytest.fixture(scope="module")
+def survey(tmp_path_factory):
+    root = tmp_path_factory.mktemp("survey")
+    scene = make_scene(root)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(root)
     project = topolux.Project(root)
     ctx = project.run()
     return root, scene, project, ctx
@@ -134,3 +139,28 @@ def test_tiled_ortho_matches_one_pass(survey):
     assert same_alpha.mean() > 0.999
     diff = np.abs(parts[:, :, :3].astype(int) - one.rgba[:, :, :3])[same_alpha & (parts[:, :, 3] > 0)]
     assert np.percentile(diff, 99) <= 1
+
+
+def test_textured_mesh(survey):
+    from PIL import Image
+    from topolux.mesh import read_obj
+
+    root, scene, project, ctx = survey
+    mesh, uv = read_obj(ctx.artifacts["mesh"])
+    off = np.array([float(x) for x in (ctx.artifacts["mesh"].parent / "mesh_offset.xyz").read_text().split()])
+    v = mesh.vertices + off - [E0, N0, 0.0]
+    inner = (v[:, 0] > 2) & (v[:, 0] < 26) & (v[:, 1] > 2) & (v[:, 1] < 26)
+    assert inner.sum() > 1000
+    assert np.median(np.abs(v[inner, 2] - terrain(v[inner, 0], v[inner, 1]))) < 0.1
+    m = ctx.metrics["mesh"]
+    assert m["textured_faces"] > 0.8 * m["faces"]
+    page = np.asarray(Image.open(ctx.artifacts["mesh"].parent / "mesh_texture_0.jpg"))
+    c = v[mesh.faces].mean(1)
+    f = np.nonzero((c[:, 0] > 5) & (c[:, 0] < 23) & (c[:, 1] > 5) & (c[:, 1] < 23))[0]
+    uvc = uv[f].mean(1)
+    assert not (ctx.artifacts["mesh"].parent / "mesh_texture_1.jpg").exists()  # one atlas page at this size
+    col = page[((1 - uvc[:, 1]) * page.shape[0]).astype(int).clip(0, page.shape[0] - 1),
+               (uvc[:, 0] * page.shape[1]).astype(int).clip(0, page.shape[1] - 1)].astype(float)
+    err = np.abs(col - texture(c[f, 0], c[f, 1])).mean(1)
+    assert np.median(err) < 25
+    assert "Mesh (dsm)" in ctx.artifacts["report"].read_text()

@@ -8,9 +8,9 @@ Topolux is an open-source photogrammetry suite for drone and aerial imagery.
 It turns overlapping photos into georeferenced point clouds, digital surface
 models (DSM), orthomosaics and quality reports.
 
-**Status:** alpha, phase 2. The full pipeline runs from images to a
-bundle-adjusted, georeferenced DSM, DTM, true orthomosaic and HTML accuracy
-report. Expect changes to file formats and options before 1.0.
+**Status:** 1.0. The full pipeline runs from images to a bundle-adjusted,
+georeferenced point cloud, DSM, DTM, true orthomosaic, textured mesh and HTML
+accuracy report, from the command line, Python or a desktop window.
 
 ## What the pipeline does
 
@@ -24,6 +24,7 @@ report. Expect changes to file formats and options before 1.0.
 | `dense`   | COLMAP PatchMatch stereo when COLMAP has CUDA; otherwise the sparse tie points. Writes PLY and LAS. |
 | `dsm`     | Gridded surface heights with hole filling, as a tiled, compressed GeoTIFF. |
 | `dtm`     | Ground filter (SMRF) and terrain model under buildings and trees; ground-classified LAS. |
+| `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
 | `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
 | `report`  | Self-contained HTML report and a JSON summary. |
 
@@ -32,7 +33,7 @@ report. Stages, SfM engines, dense engines and file readers are plugins, so a
 new engine plugs in through a Python entry point.
 
 Bundle adjustment, the DSM rasterizer, hole filling, the ground filter's
-morphology and orthorectification run in a C++ core with OpenMP. A NumPy
+morphology, orthorectification and mesh visibility run in a C++ core with OpenMP. A NumPy
 version of each kernel is the fallback and the test reference.
 
 Rasters are made tile by tile (`[compute] tile_size`, 4096 cells by default),
@@ -56,20 +57,32 @@ observations in 5.7 s.
 
 ## Install
 
-Linux, Python 3.10 or newer, a C++17 compiler and CMake:
+```
+pip install "topolux-1.0.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install ".[geo,gui]"                                         # or from a source checkout
+```
+
+Prebuilt wheels cover Linux, Windows and macOS; a source build needs a C++17
+compiler and CMake. SfM needs [COLMAP](https://colmap.github.io) 3.9 or
+newer; dense matching needs a COLMAP build with CUDA and an NVIDIA GPU.
+`topolux doctor` checks the setup. The Docker image has everything:
 
 ```
-pip install ".[geo]"
+docker run --rm -v "$PWD/survey:/data" ghcr.io/topolux/topolux run
 ```
 
-SfM needs [COLMAP](https://colmap.github.io) 3.9 or newer on the `PATH`.
-Dense matching needs a COLMAP build with CUDA. Check the setup with:
-
-```
-topolux doctor
-```
+Details in [docs/install.md](docs/install.md).
 
 ## Use
+
+Try it on a rendered sample survey with control points and ground truth:
+
+```
+topolux sample demo
+topolux run -c demo
+```
+
+Your own flight:
 
 ```
 topolux init survey --crs EPSG:5254 --control gcp.csv --observations gcp_obs.csv
@@ -77,11 +90,13 @@ cd survey            # put the photos in survey/images
 topolux run          # whole pipeline
 topolux run dsm      # one stage and what it needs
 topolux status
+topolux gui .        # the same project in the desktop window
 ```
 
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
-`dtm/cloud_classified.las`, `ortho/orthomosaic.tif`, `dense/cloud.las` and
-`report/report.html`. All options are listed in
+`dtm/cloud_classified.las`, `ortho/orthomosaic.tif`, `dense/cloud.las`,
+`mesh/mesh.obj` and `report/report.html`. See
+[getting started](docs/getting-started.md) and all options in
 [docs/configuration.md](docs/configuration.md).
 
 From Python:
@@ -91,7 +106,14 @@ import topolux
 
 ctx = topolux.Project("survey").run()
 print(ctx.artifacts["ortho"])
+
+job = topolux.Project("survey").start()   # background run with progress events
+for ev in job.events():
+    print(ev.kind, ev.stage, ev.fraction)
 ```
+
+More in [docs/python-api.md](docs/python-api.md); new stages and engines plug
+in as described in [docs/plugins.md](docs/plugins.md).
 
 ### Input files
 
@@ -121,7 +143,7 @@ Image measurements in pixels: `point,image,u,v`.
 ### Tests
 
 ```
-pip install -e ".[dev]" --no-build-isolation
+pip install -e ".[dev,gui]" --no-build-isolation
 pytest
 ```
 
@@ -131,10 +153,12 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 
 1. **Phase 1 (done):** import, COLMAP SfM, GCP georeferencing, dense
    cloud, DSM, orthomosaic, HTML report, CLI.
-2. **Phase 2 (this release):** own bundle adjustment with self-calibration
+2. **Phase 2 (done):** own bundle adjustment with self-calibration
    and RTK priors, true ortho with blended seams, DTM ground filter, tiled
    processing.
-3. **Phase 3:** desktop GUI, mesh and texture, Windows packages and Docker.
+3. **Phase 3 (1.0):** desktop interface, background jobs with progress and
+   cancel, textured mesh, wheels for Linux, Windows and macOS, Docker image,
+   sample survey, documentation.
 4. **Phase 4:** GNSS solver plugins for direct georeferencing (PRIDE PPP-AR,
    then pygnsslab), multispectral and thermal, distributed processing.
 

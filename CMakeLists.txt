@@ -30,6 +30,7 @@ if(TOPOLUX_BUILD_CORE)
     cpp/ba/ba.cpp
     cpp/dsm/morph.cpp
     cpp/dsm/rasterize.cpp
+    cpp/mesh/views.cpp
     cpp/ortho/ortho.cpp)
   if(TOPOLUX_WITH_OPENMP)
     find_package(OpenMP)
@@ -39,6 +40,10 @@ if(TOPOLUX_BUILD_CORE)
   endif()
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(_core PRIVATE -O3)
+  elseif(MSVC)
+    # the kernels use OpenMP 2.0 only, so MSVC's /openmp runtime (vcomp) is enough
+    target_compile_options(_core PRIVATE /O2 /EHsc /bigobj)
+    target_compile_definitions(_core PRIVATE _USE_MATH_DEFINES NOMINMAX)
   endif()
   install(TARGETS _core LIBRARY DESTINATION topolux)
 endif()

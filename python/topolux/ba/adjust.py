@@ -9,12 +9,13 @@ result back together with an accuracy report.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from topolux.ba.problem import INTRINSIC_NAMES, BundleOptions, BundleProblem, solve
 from topolux.core.camera import CAMERA_MODELS, from_brown
+from topolux.core.events import report_progress
 from topolux.core.model import Camera, ControlSet, Observations, Pose, Reconstruction
 from topolux.georef import crs as crsmod
 from topolux.georef.accuracy import residual_stats, summary
@@ -50,7 +51,9 @@ def intrinsic_mask(names) -> np.ndarray:
 @dataclass
 class AdjustSettings:
     refine_intrinsics: tuple[str, ...] = ("f", "pp", "k1", "k2", "k3", "p1", "p2")
-    use_positions: bool = True
+    # True, False or "auto": leave consumer-grade GNSS positions out when at
+    # least three GCPs fix the model (see positions_auto)
+    use_positions: bool | str = "auto"
     observation_sigma_px: float = 1.0
     gcp_sigma_px: float = 0.5
     outlier_px: float = 4.0  # observations with a larger error are dropped between rounds
@@ -74,6 +77,8 @@ class _Layout:
     obs_key: np.ndarray     # index of the keypoint in its image (-1 for control)
     gcp_names: list[str]
     gcp_first: int          # first problem point index of the GCPs
+    center_prior: np.ndarray  # camera position priors for the report, also when not constrained
+    center_sigma: np.ndarray
 
 
 def _upgrade_model(cam: Camera, brown: np.ndarray) -> Camera:
@@ -99,6 +104,37 @@ def _control_in_frame(control: ControlSet, frame) -> dict[str, np.ndarray]:
     if src and frame.crs and src != frame.crs:
         xyz = crsmod.transform(xyz, src, frame.crs)
     return dict(zip(names, xyz - np.asarray(frame.offset)))
+
+
+RTK_SIGMA_V = 0.3  # vertical camera position sigma (m) up to which positions count as RTK/PPK grade
+
+
+def positions_auto(recon: Reconstruction, control: ControlSet | None) -> tuple[bool, str]:
+    """Whether camera positions should constrain the adjustment when the setting is "auto".
+
+    Consumer GNSS heights carry offsets of metres. Over nadir imagery the focal
+    length and the flying height are nearly interchangeable, so such an
+    offset bends the model (wrong focal length, heights off between the
+    GCPs). With three or more GCPs the positions add nothing but that bias,
+    so they are left out; RTK/PPK-grade positions are always used.
+    """
+    ids = recon.registered_ids
+    priors = [recon.images[i].prior for i in ids if recon.images[i].prior is not None]
+    if not priors:
+        return False, "no camera positions"
+    sig_v = float(np.median([p.sigma[2] for p in priors]))
+    if sig_v <= RTK_SIGMA_V:
+        return True, f"RTK/PPK-grade positions (median vertical sigma {sig_v:.2f} m)"
+    names = {recon.images[i].name for i in ids}
+    n_gcp = 0
+    if control is not None:
+        for n, pt in control.points.items():
+            if pt.role == "gcp" and sum(o.image in names for o in control.observations_of(n)) >= 2:
+                n_gcp += 1
+    if n_gcp >= 3:
+        return False, (f"{n_gcp} GCPs fix the model; positions with a vertical sigma of {sig_v:.2f} m "
+                       "would bias it")
+    return True, f"fewer than three measured GCPs ({n_gcp})"
 
 
 def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSettings,
@@ -188,7 +224,7 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
     # camera position priors in the stored frame
     center_prior = np.full((len(ids), 3), np.nan)
     center_sigma = np.full((len(ids), 3), np.nan)
-    if s.use_positions and recon.frame.is_georeferenced:
+    if recon.frame.is_georeferenced:
         pr = [(k, recon.images[i].prior) for k, i in enumerate(ids) if recon.images[i].prior is not None]
         if pr:
             llh = np.array([(p.lat, p.lon, p.h) for _, p in pr])
@@ -198,6 +234,11 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
                     continue
                 center_prior[k] = c
                 center_sigma[k] = p.sigma
+
+    report_prior, report_sigma = center_prior, center_sigma
+    if not s.use_positions:  # reported against, not constrained
+        center_prior = np.full_like(center_prior, np.nan)
+        center_sigma = np.full_like(center_sigma, np.nan)
 
     intr_free = np.repeat(intrinsic_mask(s.refine_intrinsics)[None], len(cam_ids), axis=0)
     pose_free = np.ones((len(ids), 6), np.uint8)
@@ -210,7 +251,7 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
     prob = BundleProblem(R, t, intr, pose_cam, X, obs_pose, obs_point, obs_uv, obs_sigma,
                          pose_free=pose_free, intr_free=intr_free, center_prior=center_prior,
                          center_sigma=center_sigma, point_prior=point_prior, point_sigma=point_sigma)
-    layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first)
+    layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first, report_prior, report_sigma)
     return prob, layout
 
 
@@ -224,6 +265,12 @@ def _drop_observations(prob: BundleProblem, keep: np.ndarray) -> BundleProblem:
 def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: AdjustSettings | None = None,
            position_inliers: dict[str, bool] | None = None, native: bool | None = None) -> AdjustResult:
     s = settings or AdjustSettings()
+    if s.use_positions == "auto":
+        used, why = positions_auto(recon, control)
+    else:
+        used, why = bool(s.use_positions), "set in the project"
+    log.info("camera positions %s in the adjustment: %s", "constrain" if used else "left out of", why)
+    s = replace(s, use_positions=used)
     prob, lay = build_problem(recon, control, s, position_inliers)
     N, C, P, M = prob.sizes
     if N < 2 or M == 0:
@@ -235,6 +282,7 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
     cur = prob
     result = None
     for rnd in range(max(1, s.rounds)):
+        report_progress(rnd / max(1, s.rounds), f"adjustment round {rnd + 1}")
         result = solve(cur, s.options, native=native)
         sm = dict(result.summary)
         sm.pop("trace", None)
@@ -269,7 +317,9 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
         cur = new_prob
     assert result is not None
     out_p = result.problem
-    return AdjustResult(*_write_back(recon, control, prob, out_p, lay, obs_keep, result.errors, pos_off, rounds))
+    out_recon, report = _write_back(recon, control, prob, out_p, lay, obs_keep, result.errors, pos_off, rounds)
+    report["positions"] = {"used": used, "reason": why}
+    return AdjustResult(out_recon, report)
 
 
 def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_off, rounds):
@@ -315,10 +365,10 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
     # camera positions
     c = p.centers()
     rows_cam = []
-    has = np.isfinite(prob0.center_sigma).any(axis=1)
+    has = np.isfinite(lay.center_sigma).any(axis=1)
     off_set = set(pos_off)
     for k in np.flatnonzero(has):
-        d = c[k] - prob0.center_prior[k]
+        d = c[k] - lay.center_prior[k]
         rows_cam.append({"image": recon.images[lay.image_ids[k]].name, "dx": float(d[0]), "dy": float(d[1]),
                          "dz": float(d[2]), "inlier": k not in off_set})
     if rows_cam:

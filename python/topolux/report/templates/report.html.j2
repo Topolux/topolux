@@ -48,6 +48,7 @@ code { font-size:13px; }
   {% if ortho_preview %}<figure><img src="{{ ortho_preview }}" alt="Orthomosaic preview"><figcaption>Orthomosaic, {{ ((metrics.get('ortho', {}).get('resolution_m') or 0) * 100) | num(2) }} cm per pixel.</figcaption></figure>{% endif %}
   {% if dsm_preview %}<figure><img src="{{ dsm_preview }}" alt="DSM preview"><figcaption>DSM, {{ dsm.get('z_min') | num(1) }} to {{ dsm.get('z_max') | num(1) }} m.</figcaption></figure>{% endif %}
   {% if dtm_preview %}{% set dtm = metrics.get('dtm', {}) %}<figure><img src="{{ dtm_preview }}" alt="DTM preview"><figcaption>DTM (ground only), {{ ((dtm.get('ground_fraction') or 0) * 100) | num(0) }} % of the points classified as ground.</figcaption></figure>{% endif %}
+  {% set mesh = metrics.get('mesh') %}{% if mesh %}<p>Mesh ({{ mesh.backend }}): {{ mesh.faces }} faces, {{ mesh.area_m2 | num(0) }} m² surface{% if mesh.get('textured_faces') is not none %}, {{ (100 * mesh.textured_faces / (mesh.faces or 1)) | num(1) }} % textured from {{ mesh.views_used }} images on {{ mesh.pages }} atlas pages{% endif %}.</p>{% endif %}
 </div>
 
 <h2>Georeferencing</h2>

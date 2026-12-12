@@ -1,0 +1,9 @@
+.git
+build
+dist
+**/__pycache__
+*.so
+tests
+docs
+benchmarks
+rust
