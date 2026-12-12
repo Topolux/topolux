@@ -1,3 +1,3 @@
 # Documentation
 
-User and developer documentation.
+- [Configuration](configuration.md): every `topolux.toml` option.

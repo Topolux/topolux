@@ -1,0 +1,145 @@
+# Configuration
+
+A project is a folder with a `topolux.toml`. `topolux init` writes a starter
+file. Every key is optional; unknown keys are an error, so typos show up at
+once. Paths are relative to the folder of `topolux.toml`.
+
+Changing a section reruns only the stages that read it (and the stages after
+them).
+
+## `[project]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `name` | `"topolux-project"` | Shown in the report. |
+| `images` | `"images"` | Folder with the photos. |
+| `workdir` | `"topolux_out"` | Output folder. |
+| `image_extensions` | `.jpg .jpeg .tif .tiff .png` | Files taken as images. |
+| `recursive` | `false` | Look in sub-folders too. |
+
+## `[crs]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `target` | UTM zone of the area | Output CRS, e.g. `"EPSG:5254"`. |
+
+## `[positions]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `source` | `"exif"` | `exif`, `file` or `none`. |
+| `file` | | CSV by image name, or a trajectory (CSV with `time`, RTKLIB `.pos`). |
+| `format` | `"auto"` | Reader plugin name. |
+| `crs` | `"EPSG:4979"` | CRS of the file. |
+| `sigma_h`, `sigma_v` | from file or EXIF | Override the 1-sigma accuracy (m). |
+| `time_offset_s` | `0` | Added to image times before the trajectory lookup. |
+| `max_time_gap_s` | `1.0` | Largest gap between trajectory epochs around an image. |
+
+## `[control]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `file` | | Points: `name, x, y, z [, sx, sy, sz, role]`; `role` is `gcp` or `cp`. |
+| `observations` | | Image measurements: `point, image, u, v` (pixels). |
+| `format` | `"auto"` | Reader plugin name (`gcp_list.txt` is read too). |
+| `crs` | target CRS | CRS of the points. |
+
+## `[sfm]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `backend` | `"colmap"` | SfM engine plugin. |
+| `colmap` | `"colmap"` | COLMAP executable. |
+| `mapper` | `"global"` | `global` or `incremental`. |
+| `camera_model` | `"OPENCV"` | COLMAP camera model. |
+| `single_camera` | `false` | One camera for all images. |
+| `max_image_size`, `max_num_features` | 3200, 8192 | Feature extraction. |
+| `pairing` | `"spatial"` | `spatial`, `exhaustive` or `sequential`. |
+| `neighbors`, `max_pair_distance_m`, `sequential_overlap` | 20, none, 10 | Pair selection. |
+| `use_gpu` | `"auto"` | `auto`, `yes` or `no`. |
+| `extra_args` | | Extra COLMAP options per command. |
+
+## `[georef]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `method` | `"auto"` | `positions`, `gcp`, `both`, `none` or `auto`. |
+| `ransac_threshold_m`, `ransac_iterations` | 3.0, 500 | Robust 7-parameter fit. |
+
+## `[adjust]`
+
+Bundle adjustment after the 7-parameter transform. Camera positions and GCPs
+are weighted by their sigmas; check points are never used.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `refine_intrinsics` | `["f", "pp", "k1", "k2", "k3", "p1", "p2"]` | Self-calibration. Groups: `f`, `pp`, `radial`, `tangential`, `all`, `none`. |
+| `use_positions` | `true` | Camera positions as constraints. |
+| `observation_sigma_px` | 1.0 | Tie point measurement sigma. |
+| `gcp_sigma_px` | 0.5 | GCP measurement sigma. |
+| `huber` | 2.0 | Robust loss threshold (sigma); 0 = least squares. |
+| `outlier_px` | 4.0 | Tie observations above this many sigma are dropped between rounds. |
+| `position_outlier_sigma` | 5.0 | Camera positions further off are switched off. |
+| `rounds` | 2 | Adjustment rounds with outlier removal. |
+| `max_iterations` | 50 | Levenberg-Marquardt iterations per round. |
+| `dense_max_dim` | 1500 | Up to this many camera parameters use dense Cholesky, more use PCG. |
+
+## `[dense]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `backend` | `"auto"` | COLMAP PatchMatch with CUDA, else the sparse cloud. |
+| `max_image_size` | 2000 | |
+| `geom_consistency` | `true` | |
+| `min_num_pixels` | 5 | Fusion: views per point. |
+
+## `[dsm]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `resolution` | 2 × GSD | Cell size (m). |
+| `reducer` | `"max"` | `max`, `mean` or `min` per cell. |
+| `fill_iterations` | 32 | Hole-filling passes; 0 disables it. |
+| `source` | `"dense"` | `dense` or `sparse`. |
+
+## `[dtm]`
+
+Simple morphological filter (SMRF, Pingel et al. 2013) on the point cloud.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `cell` | 1.0 | Filter cell size (m). |
+| `slope` | 0.15 | Terrain slope tolerance (rise over run). |
+| `window` | 18.0 | Widest object to remove (m). |
+| `elevation_threshold` | 0.5 | Height above the ground surface that still counts as ground (m). |
+| `elevation_scaling` | 1.25 | Extra tolerance on slopes. |
+
+## `[ortho]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `resolution` | DSM resolution | Cell size (m). |
+| `image_scale` | 0.5 | Images are decoded at this scale. |
+| `edge_margin` | 0.02 | Fraction of the image border not used. |
+| `true_ortho` | `true` | Depth-buffer visibility test against the DSM. |
+| `blend` | 0.05 | Seam blending width; 0 gives hard seams. |
+| `occlusion_tol` | 1.0 | Depth tolerance of the visibility test (m). |
+
+## `[report]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+
+## `[compute]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `threads` | 0 | 0 = all cores. |
+| `native` | `true` | Use the compiled C++ core when it is installed. |
+| `tile_size` | 4096 | Raster tile side in cells for DSM and ortho; 0 = whole grid at once. |
