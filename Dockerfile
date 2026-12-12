@@ -16,6 +16,9 @@ COPY python /src/python
 RUN pip install "/src[geo]"
 
 FROM ${BASE}
+LABEL org.opencontainers.image.source="https://github.com/Topolux/topolux" \
+      org.opencontainers.image.description="Open-source photogrammetry" \
+      org.opencontainers.image.licenses="Apache-2.0"
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 libgomp1 \

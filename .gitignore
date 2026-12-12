@@ -41,3 +41,6 @@ target/
 *.las
 *.ply
 .ca-bundle.crt
+
+# manuscript drafts are kept outside the repository
+paper/
