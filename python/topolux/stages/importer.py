@@ -25,6 +25,17 @@ def scan_images(root: Path, extensions, recursive: bool = False) -> list[Path]:
     return sorted(p for p in it if p.is_file() and p.suffix.lower() in exts)
 
 
+def project_images(cfg) -> list[Path]:
+    """Images of the project: the image folder, limited to ``project.image_list`` when it is set."""
+    root = cfg.image_dir
+    paths = scan_images(root, cfg.project.image_extensions, cfg.project.recursive) if root.is_dir() else []
+    if cfg.project.image_list is not None:
+        lst = cfg.resolve(cfg.project.image_list)
+        wanted = {ln.strip().replace("\\", "/") for ln in lst.read_text().splitlines() if ln.strip()}
+        paths = [p for p in paths if p.relative_to(root).as_posix() in wanted]
+    return paths
+
+
 def build_imageset(metas: list[ImageMeta], root: Path) -> ImageSet:
     """One camera per (make, model, size, focal) group; images in name order."""
     iset = ImageSet(root=str(root))
@@ -98,16 +109,15 @@ class ImportStage(BaseStage):
     config_sections = ("project", "positions", "multispectral", "thermal")
 
     def input_signature(self, cfg):
-        root = cfg.image_dir
-        files = scan_images(root, cfg.project.image_extensions, cfg.project.recursive) if root.is_dir() else []
-        return file_signature(*files, cfg.resolve(cfg.positions.file))
+        return file_signature(*project_images(cfg), cfg.resolve(cfg.positions.file),
+                              cfg.resolve(cfg.project.image_list))
 
     def run(self, ctx):
         cfg = ctx.config
         root = cfg.image_dir
         if not root.is_dir():
             raise PipelineError(f"image folder {root} does not exist")
-        paths = scan_images(root, cfg.project.image_extensions, cfg.project.recursive)
+        paths = project_images(cfg)
         ms = None
         if cfg.multispectral.enabled:
             from topolux.msi import prepare

@@ -27,7 +27,7 @@ from topolux.raster.geotiff import GeoInfo, GeoTiffWriter
 from topolux.raster.ortho import build_ortho
 from topolux.raster.preview import save_png
 from topolux.stages._util import write_json
-from topolux.stages.importer import scan_images
+from topolux.stages.importer import project_images
 
 log = logging.getLogger(__name__)
 
@@ -133,7 +133,7 @@ class ReflectanceStage(BaseStage):
         cfg = ctx.config
         ms = cfg.multispectral
         root = cfg.image_dir
-        paths = scan_images(root, cfg.project.image_extensions, cfg.project.recursive)
+        paths = project_images(cfg)
         captures_all = group_captures(paths, root)
         pkeys = panel_keys(captures_all, [cfg.resolve(p) for p in ms.panel_images])
         captures = {k: c for k, c in captures_all.items() if k not in pkeys}

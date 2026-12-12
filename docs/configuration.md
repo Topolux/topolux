@@ -16,6 +16,7 @@ them).
 | `workdir` | `"topolux_out"` | Output folder. |
 | `image_extensions` | `.jpg .jpeg .tif .tiff .png` | Files taken as images. |
 | `recursive` | `false` | Look in sub-folders too. |
+| `image_list` | none | Text file of image names (relative to `images`, one per line); only these are used. `topolux split` writes one per submodel. |
 
 ## `[crs]`
 

@@ -283,13 +283,23 @@ class FakeSfm:
         recon = Reconstruction(cameras={1: cam})
         pids = np.arange(len(pts), dtype=np.int64) + 1
         for name, pose in zip(sc.names, sc.poses):
-            rec = by_name[name]
+            rec = by_name.get(name)
+            if rec is None:  # a submodel holds part of the images
+                continue
             rec.camera_id = 1
             recon.images[rec.id] = rec
             recon.poses[rec.id] = pose
             uv, z = project(pts, pose.R, pose.t, BROWN)
             ok = (z > 0) & (uv[:, 0] > 0) & (uv[:, 0] < W) & (uv[:, 1] > 0) & (uv[:, 1] < H)
             recon.observations[rec.id] = Observations(uv[ok], pids[ok])
+        if len(recon.images) < len(sc.names):  # keep the points that at least two of the images see
+            seen = np.bincount(np.concatenate([o.point_ids for o in recon.observations.values()]),
+                               minlength=len(pts) + 1)[1:] >= 2
+            keep = pids[seen]
+            for o in recon.observations.values():
+                m = np.isin(o.point_ids, keep)
+                o.xy, o.point_ids = o.xy[m], o.point_ids[m]
+            pts, cols, pids = pts[seen], cols[seen], keep
         recon.point_ids, recon.points, recon.colors, recon.errors = pids, pts, cols, np.zeros(len(pts))
         if self.perturb:
             prng = np.random.default_rng(7)

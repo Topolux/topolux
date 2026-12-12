@@ -27,6 +27,7 @@ class ProjectSection(_Section):
     workdir: Path = Path("topolux_out")
     image_extensions: list[str] = Field(default_factory=lambda: [".jpg", ".jpeg", ".tif", ".tiff", ".png"])
     recursive: bool = False
+    image_list: Path | None = None  # text file of image names (relative to images) to use; default: all
 
 
 class CrsSection(_Section):

@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.1.0
+
+GNSS, multispectral, thermal, classification, Gaussian splatting and large
+projects.
+
+- `gnss` stage: camera positions from raw receiver data through solver
+  plugins (PRIDE PPP-AR and RTKLIB as separate programs, or any Python
+  function, such as pygnsslab), with the exposure events matched to the
+  images and the antenna offsets applied.
+- `multispectral` stage: band alignment, radiometric calibration with sun
+  sensor or panels, float reflectance orthomosaics per band and NDVI-style
+  indices. The ortho kernel takes float bands.
+- `thermal` stage: temperature maps from FLIR radiometric JPEGs and
+  temperature TIFFs, with emissivity, distance and air settings.
+- `classify` stage: ASPRS classes (ground, low, medium and high vegetation,
+  buildings, noise) for the dense cloud; voxel shape features run in the
+  compiled core.
+- `splat` stage: 3D Gaussian splatting with the gsplat trainer plugin
+  (`pip install topolux[splat]`, CUDA GPU), standard 3DGS PLY output.
+- Large projects: `topolux split`, `worker`, `run-split` and `merge` cut a
+  flight into overlapping submodels, run them on one or several machines
+  sharing a folder, and merge DSM, DTM, orthomosaic and point cloud with
+  blended seams. `[project] image_list` limits a project to listed images.
+- `TOPOLUX_PLUGINS` names plugin modules to import without packaging them.
+
 ## 1.0.0
 
 Desktop interface, mesh and packages.

@@ -238,6 +238,86 @@ def _to_cog(src: Path, dst: Path) -> bool:
         return False
 
 
+class GeoTiffReader:
+    """Window reads of a tiled or striped GeoTIFF; only the tiles a window needs are decoded."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        with open(self.path, "rb") as fh:
+            head = fh.read(8)
+            if head[:2] != b"II":
+                raise ValueError("only little-endian TIFF is supported")
+            (ifd,) = struct.unpack_from("<I", head, 4)
+            fh.seek(ifd)
+            (n,) = struct.unpack("<H", fh.read(2))
+            entries = fh.read(12 * n)
+            tags = {}
+            for k in range(n):
+                code, typ, count = struct.unpack_from("<HHI", entries, 12 * k)
+                fmt, size = _TYPES.get(typ, ("B", 1))
+                total = size * count
+                if total <= 4:
+                    payload = entries[12 * k + 8:12 * k + 8 + total]
+                else:
+                    (off,) = struct.unpack_from("<I", entries, 12 * k + 8)
+                    fh.seek(off)
+                    payload = fh.read(total)
+                if typ == 2:
+                    tags[code] = payload[:count].rstrip(b"\0").decode()
+                else:
+                    tags[code] = list(struct.unpack(f"<{count}{fmt}", payload))
+        self.tags = tags
+        self.cols, self.rows = tags[256][0], tags[257][0]
+        self.bands = tags.get(277, [1])[0]
+        kind = {1: "u", 2: "i", 3: "f"}[tags.get(339, [1])[0]]
+        self.dtype = np.dtype(f"<{kind}{tags[258][0] // 8}")
+        self.compressed = tags.get(259, [1])[0] == 8
+        if 322 in tags:
+            self.tw, self.th = tags[322][0], tags[323][0]
+            self.offsets, self.counts = tags[324], tags[325]
+        else:
+            self.tw, self.th = self.cols, tags.get(278, [self.rows])[0]
+            self.offsets, self.counts = tags[273], tags[279]
+        scale = tags.get(33550, [1.0, 1.0, 0.0])
+        tie = tags.get(33922, [0, 0, 0, 0.0, 0.0, 0.0])
+        crs = None
+        gk = tags.get(34735)
+        if gk:
+            for i in range(4, len(gk), 4):
+                if gk[i] in (3072, 2048):
+                    crs = f"EPSG:{gk[i + 3]}"
+        nod = tags.get(42113)
+        self.geo = GeoInfo(tie[3], tie[4], scale[0], crs, float(nod) if nod is not None else None)
+
+    def read(self, r0: int = 0, c0: int = 0, rows: int | None = None, cols: int | None = None) -> np.ndarray:
+        """Window (rows, cols, bands); cells outside the raster get nodata (or 0)."""
+        rows = self.rows - r0 if rows is None else rows
+        cols = self.cols - c0 if cols is None else cols
+        fill = self.geo.nodata if self.geo.nodata is not None and self.dtype.kind == "f" else 0
+        out = np.full((rows, cols, self.bands), fill, self.dtype)
+        across = (self.cols + self.tw - 1) // self.tw
+        tr0, tr1 = max(r0, 0) // self.th, (min(r0 + rows, self.rows) - 1) // self.th
+        tc0, tc1 = max(c0, 0) // self.tw, (min(c0 + cols, self.cols) - 1) // self.tw
+        if tr1 < tr0 or tc1 < tc0:
+            return out
+        with open(self.path, "rb") as fh:
+            for tr in range(tr0, tr1 + 1):
+                for tc in range(tc0, tc1 + 1):
+                    k = tr * across + tc
+                    if k >= len(self.offsets) or self.counts[k] == 0:
+                        continue
+                    fh.seek(self.offsets[k])
+                    b = fh.read(self.counts[k])
+                    blk = np.frombuffer(zlib.decompress(b) if self.compressed else b, self.dtype)
+                    blk = blk.reshape(-1, self.tw, self.bands)
+                    br0, bc0 = tr * self.th, tc * self.tw
+                    a0, a1 = max(br0, r0), min(br0 + len(blk), r0 + rows, self.rows)
+                    b0, b1 = max(bc0, c0), min(bc0 + self.tw, c0 + cols, self.cols)
+                    if a1 > a0 and b1 > b0:
+                        out[a0 - r0:a1 - r0, b0 - c0:b1 - c0] = blk[a0 - br0:a1 - br0, b0 - bc0:b1 - bc0]
+        return out
+
+
 def read_geotiff(path):
     """Read a tiled or striped, uncompressed or deflate GeoTIFF (single image).
 
