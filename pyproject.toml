@@ -32,6 +32,7 @@ dependencies = [
 geo = ["pyproj>=3.6"]
 colmap = ["pycolmap>=3.11"]
 gui = ["PySide6-Essentials>=6.6"]
+splat = ["torch>=2.1", "gsplat>=1.4"]
 dev = ["pytest>=8", "pyproj>=3.6"]
 
 [project.scripts]
@@ -55,7 +56,11 @@ mesh = "topolux.stages.mesh:MeshStage"
 reflectance = "topolux.stages.multispectral:ReflectanceStage"
 thermal = "topolux.stages.thermal:ThermalStage"
 classify = "topolux.stages.classify:ClassifyStage"
+splat = "topolux.stages.splat:SplatStage"
 report = "topolux.stages.report:ReportStage"
+
+[project.entry-points."topolux.splat"]
+gsplat = "topolux.splat.engines:GsplatTrainer"
 
 [project.entry-points."topolux.gnss_solvers"]
 pride_pppar = "topolux.gnss.pride:PridePppAr"

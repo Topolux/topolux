@@ -239,6 +239,28 @@ class MeshSection(_Section):
     poisson_trim: float = 7.0  # trim low-density surface (higher removes more)
 
 
+class SplatSection(_Section):
+    # 3D Gaussian Splatting model for photorealistic viewing (needs a CUDA GPU for gsplat).
+    enabled: bool = False
+    backend: str = "gsplat"
+    iterations: int = 7000  # 30000 for the best quality
+    sh_degree: int = 3  # view-dependent colour: 0 (none) to 3
+    image_scale: float = 0.5  # training images at this scale of their size
+    max_images: int = 0  # 0 = all registered images
+    max_points: int = 1_000_000  # starting Gaussians, sampled from the dense cloud
+    ssim_weight: float = 0.2
+    densify: bool = True
+    device: str = "cuda"
+    seed: int = 0
+
+    @field_validator("sh_degree")
+    @classmethod
+    def _sh(cls, v: int) -> int:
+        if not 0 <= v <= 4:
+            raise ValueError("sh_degree must be 0 to 4")
+        return v
+
+
 class ReportSection(_Section):
     enabled: bool = True
 
@@ -273,6 +295,7 @@ class Config(_Section):
     classify: ClassifySection = Field(default_factory=ClassifySection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     mesh: MeshSection = Field(default_factory=MeshSection)
+    splat: SplatSection = Field(default_factory=SplatSection)
     report: ReportSection = Field(default_factory=ReportSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)
 

@@ -163,6 +163,11 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 | `blend` | 0.05 | Seam blending width; 0 gives hard seams. |
 | `occlusion_tol` | 1.0 | Depth tolerance of the visibility test (m). |
 
+## `[splat]`
+
+3D Gaussian Splatting model (`splat/splats.ply`), off by default. See
+[Gaussian splatting](splat.md) for every key.
+
 ## `[report]`
 
 | Key | Default | Meaning |

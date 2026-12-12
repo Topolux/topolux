@@ -23,6 +23,7 @@ PLUGIN_FIELDS = {
     ("dense", "backend"): ("DENSE_BACKENDS", ("auto",)),
     ("mesh", "backend"): ("MESH_BACKENDS", ()),
     ("gnss", "solver"): ("GNSS_SOLVERS", ()),
+    ("splat", "backend"): ("SPLAT_BACKENDS", ()),
 }
 # path fields that name a folder (others name a file)
 FOLDER_FIELDS = {("project", "images"), ("project", "workdir")}
@@ -43,6 +44,7 @@ SECTION_TITLES = {
     "multispectral": "Multispectral",
     "thermal": "Thermal",
     "classify": "Point classification",
+    "splat": "Gaussian splatting",
     "control": "Ground control",
     "sfm": "Structure from motion", "georef": "Georeferencing", "adjust": "Bundle adjustment",
     "dense": "Dense matching", "dsm": "Surface model (DSM)", "dtm": "Terrain model (DTM)",
@@ -171,6 +173,8 @@ def plugin_choices(spec: FieldSpec) -> list[str]:
         import topolux.sfm.colmap  # noqa: F401
     if reg_name == "GNSS_SOLVERS":
         import topolux.stages.gnss  # noqa: F401
+    if reg_name == "SPLAT_BACKENDS":
+        import topolux.splat.engines  # noqa: F401
     names = getattr(registry, reg_name).names()
     return [*extra, *[n for n in names if n not in extra]]
 

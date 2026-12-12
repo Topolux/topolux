@@ -94,6 +94,7 @@ POSITION_READERS: Registry[Callable] = Registry("topolux.position_readers", "cam
 CONTROL_READERS: Registry[Callable] = Registry("topolux.control_readers", "ground control file readers")
 GNSS_SOLVERS: Registry = Registry("topolux.gnss_solvers", "GNSS solver plugins")
 MESH_BACKENDS: Registry = Registry("topolux.mesh", "surface meshing engines")
+SPLAT_BACKENDS: Registry = Registry("topolux.splat", "Gaussian splatting trainers")
 
 ALL_REGISTRIES = (STAGES, SFM_BACKENDS, DENSE_BACKENDS, POSITION_READERS, CONTROL_READERS, GNSS_SOLVERS,
-                  MESH_BACKENDS)
+                  MESH_BACKENDS, SPLAT_BACKENDS)

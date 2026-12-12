@@ -115,6 +115,10 @@ def cmd_doctor(a) -> int:
                       ("rnx2rtkp", "RTKLIB, for gnss.solver = \"rtklib\"")):
         found = shutil.which(exe)
         print(f"{exe:10s} {found or 'not found'} (optional; {what})")
+    from topolux.splat.engines import available
+
+    can, why = available()
+    print(f"gsplat     {why if can else 'not usable: ' + why} (optional; Gaussian splatting, [splat])")
     return 0 if ok else 1
 
 

@@ -9,6 +9,7 @@ so a separate package can add one without changing Topolux.
 | `topolux.sfm` | Structure from Motion engines |
 | `topolux.dense` | dense matching engines |
 | `topolux.mesh` | surface meshing engines |
+| `topolux.splat` | Gaussian splatting trainers ([details](splat.md#requirements)) |
 | `topolux.position_readers` | camera position file readers |
 | `topolux.control_readers` | ground control file readers |
 | `topolux.gnss_solvers` | GNSS solvers for direct georeferencing ([details](gnss.md#adding-a-solver)) |
