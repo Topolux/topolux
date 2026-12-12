@@ -141,6 +141,7 @@ class ReportSection(_Section):
 class ComputeSection(_Section):
     threads: int = 0  # 0 = all cores
     native: bool = True  # use the compiled core when it is installed
+    tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = whole grid at once
 
     @field_validator("threads")
     @classmethod

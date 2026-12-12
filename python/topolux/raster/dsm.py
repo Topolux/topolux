@@ -10,6 +10,7 @@ import numpy as np
 
 from topolux import accel
 from topolux.core.model import Reconstruction
+from topolux.raster import tiles
 from topolux.raster.grid import GridSpec
 
 log = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ log = logging.getLogger(__name__)
 class DsmResult:
     grid: np.ndarray  # float32, stored-frame heights, NaN = nodata
     spec: GridSpec
-    count: np.ndarray  # points per cell
+    count: np.ndarray | None  # points per cell (None when built tile by tile)
     gsd: float | None
     filled: int
 
@@ -67,7 +68,15 @@ def robust_bounds(xyz: np.ndarray, q: float = 0.1, margin: float = 0.02):
 
 
 def build_dsm(xyz: np.ndarray, resolution: float, reducer: str = "max", fill_iterations: int = 32,
-              bounds=None, gsd: float | None = None) -> DsmResult:
+              bounds=None, gsd: float | None = None, tile: int | None = None, out=None) -> DsmResult:
+    """Grid point heights, then fill small holes.
+
+    With ``tile`` the grid is built tile by tile (each tile with a halo as
+    wide as the hole filling reaches, so the result equals the one-pass
+    grid). ``out`` is an optional ``(nrows, ncols)`` array to write into,
+    e.g. a memory map from :func:`topolux.raster.tiles.create_grid`; pass a
+    callable ``out(spec)`` to create it once the grid size is known.
+    """
     xyz = np.asarray(xyz, dtype=np.float64)
     xyz = xyz[np.isfinite(xyz).all(axis=1)]
     if len(xyz) == 0:
@@ -75,13 +84,58 @@ def build_dsm(xyz: np.ndarray, resolution: float, reducer: str = "max", fill_ite
     if bounds is None:
         bounds = robust_bounds(xyz)
     spec = GridSpec.from_bounds(*bounds, resolution)
-    grid, count = accel.rasterize(xyz, spec.x_left, spec.y_top, spec.res, spec.nrows, spec.ncols, reducer)
-    before = int(np.isnan(grid).sum())
-    if fill_iterations > 0 and before:
-        grid = accel.fill_nodata(grid, fill_iterations)
-    filled = before - int(np.isnan(grid).sum())
+    if callable(out):
+        out = out(spec)
+    t = tiles.tile_size(tile)
+    if t >= max(spec.nrows, spec.ncols):
+        grid, count = accel.rasterize(xyz, spec.x_left, spec.y_top, spec.res, spec.nrows, spec.ncols, reducer)
+        before = int(np.isnan(grid).sum())
+        if fill_iterations > 0 and before:
+            grid = accel.fill_nodata(grid, fill_iterations)
+        filled = before - int(np.isnan(grid).sum())
+        if out is not None:
+            out[:] = grid
+            grid = out
+    else:
+        grid = out if out is not None else np.full((spec.nrows, spec.ncols), np.nan, np.float32)
+        filled = _build_tiled(xyz, spec, reducer, fill_iterations, t, grid)
+        count = None
     log.info("DSM %d x %d at %.3f m, %d cells filled", spec.nrows, spec.ncols, spec.res, filled)
     return DsmResult(grid, spec, count, gsd, filled)
+
+
+def _build_tiled(xyz, spec: GridSpec, reducer: str, fill_iterations: int, t: int, out) -> int:
+    col = np.floor((xyz[:, 0] - spec.x_left) / spec.res).astype(np.int64)
+    row = np.floor((spec.y_top - xyz[:, 1]) / spec.res).astype(np.int64)
+    ok = (col >= 0) & (col < spec.ncols) & (row >= 0) & (row < spec.nrows)
+    xyz, row, col = xyz[ok], row[ok], col[ok]
+    across = -(-spec.ncols // t)
+    down = -(-spec.nrows // t)
+    tid = (row // t) * across + col // t
+    order = np.argsort(tid, kind="stable")
+    xyz, row, col, tid = xyz[order], row[order], col[order], tid[order]
+    starts = np.searchsorted(tid, np.arange(across * down + 1))
+    halo = min(max(fill_iterations, 0), t)
+    filled = 0
+    for w in tiles.windows(spec.nrows, spec.ncols, t, halo):
+        tr, tc = w.r0 // t, w.c0 // t
+        parts = []
+        for r in range(max(0, tr - 1), min(down, tr + 2)):
+            for c in range(max(0, tc - 1), min(across, tc + 2)):
+                k = r * across + c
+                parts.append(np.arange(starts[k], starts[k + 1]))
+        idx = np.concatenate(parts) if parts else np.zeros(0, np.int64)
+        sel = idx[(row[idx] >= w.hr0) & (row[idx] < w.hr1) & (col[idx] >= w.hc0) & (col[idx] < w.hc1)]
+        ws = w.spec(spec)
+        grid, _ = accel.rasterize(xyz[sel], ws.x_left, ws.y_top, ws.res, ws.nrows, ws.ncols, reducer)
+        core = grid[w.inner]
+        before = int(np.isnan(core).sum())
+        if fill_iterations > 0 and before:
+            grid = accel.fill_nodata(grid, fill_iterations)
+            core = grid[w.inner]
+        filled += before - int(np.isnan(core).sum())
+        out[w.core] = core
+    return filled
 
 
 def default_resolution(recon: Reconstruction, xyz: np.ndarray) -> tuple[float, float | None]:

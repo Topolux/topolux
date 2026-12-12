@@ -110,3 +110,27 @@ def test_dtm_on_bare_ground(survey):
     assert np.median(np.abs(err)) < 0.1
     _, _, cls = read_las(ctx.artifacts["ground_las"], with_classification=True)
     assert (cls == 2).mean() > 0.95
+
+
+def test_tiled_ortho_matches_one_pass(survey):
+    from topolux.core.model import Reconstruction
+    from topolux.raster import tiles
+    from topolux.raster.ortho import build_ortho
+
+    root, scene, project, ctx = survey
+    recon = Reconstruction.load(ctx.artifacts["oriented"])
+    dsm, spec = tiles.open_grid(ctx.artifacts["dsm_grid"])
+    kw = dict(resolution=0.1, image_root=root / "images", image_scale=1.0)
+    one = build_ortho(recon, dsm, spec, **kw)
+    assert one.spec.nrows > 256 and one.spec.ncols > 256
+    parts = np.zeros_like(one.rgba)
+
+    def sink(w, rgba):
+        parts[w.core] = rgba
+
+    tiled = build_ortho(recon, dsm, spec, tile=256, sink=sink, cache_images=2, **kw)
+    assert tiled.rgba is None and tiled.used.keys() == one.used.keys()
+    same_alpha = parts[:, :, 3] == one.rgba[:, :, 3]
+    assert same_alpha.mean() > 0.999
+    diff = np.abs(parts[:, :, :3].astype(int) - one.rgba[:, :, :3])[same_alpha & (parts[:, :, 3] > 0)]
+    assert np.percentile(diff, 99) <= 1
