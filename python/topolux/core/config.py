@@ -1,0 +1,208 @@
+"""Project configuration.
+
+A project is described by one TOML file (``topolux.toml``). Every section
+maps to a Pydantic model, so typos and wrong types fail early with a clear
+message. Relative paths are resolved against the folder of the TOML file.
+"""
+
+from __future__ import annotations
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib  # type: ignore[no-redef]
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProjectSection(_Section):
+    name: str = "topolux-project"
+    images: Path = Path("images")
+    workdir: Path = Path("topolux_out")
+    image_extensions: list[str] = Field(default_factory=lambda: [".jpg", ".jpeg", ".tif", ".tiff", ".png"])
+    recursive: bool = False
+
+
+class CrsSection(_Section):
+    # Target CRS of all products, e.g. "EPSG:5254" (TUREF / TM30).
+    # None selects the UTM zone of the survey area (needs pyproj).
+    target: str | None = None
+
+
+class PositionsSection(_Section):
+    # "exif": GPS tags of the images; "file": positions or trajectory file;
+    # "none": no camera positions.
+    source: Literal["exif", "file", "none"] = "exif"
+    file: Path | None = None
+    format: str = "auto"  # registry name of a position reader, or "auto"
+    crs: str = "EPSG:4979"  # CRS of the file (lat, lon, ellipsoidal h by default)
+    sigma_h: float | None = None  # override horizontal 1-sigma (m)
+    sigma_v: float | None = None  # override vertical 1-sigma (m)
+    time_offset_s: float = 0.0  # added to image timestamps before trajectory lookup
+    max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an image time
+
+
+class ControlSection(_Section):
+    file: Path | None = None  # points: name, x, y, z [, sx, sy, sz, role]
+    observations: Path | None = None  # image measurements: point, image, u, v
+    format: str = "auto"
+    crs: str | None = None  # CRS of the points; defaults to the target CRS
+
+
+class SfmSection(_Section):
+    backend: str = "colmap"
+    colmap: str = "colmap"  # COLMAP executable
+    mapper: Literal["global", "incremental"] = "global"
+    camera_model: str = "OPENCV"
+    single_camera: bool = False  # force one camera for all images
+    max_image_size: int = 3200
+    max_num_features: int = 8192
+    pairing: Literal["spatial", "exhaustive", "sequential"] = "spatial"
+    neighbors: int = 20  # spatial pairing: neighbors per image
+    max_pair_distance_m: float | None = None
+    sequential_overlap: int = 10
+    use_gpu: Literal["auto", "yes", "no"] = "auto"
+    extra_args: dict[str, dict[str, Any]] = Field(default_factory=dict)  # per COLMAP command
+
+
+class GeorefSection(_Section):
+    # "auto": GCPs if at least 3 are measured, then camera positions.
+    method: Literal["auto", "positions", "gcp", "both", "none"] = "auto"
+    ransac_threshold_m: float = 3.0
+    ransac_iterations: int = 500
+
+
+class DenseSection(_Section):
+    enabled: bool = True
+    # "auto": COLMAP PatchMatch when COLMAP has CUDA, otherwise the sparse cloud;
+    # "colmap" (needs CUDA) or "sparse"
+    backend: str = "auto"
+    max_image_size: int = 2000
+    geom_consistency: bool = True
+    min_num_pixels: int = 5
+
+
+class DsmSection(_Section):
+    enabled: bool = True
+    resolution: float | None = None  # meters; None = 2 x mean ground sampling distance
+    reducer: Literal["max", "mean", "min"] = "max"
+    fill_iterations: int = 32  # passes of hole filling, 0 disables it
+    source: Literal["dense", "sparse"] = "dense"
+
+
+class OrthoSection(_Section):
+    enabled: bool = True
+    resolution: float | None = None  # meters; None = DSM resolution
+    image_scale: float = 0.5  # decode images at this scale (JPEG decodes faster)
+    edge_margin: float = 0.05  # fraction of the image border not used
+
+
+class ReportSection(_Section):
+    enabled: bool = True
+
+
+class ComputeSection(_Section):
+    threads: int = 0  # 0 = all cores
+    native: bool = True  # use the compiled core when it is installed
+
+    @field_validator("threads")
+    @classmethod
+    def _non_negative(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("threads must be >= 0")
+        return v
+
+
+class Config(_Section):
+    project: ProjectSection = Field(default_factory=ProjectSection)
+    crs: CrsSection = Field(default_factory=CrsSection)
+    positions: PositionsSection = Field(default_factory=PositionsSection)
+    control: ControlSection = Field(default_factory=ControlSection)
+    sfm: SfmSection = Field(default_factory=SfmSection)
+    georef: GeorefSection = Field(default_factory=GeorefSection)
+    dense: DenseSection = Field(default_factory=DenseSection)
+    dsm: DsmSection = Field(default_factory=DsmSection)
+    ortho: OrthoSection = Field(default_factory=OrthoSection)
+    report: ReportSection = Field(default_factory=ReportSection)
+    compute: ComputeSection = Field(default_factory=ComputeSection)
+
+    base_dir: Path = Field(default=Path("."), exclude=True)
+
+    def resolve(self, p: Path | None) -> Path | None:
+        if p is None:
+            return None
+        p = Path(p).expanduser()
+        return p if p.is_absolute() else (self.base_dir / p).resolve()
+
+    @property
+    def workdir(self) -> Path:
+        return self.resolve(self.project.workdir)
+
+    @property
+    def image_dir(self) -> Path:
+        return self.resolve(self.project.images)
+
+    def section(self, name: str) -> dict:
+        """JSON-ready dump of one section (used for stage fingerprints)."""
+        return getattr(self, name).model_dump(mode="json")
+
+
+def load_config(path: str | Path) -> Config:
+    path = Path(path).resolve()
+    with open(path, "rb") as fh:
+        data = tomllib.load(fh)
+    cfg = Config.model_validate(data)
+    cfg.base_dir = path.parent
+    return cfg
+
+
+def default_config_toml(images: str = "images", workdir: str = "topolux_out", crs: str | None = None,
+                        positions: str | None = None, control: str | None = None,
+                        observations: str | None = None, name: str = "topolux-project") -> str:
+    """Text of a commented starter ``topolux.toml``."""
+    q = lambda s: '"' + str(s).replace("\\", "/") + '"'  # noqa: E731
+    lines = [
+        "[project]",
+        f"name = {q(name)}",
+        f"images = {q(images)}",
+        f"workdir = {q(workdir)}",
+        "",
+        "[crs]",
+        f"target = {q(crs)}" if crs else "# target = \"EPSG:5254\"   # default: UTM zone of the area",
+        "",
+        "[positions]",
+    ]
+    if positions:
+        lines += ['source = "file"', f"file = {q(positions)}", 'crs = "EPSG:4979"']
+    else:
+        lines += ['source = "exif"']
+    lines += ["", "[control]"]
+    if control:
+        lines.append(f"file = {q(control)}")
+    if observations:
+        lines.append(f"observations = {q(observations)}")
+    if not control:
+        lines.append('# file = "gcp.csv"\n# observations = "gcp_observations.csv"')
+    lines += [
+        "",
+        "[sfm]",
+        'mapper = "global"',
+        'pairing = "spatial"',
+        "",
+        "[dense]",
+        'backend = "auto"   # COLMAP PatchMatch with CUDA, else the sparse cloud',
+        "",
+        "[dsm]",
+        "# resolution = 0.05",
+        "",
+        "[compute]",
+        "threads = 0",
+        "",
+    ]
+    return "\n".join(lines)
