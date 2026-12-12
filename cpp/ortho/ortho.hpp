@@ -23,3 +23,24 @@ int64_t ortho_update(const OrthoGrid& grid, const double* brown, const double* R
                      const OrthoImage& image, float* best, uint8_t* out, double edge_margin);
 
 }  // namespace topolux
+
+namespace topolux {
+
+struct TrueOrthoParams {
+  double edge_margin = 0.02;   // fraction of the image border not used
+  double blend = 0.05;         // softness of the seams in score units; 0 = hard seams
+  bool visibility = true;      // occlusion test with a depth buffer of the DSM
+  double buffer_scale = 1.0;   // image pixels per depth-buffer pixel (>= 1)
+  double occlusion_tol = 1.0;  // m; a cell is hidden when it lies this much behind the buffer
+};
+
+// True-orthophoto accumulation of one image. For every visible DSM cell the
+// image colour is added with weight exp(-(score - best) / blend), where the
+// score is the normalized distance from the image centre and ``best`` the
+// lowest score seen so far (the running reference of the weights).
+// acc: nrows x ncols x channels float; wsum, best: nrows x ncols.
+// Returns the number of cells that received a non-zero weight.
+int64_t ortho_accumulate(const OrthoGrid& grid, const double* brown, const double* R, const double* t,
+                         const OrthoImage& image, const TrueOrthoParams& p, float* best, float* wsum, float* acc);
+
+}  // namespace topolux

@@ -116,6 +116,9 @@ class FakeSfm:
 
     name = "fake"
     scene: Scene | None = None
+    # perturb=True mimics a real SfM result: noisy keypoints, a biased focal
+    # length without distortion terms and slightly wrong poses and points
+    perturb: bool = False
 
     def run(self, images: ImageSet, image_dir, workdir, cfg, threads) -> SfmResult:
         sc = self.scene
@@ -138,6 +141,23 @@ class FakeSfm:
             ok = (z > 0) & (uv[:, 0] > 0) & (uv[:, 0] < W) & (uv[:, 1] > 0) & (uv[:, 1] < H)
             recon.observations[rec.id] = Observations(uv[ok], pids[ok])
         recon.point_ids, recon.points, recon.colors, recon.errors = pids, pts, cols, np.zeros(len(pts))
+        if self.perturb:
+            prng = np.random.default_rng(7)
+            for o in recon.observations.values():
+                o.xy = o.xy + prng.normal(0, 0.3, o.xy.shape)
+            p = BROWN[:8].copy()
+            p[:2] *= 1.015
+            p[4:] = 0.0
+            recon.cameras[1] = Camera(1, "OPENCV", W, H, p, "fake camera")
+            for iid, pose in list(recon.poses.items()):
+                w = prng.normal(0, 0.003, 3)
+                th = np.linalg.norm(w)
+                K = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]]) / th
+                dR = np.eye(3) + np.sin(th) * K + (1 - np.cos(th)) * K @ K
+                R = dR @ pose.R
+                C = pose.center + prng.normal(0, 0.05, 3)
+                recon.poses[iid] = Pose(R, -R @ C)
+            recon.points = pts + prng.normal(0, 0.05, pts.shape)
         # move into a random SfM frame
         a = 0.7
         Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])

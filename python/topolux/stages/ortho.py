@@ -9,25 +9,19 @@ import numpy as np
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage
 from topolux.core.registry import STAGES
-from topolux.raster.geotiff import GeoInfo, write_geotiff
-from topolux.raster.grid import GridSpec
+from topolux.raster import tiles
+from topolux.raster.geotiff import GeoInfo, GeoTiffWriter
 from topolux.raster.ortho import build_ortho
-from topolux.raster.preview import downsample, save_png
+from topolux.raster.preview import save_png
 
 log = logging.getLogger(__name__)
-
-
-def load_grid(path):
-    z = np.load(path)
-    g = z["grid"]
-    return g, GridSpec(float(z["x_left"]), float(z["y_top"]), float(z["res"]), g.shape[0], g.shape[1])
 
 
 @STAGES.register("ortho")
 class OrthoStage(BaseStage):
     name = "ortho"
-    version = "1"
-    requires = ("georef", "dsm_grid")
+    version = "3"
+    requires = ("oriented", "dsm_grid")
     provides = ("ortho",)
     config_sections = ("ortho",)
 
@@ -36,18 +30,29 @@ class OrthoStage(BaseStage):
 
     def run(self, ctx):
         cfg = ctx.config
-        recon = Reconstruction.load(ctx.artifact("georef"))
-        grid, spec = load_grid(ctx.artifact("dsm_grid"))
+        recon = Reconstruction.load(ctx.artifact("oriented"))
+        grid, spec = tiles.open_grid(ctx.artifact("dsm_grid"))
         o = cfg.ortho
-        res = build_ortho(recon, grid, spec, o.resolution, cfg.image_dir, o.image_scale, o.edge_margin,
-                          prefetch=min(ctx.threads, 8))
         off = recon.frame.offset
         tif = ctx.stage_dir(self.name) / "orthomosaic.tif"
+        same = not o.resolution or abs(o.resolution - spec.res) < 1e-12
+        ospec = spec if same else spec.with_resolution(o.resolution)
+        geo = GeoInfo(ospec.x_left + off[0], ospec.y_top + off[1], ospec.res, recon.frame.crs)
+        preview = tiles.Subsampler(ospec.nrows, ospec.ncols, bands=4, dtype=np.uint8, fill=0)
+        covered = 0
+        with GeoTiffWriter(tif, ospec.nrows, ospec.ncols, 4, np.uint8, geo, threads=ctx.threads) as writer:
+
+            def sink(w, rgba):
+                nonlocal covered
+                writer.write(w.r0, w.c0, rgba)
+                preview.add(w.r0, w.c0, rgba)
+                covered += int((rgba[:, :, 3] > 0).sum())
+
+            res = build_ortho(recon, grid, spec, o.resolution, cfg.image_dir, o.image_scale, o.edge_margin,
+                              prefetch=min(ctx.threads, 8), visibility=o.true_ortho, blend=o.blend,
+                              occlusion_tol=o.occlusion_tol, tile=cfg.compute.tile_size, sink=sink)
+        save_png(tif.parent / "orthomosaic_preview.png", preview.array)
         s = res.spec
-        write_geotiff(tif, res.rgba, GeoInfo(s.x_left + off[0], s.y_top + off[1], s.res, recon.frame.crs),
-                      threads=ctx.threads)
-        save_png(tif.parent / "orthomosaic_preview.png", downsample(res.rgba))
         ctx.metrics[self.name] = {"resolution_m": s.res, "rows": s.nrows, "cols": s.ncols,
-                                  "images_used": len(res.used),
-                                  "coverage": float((res.rgba[:, :, 3] > 0).mean())}
+                                  "images_used": len(res.used), "coverage": covered / max(s.nrows * s.ncols, 1)}
         return {"ortho": tif}

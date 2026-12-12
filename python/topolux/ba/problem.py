@@ -1,0 +1,125 @@
+"""Array form of a bundle adjustment problem and the solver dispatch."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+POSE_DIM = 6
+INTR_DIM = 9
+INTRINSIC_NAMES = ("fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3")
+
+
+@dataclass
+class BundleProblem:
+    """Parameters, structure and priors of one adjustment.
+
+    Poses are world-to-camera (x = R X + t); intrinsics are 12-element Brown
+    vectors of which the first nine can be refined. A NaN sigma switches a
+    prior off for that axis. Flags are 1 for free parameters.
+    """
+
+    R: np.ndarray            # (N, 3, 3)
+    t: np.ndarray            # (N, 3)
+    intr: np.ndarray         # (C, 12)
+    pose_cam: np.ndarray     # (N,) int32
+    X: np.ndarray            # (P, 3)
+    obs_pose: np.ndarray     # (M,) int32
+    obs_point: np.ndarray    # (M,) int32
+    obs_uv: np.ndarray       # (M, 2)
+    obs_sigma: np.ndarray    # (M,)
+    pose_free: np.ndarray | None = None    # (N, 6) uint8
+    intr_free: np.ndarray | None = None    # (C, 9) uint8
+    point_free: np.ndarray | None = None   # (P,) uint8
+    center_prior: np.ndarray | None = None  # (N, 3)
+    center_sigma: np.ndarray | None = None  # (N, 3)
+    point_prior: np.ndarray | None = None   # (P, 3)
+    point_sigma: np.ndarray | None = None   # (P, 3)
+
+    def __post_init__(self):
+        f64 = lambda a, shape: np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(shape))  # noqa: E731
+        self.R = f64(self.R, (-1, 3, 3))
+        N = len(self.R)
+        self.t = f64(self.t, (N, 3))
+        self.intr = f64(self.intr, (-1, 12))
+        C = len(self.intr)
+        self.X = f64(self.X, (-1, 3))
+        P = len(self.X)
+        self.pose_cam = np.ascontiguousarray(self.pose_cam, dtype=np.int32).reshape(N)
+        self.obs_pose = np.ascontiguousarray(self.obs_pose, dtype=np.int32).ravel()
+        M = len(self.obs_pose)
+        self.obs_point = np.ascontiguousarray(self.obs_point, dtype=np.int32).reshape(M)
+        self.obs_uv = f64(self.obs_uv, (M, 2))
+        self.obs_sigma = f64(np.broadcast_to(self.obs_sigma, (M,)), (M,))
+        u8 = lambda a, shape, default: np.ascontiguousarray(  # noqa: E731
+            np.full(shape, default, np.uint8) if a is None else np.asarray(a, dtype=np.uint8).reshape(shape))
+        self.pose_free = u8(self.pose_free, (N, 6), 1)
+        self.intr_free = u8(self.intr_free, (C, 9), 0)
+        self.point_free = u8(self.point_free, (P,), 1)
+        nan = lambda a, shape: f64(np.full(shape, np.nan) if a is None else a, shape)  # noqa: E731
+        self.center_prior = nan(self.center_prior, (N, 3))
+        self.center_sigma = nan(self.center_sigma, (N, 3))
+        self.point_prior = nan(self.point_prior, (P, 3))
+        self.point_sigma = nan(self.point_sigma, (P, 3))
+
+    @property
+    def sizes(self) -> tuple[int, int, int, int]:
+        return len(self.R), len(self.intr), len(self.X), len(self.obs_pose)
+
+    def copy(self) -> "BundleProblem":
+        return replace(self, R=self.R.copy(), t=self.t.copy(), intr=self.intr.copy(), X=self.X.copy())
+
+    def centers(self) -> np.ndarray:
+        return -np.einsum("nji,nj->ni", self.R, self.t)
+
+
+@dataclass
+class BundleOptions:
+    max_iterations: int = 50
+    huber: float = 2.0  # robust loss threshold in units of the observation sigma; 0 = least squares
+    function_tolerance: float = 1e-7
+    parameter_tolerance: float = 1e-9
+    dense_max_dim: int = 1500
+    pcg_max_iterations: int = 300
+    pcg_tolerance: float = 1e-6
+
+
+@dataclass
+class BundleResult:
+    problem: BundleProblem
+    summary: dict = field(default_factory=dict)
+    errors: np.ndarray = field(default_factory=lambda: np.zeros(0))  # reprojection error per observation (px)
+
+
+def solve(problem: BundleProblem, options: BundleOptions | None = None, native: bool | None = None) -> BundleResult:
+    """Run the adjustment on a copy of ``problem``.
+
+    ``native`` picks the compiled solver (default: whatever
+    :mod:`topolux.accel` uses). The NumPy solver is meant for small problems.
+    """
+    from topolux import accel
+
+    options = options or BundleOptions()
+    use_native = accel.using_native() if native is None else (native and accel.native_available())
+    p = problem.copy()
+    if use_native:
+        from topolux import _core  # type: ignore[attr-defined]
+
+        s = _core.bundle_adjust(
+            p.R, p.t, p.intr, p.pose_cam, p.pose_free, p.intr_free, p.X, p.point_free,
+            p.obs_pose, p.obs_point, p.obs_uv, p.obs_sigma, p.center_prior, p.center_sigma,
+            p.point_prior, p.point_sigma, options.max_iterations, options.huber, options.function_tolerance,
+            options.parameter_tolerance, options.dense_max_dim, options.pcg_max_iterations, options.pcg_tolerance,
+        )
+        errors = np.asarray(s.pop("reprojection_errors"))
+        s["backend"] = "native"
+        return BundleResult(p, dict(s), errors)
+    from topolux.ba import _numpy
+
+    s, errors = _numpy.bundle_adjust(p, options)
+    s["backend"] = "numpy"
+    return BundleResult(p, s, errors)

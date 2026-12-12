@@ -1,0 +1,82 @@
+// Bundle adjustment with self-calibration, camera position priors and
+// control point priors. Levenberg-Marquardt on the reduced camera system
+// (Schur complement over the 3D points), solved densely for small problems
+// and with block-Jacobi preconditioned conjugate gradients otherwise.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace topolux {
+
+// Optimizable intrinsics: fx, fy, cx, cy, k1, k2, p1, p2, k3.
+// k4..k6 of the 12-element Brown vector are kept constant.
+constexpr int kPoseDim = 6;
+constexpr int kIntrDim = 9;
+
+struct BaProblem {
+  int64_t n_poses = 0, n_cams = 0, n_points = 0, n_obs = 0;
+  // mutable parameters (updated in place)
+  double* R = nullptr;      // n_poses * 9, world -> camera rotation, row-major
+  double* t = nullptr;      // n_poses * 3
+  double* intr = nullptr;   // n_cams * 12, Brown vector
+  double* X = nullptr;      // n_points * 3
+  // structure
+  const int32_t* pose_cam = nullptr;   // n_poses, camera of each pose
+  const uint8_t* pose_free = nullptr;  // n_poses * 6 (rotation 3, translation 3); 1 = free
+  const uint8_t* intr_free = nullptr;  // n_cams * 9; 1 = free
+  const uint8_t* point_free = nullptr; // n_points; 1 = free
+  const int32_t* obs_pose = nullptr;   // n_obs
+  const int32_t* obs_point = nullptr;  // n_obs
+  const double* obs_uv = nullptr;      // n_obs * 2, pixels
+  const double* obs_sigma = nullptr;   // n_obs, pixels
+  // priors; a NaN sigma switches the prior off for that axis
+  const double* center_prior = nullptr;   // n_poses * 3 (may be null)
+  const double* center_sigma = nullptr;   // n_poses * 3
+  const double* point_prior = nullptr;    // n_points * 3 (may be null)
+  const double* point_sigma = nullptr;    // n_points * 3
+};
+
+struct BaOptions {
+  int max_iterations = 50;
+  double huber = 2.0;               // in units of obs_sigma; <= 0 disables the robust loss
+  double function_tolerance = 1e-7; // relative cost decrease
+  double parameter_tolerance = 1e-9;
+  double gradient_tolerance = 1e-12;
+  double initial_lambda = 1e-4;
+  int dense_max_dim = 1500;         // reduced system size solved with dense Cholesky
+  int pcg_max_iterations = 300;
+  double pcg_tolerance = 1e-6;
+  bool verbose = false;
+};
+
+struct BaIteration {
+  int iteration;
+  double cost;
+  double lambda;
+  double step_norm;
+  int linear_iterations;
+  bool accepted;
+};
+
+struct BaSummary {
+  double initial_cost = 0, final_cost = 0;
+  int iterations = 0;
+  int accepted = 0;
+  int64_t reduced_dim = 0;
+  int64_t linear_iterations = 0;
+  int64_t skipped_observations = 0;  // behind the camera at the final state
+  std::string solver;
+  std::string termination;
+  double seconds = 0;
+  std::vector<BaIteration> trace;
+};
+
+BaSummary bundle_adjust(BaProblem& p, const BaOptions& opt);
+
+// Reprojection errors (pixels, unweighted) at the current parameters; NaN
+// for observations behind the camera.
+void reprojection_errors(const BaProblem& p, double* out);
+
+}  // namespace topolux

@@ -3,6 +3,8 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
 
+#include <cmath>
+
 #include <stdexcept>
 #include <string>
 
@@ -10,6 +12,8 @@
 #include <omp.h>
 #endif
 
+#include "../ba/ba.hpp"
+#include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
 #include "../ortho/ortho.hpp"
 
@@ -52,6 +56,20 @@ static nb::object py_fill_nodata(CArray<const float, nb::ndim<2>> grid, int iter
   return nb::cast(nb::ndarray<nb::numpy, float, nb::ndim<2>>(out, 2, shape, owner));
 }
 
+static nb::object py_minmax_filter(CArray<const float, nb::ndim<2>> grid, int radius, bool take_max) {
+  const int64_t nrows = grid.shape(0), ncols = grid.shape(1);
+  const size_t cells = static_cast<size_t>(nrows * ncols);
+  float* out = new float[cells];
+  std::copy(grid.data(), grid.data() + cells, out);
+  {
+    nb::gil_scoped_release release;
+    topolux::minmax_filter(out, nrows, ncols, radius, take_max);
+  }
+  nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<float*>(p); });
+  size_t shape[2] = {static_cast<size_t>(nrows), static_cast<size_t>(ncols)};
+  return nb::cast(nb::ndarray<nb::numpy, float, nb::ndim<2>>(out, 2, shape, owner));
+}
+
 static int64_t py_ortho_update(CArray<const float, nb::ndim<2>> dsm, double x_left, double y_top, double res,
                                CArray<const double, nb::shape<12>> brown, CArray<const double, nb::shape<3, 3>> R,
                                CArray<const double, nb::shape<3>> t, CArray<const uint8_t, nb::ndim<3>> image,
@@ -65,6 +83,133 @@ static int64_t py_ortho_update(CArray<const float, nb::ndim<2>> dsm, double x_le
   topolux::OrthoImage im{image.data(), (int64_t)image.shape(0), (int64_t)image.shape(1), (int64_t)image.shape(2)};
   nb::gil_scoped_release release;
   return topolux::ortho_update(g, brown.data(), R.data(), t.data(), im, best.data(), out.data(), edge_margin);
+}
+
+template <typename A>
+static void check_rows(const A& a, size_t rows, const char* name) {
+  if (a.shape(0) != rows) throw std::invalid_argument(std::string("bundle_adjust: wrong length of ") + name);
+}
+
+static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<double, nb::shape<-1, 3>> t,
+                                 CArray<double, nb::shape<-1, 12>> intr, CArray<const int32_t, nb::ndim<1>> pose_cam,
+                                 CArray<const uint8_t, nb::shape<-1, 6>> pose_free,
+                                 CArray<const uint8_t, nb::shape<-1, 9>> intr_free, CArray<double, nb::shape<-1, 3>> X,
+                                 CArray<const uint8_t, nb::ndim<1>> point_free,
+                                 CArray<const int32_t, nb::ndim<1>> obs_pose, CArray<const int32_t, nb::ndim<1>> obs_point,
+                                 CArray<const double, nb::shape<-1, 2>> obs_uv, CArray<const double, nb::ndim<1>> obs_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> center_prior,
+                                 CArray<const double, nb::shape<-1, 3>> center_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> point_prior,
+                                 CArray<const double, nb::shape<-1, 3>> point_sigma, int max_iterations, double huber,
+                                 double function_tolerance, double parameter_tolerance, int dense_max_dim,
+                                 int pcg_max_iterations, double pcg_tolerance) {
+  topolux::BaProblem p;
+  p.n_poses = (int64_t)R.shape(0);
+  p.n_cams = (int64_t)intr.shape(0);
+  p.n_points = (int64_t)X.shape(0);
+  p.n_obs = (int64_t)obs_pose.shape(0);
+  check_rows(t, p.n_poses, "t");
+  check_rows(pose_cam, p.n_poses, "pose_cam");
+  check_rows(pose_free, p.n_poses, "pose_free");
+  check_rows(intr_free, p.n_cams, "intr_free");
+  check_rows(point_free, p.n_points, "point_free");
+  check_rows(obs_point, p.n_obs, "obs_point");
+  check_rows(obs_uv, p.n_obs, "obs_uv");
+  check_rows(obs_sigma, p.n_obs, "obs_sigma");
+  check_rows(center_prior, p.n_poses, "center_prior");
+  check_rows(center_sigma, p.n_poses, "center_sigma");
+  check_rows(point_prior, p.n_points, "point_prior");
+  check_rows(point_sigma, p.n_points, "point_sigma");
+  for (int64_t i = 0; i < p.n_poses; ++i)
+    if (pose_cam.data()[i] < 0 || pose_cam.data()[i] >= p.n_cams)
+      throw std::invalid_argument("bundle_adjust: camera index out of range");
+  for (int64_t k = 0; k < p.n_obs; ++k) {
+    const int32_t i = obs_pose.data()[k], j = obs_point.data()[k];
+    if (i < 0 || i >= p.n_poses || j < 0 || j >= p.n_points)
+      throw std::invalid_argument("bundle_adjust: observation index out of range");
+    if (!(obs_sigma.data()[k] > 0)) throw std::invalid_argument("bundle_adjust: observation sigma must be > 0");
+  }
+  p.R = R.data();
+  p.t = t.data();
+  p.intr = intr.data();
+  p.X = X.data();
+  p.pose_cam = pose_cam.data();
+  p.pose_free = pose_free.data();
+  p.intr_free = intr_free.data();
+  p.point_free = point_free.data();
+  p.obs_pose = obs_pose.data();
+  p.obs_point = obs_point.data();
+  p.obs_uv = obs_uv.data();
+  p.obs_sigma = obs_sigma.data();
+  p.center_prior = center_prior.data();
+  p.center_sigma = center_sigma.data();
+  p.point_prior = point_prior.data();
+  p.point_sigma = point_sigma.data();
+  topolux::BaOptions o;
+  o.max_iterations = max_iterations;
+  o.huber = huber;
+  o.function_tolerance = function_tolerance;
+  o.parameter_tolerance = parameter_tolerance;
+  o.dense_max_dim = dense_max_dim;
+  o.pcg_max_iterations = pcg_max_iterations;
+  o.pcg_tolerance = pcg_tolerance;
+  topolux::BaSummary s;
+  double* err = new double[p.n_obs > 0 ? p.n_obs : 1];
+  {
+    nb::gil_scoped_release release;
+    s = topolux::bundle_adjust(p, o);
+    topolux::reprojection_errors(p, err);
+  }
+  nb::capsule owner(err, [](void* q) noexcept { delete[] static_cast<double*>(q); });
+  size_t shape[1] = {static_cast<size_t>(p.n_obs)};
+  nb::dict d;
+  d["initial_cost"] = s.initial_cost;
+  d["final_cost"] = s.final_cost;
+  d["iterations"] = s.iterations;
+  d["accepted"] = s.accepted;
+  d["reduced_dim"] = s.reduced_dim;
+  d["linear_iterations"] = s.linear_iterations;
+  d["skipped_observations"] = s.skipped_observations;
+  d["solver"] = s.solver;
+  d["termination"] = s.termination;
+  d["seconds"] = s.seconds;
+  nb::list trace;
+  for (const auto& r : s.trace) {
+    nb::dict e;
+    e["iteration"] = r.iteration;
+    e["cost"] = r.cost;
+    e["lambda"] = r.lambda;
+    e["step_norm"] = r.step_norm;
+    e["linear_iterations"] = r.linear_iterations;
+    e["accepted"] = r.accepted;
+    trace.append(e);
+  }
+  d["trace"] = trace;
+  d["reprojection_errors"] = nb::ndarray<nb::numpy, double, nb::ndim<1>>(err, 1, shape, owner);
+  return d;
+}
+
+static int64_t py_ortho_accumulate(CArray<const float, nb::ndim<2>> dsm, double x_left, double y_top, double res,
+                                   CArray<const double, nb::shape<12>> brown, CArray<const double, nb::shape<3, 3>> R,
+                                   CArray<const double, nb::shape<3>> t, CArray<const uint8_t, nb::ndim<3>> image,
+                                   CArray<float, nb::ndim<2>> best, CArray<float, nb::ndim<2>> wsum,
+                                   CArray<float, nb::ndim<3>> acc, double edge_margin, double blend, bool visibility,
+                                   double buffer_scale, double occlusion_tol) {
+  const int64_t nrows = dsm.shape(0), ncols = dsm.shape(1);
+  if (best.shape(0) != (size_t)nrows || best.shape(1) != (size_t)ncols || wsum.shape(0) != (size_t)nrows ||
+      wsum.shape(1) != (size_t)ncols || acc.shape(0) != (size_t)nrows || acc.shape(1) != (size_t)ncols ||
+      acc.shape(2) != image.shape(2))
+    throw std::invalid_argument("ortho_accumulate: best/wsum/acc must match the DSM shape and image channels");
+  topolux::OrthoGrid g{dsm.data(), nrows, ncols, x_left, y_top, res};
+  topolux::OrthoImage im{image.data(), (int64_t)image.shape(0), (int64_t)image.shape(1), (int64_t)image.shape(2)};
+  topolux::TrueOrthoParams p;
+  p.edge_margin = edge_margin;
+  p.blend = blend;
+  p.visibility = visibility;
+  p.buffer_scale = buffer_scale;
+  p.occlusion_tol = occlusion_tol;
+  nb::gil_scoped_release release;
+  return topolux::ortho_accumulate(g, brown.data(), R.data(), t.data(), im, p, best.data(), wsum.data(), acc.data());
 }
 
 static void py_set_num_threads(int n) {
@@ -88,8 +233,17 @@ NB_MODULE(_core, m) {
   m.def("rasterize", &py_rasterize, "xyz"_a, "x_left"_a, "y_top"_a, "res"_a, "nrows"_a, "ncols"_a,
         "reducer"_a = "max");
   m.def("fill_nodata", &py_fill_nodata, "grid"_a, "iterations"_a);
+  m.def("minmax_filter", &py_minmax_filter, "grid"_a, "radius"_a, "take_max"_a);
   m.def("ortho_update", &py_ortho_update, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "out"_a, "edge_margin"_a = 0.05);
+  m.def("bundle_adjust", &py_bundle_adjust, "R"_a, "t"_a, "intr"_a, "pose_cam"_a, "pose_free"_a, "intr_free"_a,
+        "X"_a, "point_free"_a, "obs_pose"_a, "obs_point"_a, "obs_uv"_a, "obs_sigma"_a, "center_prior"_a,
+        "center_sigma"_a, "point_prior"_a, "point_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
+        "function_tolerance"_a = 1e-7, "parameter_tolerance"_a = 1e-9, "dense_max_dim"_a = 1500,
+        "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6);
+  m.def("ortho_accumulate", &py_ortho_accumulate, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
+        "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
+        "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0);
   m.def("set_num_threads", &py_set_num_threads, "n"_a);
   m.def("has_openmp", &py_has_openmp);
 }

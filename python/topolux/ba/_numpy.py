@@ -1,0 +1,317 @@
+"""NumPy bundle adjustment (reference implementation for small problems).
+
+Same model and Levenberg-Marquardt strategy as the compiled solver, with
+central-difference Jacobians and a dense reduced camera system.
+"""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+from topolux.ba.problem import BundleOptions, BundleProblem
+
+_MIN_DIAG = 1e-6
+_MAX_DIAG = 1e32
+_MAX_REDUCED = 6000
+
+
+def _rodrigues(w: np.ndarray) -> np.ndarray:
+    th2 = np.sum(w * w, axis=1)
+    small = th2 < 1e-24
+    th = np.sqrt(np.where(small, 1.0, th2))
+    a = np.where(small, 1.0, np.sin(th) / th)
+    b = np.where(small, 0.5, (1 - np.cos(th)) / np.where(small, 1.0, th2))
+    K = np.zeros((len(w), 3, 3))
+    K[:, 0, 1], K[:, 0, 2] = -w[:, 2], w[:, 1]
+    K[:, 1, 0], K[:, 1, 2] = w[:, 2], -w[:, 0]
+    K[:, 2, 0], K[:, 2, 1] = -w[:, 1], w[:, 0]
+    return np.eye(3) + a[:, None, None] * K + b[:, None, None] * (K @ K)
+
+
+def _project(R, t, f, k456, X, w, dt):
+    """Vectorized projection; all inputs have a leading observation axis."""
+    y = np.einsum("nij,nj->ni", R, X)
+    xc = y + np.cross(w, y) + t + dt
+    z = xc[:, 2]
+    zs = np.where(z > 1e-9, z, 1.0)
+    xn, yn = xc[:, 0] / zs, xc[:, 1] / zs
+    r2 = xn * xn + yn * yn
+    r4, r6 = r2 * r2, r2 * r2 * r2
+    num = 1 + f[:, 4] * r2 + f[:, 5] * r4 + f[:, 8] * r6
+    radial = num / (1 + k456[:, 0] * r2 + k456[:, 1] * r4 + k456[:, 2] * r6)
+    xy = xn * yn
+    xd = xn * radial + 2 * f[:, 6] * xy + f[:, 7] * (r2 + 2 * xn * xn)
+    yd = yn * radial + f[:, 6] * (r2 + 2 * yn * yn) + 2 * f[:, 7] * xy
+    return np.stack([f[:, 0] * xd + f[:, 2], f[:, 1] * yd + f[:, 3]], axis=1), z > 1e-9
+
+
+def _huber(z, k):
+    if k <= 0:
+        return z, np.ones_like(z)
+    s = np.sqrt(z)
+    big = z > k * k
+    rho = np.where(big, 2 * k * s - k * k, z)
+    w = np.where(big, k / np.maximum(s, 1e-300), 1.0)
+    return rho, w
+
+
+class _Lin:
+    pass
+
+
+class _Solver:
+    def __init__(self, p: BundleProblem, o: BundleOptions):
+        self.p, self.o = p, o
+        self.N, self.C, self.P, self.M = p.sizes
+        self.n_red = 6 * self.N + 9 * self.C
+        if self.n_red > _MAX_REDUCED:
+            raise ValueError(f"the NumPy bundle adjustment is limited to {_MAX_REDUCED} camera parameters; "
+                             "install the compiled core for larger problems")
+        cam = p.pose_cam[p.obs_pose]
+        # reduced column index of the 15 camera-side parameters of each observation
+        self.cols = np.concatenate([6 * p.obs_pose[:, None] + np.arange(6),
+                                    6 * self.N + 9 * cam[:, None] + np.arange(9)], axis=1)
+        self.free = np.concatenate([p.pose_free[p.obs_pose], p.intr_free[cam],
+                                    np.repeat(p.point_free[p.obs_point, None], 3, axis=1)], axis=1).astype(bool)
+        self.cam = cam
+
+    # -- evaluation -------------------------------------------------------
+    def _obs_eval(self, R, t, intr, X, delta=None):
+        p = self.p
+        Ri, ti = R[p.obs_pose], t[p.obs_pose]
+        f = intr[self.cam, :9]
+        k456 = intr[self.cam, 9:12]
+        Xj = X[p.obs_point]
+        w = np.zeros((self.M, 3))
+        dt = np.zeros((self.M, 3))
+        if delta is not None:
+            w, dt, f, Xj = delta[:, :3], delta[:, 3:6], f + delta[:, 6:15], Xj + delta[:, 15:18]
+        uv, ok = _project(Ri, ti, f, k456, Xj, w, dt)
+        r = (uv - p.obs_uv) / p.obs_sigma[:, None]
+        return r, ok
+
+    def cost(self, R, t, intr, X) -> float:
+        p = self.p
+        r, ok = self._obs_eval(R, t, intr, X)
+        rho, _ = _huber(np.sum(r * r, axis=1), self.o.huber)
+        c = 0.5 * np.sum(rho[ok])
+        C = -np.einsum("nji,nj->ni", R, t)
+        rc = (C - p.center_prior) / p.center_sigma
+        c += 0.5 * np.nansum(rc * rc)
+        rx = (X - p.point_prior) / p.point_sigma
+        c += 0.5 * np.nansum(rx * rx)
+        return float(c)
+
+    def _jacobian(self):
+        p = self.p
+        base = np.zeros((self.M, 18))
+        vals = np.concatenate([np.zeros((self.M, 6)), p.intr[self.cam, :9], p.X[p.obs_point]], axis=1)
+        h = 1e-6 * np.maximum(1.0, np.abs(vals))
+        r0, ok = self._obs_eval(p.R, p.t, p.intr, p.X)
+        J = np.zeros((self.M, 2, 18))
+        for k in range(18):
+            d = base.copy()
+            d[:, k] = h[:, k]
+            rp, _ = self._obs_eval(p.R, p.t, p.intr, p.X, d)
+            d[:, k] = -h[:, k]
+            rm, _ = self._obs_eval(p.R, p.t, p.intr, p.X, d)
+            J[:, :, k] = (rp - rm) / (2 * h[:, k, None])
+        J *= self.free[:, None, :]
+        z = np.sum(r0 * r0, axis=1)
+        _, wt = _huber(z, self.o.huber)
+        sw = np.sqrt(wt)
+        r = r0 * sw[:, None]
+        J = J * sw[:, None, None]
+        r[~ok] = 0
+        J[~ok] = 0
+        return r, J
+
+    def _center_prior_terms(self):
+        """Residuals and 6-column Jacobians of the camera position priors."""
+        p = self.p
+        R, t = p.R, p.t
+        C = -np.einsum("nji,nj->ni", R, t)
+        r = (C - p.center_prior) / p.center_sigma
+        J = np.zeros((self.N, 3, 6))
+        # dC/dw = -R^T [t]x ... evaluated numerically for clarity
+        for k in range(6):
+            for sgn in (1, -1):
+                d = np.zeros((self.N, 6))
+                d[:, k] = sgn * 1e-6
+                Rk = _rodrigues(d[:, :3]) @ R
+                tk = t + d[:, 3:]
+                Ck = -np.einsum("nji,nj->ni", Rk, tk)
+                J[:, :, k] += sgn * (Ck - C) / (2e-6)
+        J /= p.center_sigma[:, :, None]
+        J *= p.pose_free[:, None, :].astype(bool)
+        use = np.isfinite(r)
+        r = np.where(use, r, 0.0)
+        J = np.where(use[:, :, None], J, 0.0)
+        return r, J
+
+    def linearize(self):
+        p = self.p
+        r, J = self._jacobian()
+        L = _Lin()
+        n = self.n_red
+        Jc, Jx = J[:, :, :15], J[:, :, 15:]
+        U = np.zeros((n, n))
+        Ublk = np.einsum("mki,mkj->mij", Jc, Jc)
+        np.add.at(U, (self.cols[:, :, None], self.cols[:, None, :]), Ublk)
+        gc = np.zeros(n)
+        np.add.at(gc, self.cols, np.einsum("mki,mk->mi", Jc, r))
+        rc, Jp = self._center_prior_terms()
+        pc = 6 * np.arange(self.N)[:, None] + np.arange(6)
+        np.add.at(U, (pc[:, :, None], pc[:, None, :]), np.einsum("nki,nkj->nij", Jp, Jp))
+        np.add.at(gc, pc, np.einsum("nki,nk->ni", Jp, rc))
+        V = np.zeros((self.P, 3, 3))
+        np.add.at(V, p.obs_point, np.einsum("mki,mkj->mij", Jx, Jx))
+        gx = np.zeros((self.P, 3))
+        np.add.at(gx, p.obs_point, np.einsum("mki,mk->mi", Jx, r))
+        sg = p.point_sigma
+        use = np.isfinite(sg) & (sg > 0) & p.point_free[:, None].astype(bool)
+        inv2 = np.where(use, 1.0 / np.where(use, sg, 1.0) ** 2, 0.0)
+        V[:, [0, 1, 2], [0, 1, 2]] += inv2
+        gx += np.where(use, (p.X - np.where(use, p.point_prior, 0.0)) * inv2, 0.0)
+        L.U, L.gc, L.V, L.gx = U, gc, V, gx
+        L.W = np.einsum("mki,mkj->mij", Jc, Jx)  # (M, 15, 3)
+        L.diag = np.diag(U).copy()
+        L.Dx = np.where(p.point_free[:, None].astype(bool), np.clip(np.diagonal(V, axis1=1, axis2=2),
+                                                                     _MIN_DIAG, _MAX_DIAG), 0.0)
+        L.gmax = max(np.max(np.abs(gc[L.diag > 0]), initial=0.0),
+                     np.max(np.abs(gx[p.point_free.astype(bool)]), initial=0.0))
+        return L
+
+    def solve_step(self, L, lam):
+        p = self.p
+        free_pt = p.point_free.astype(bool)
+        Vd = L.V + lam * np.einsum("pi,ij->pij", L.Dx, np.eye(3))
+        Vd[~free_pt] = np.eye(3)
+        try:
+            Vi = np.linalg.inv(Vd)
+        except np.linalg.LinAlgError:
+            return None
+        Vi[~free_pt] = 0.0
+        T = np.einsum("mij,mjk->mik", L.W, Vi[p.obs_point])  # W V^-1 per observation
+        S = L.U.copy()
+        rhs = -L.gc.copy()
+        np.add.at(rhs, self.cols, np.einsum("mij,mj->mi", T, L.gx[p.obs_point]))
+        # pairs of observations of the same point
+        order = np.argsort(p.obs_point, kind="stable")
+        pts = p.obs_point[order]
+        starts = np.flatnonzero(np.r_[True, pts[1:] != pts[:-1]])
+        lengths = np.diff(np.r_[starts, len(pts)])
+        for ln in np.unique(lengths):
+            grp = starts[lengths == ln]
+            idx = order[grp[:, None] + np.arange(ln)]  # (G, ln)
+            a = idx[:, :, None].repeat(ln, 2).reshape(-1)
+            b = idx[:, None, :].repeat(ln, 1).reshape(-1)
+            blk = np.einsum("pij,pkj->pik", T[a], L.W[b])
+            np.add.at(S, (self.cols[a][:, :, None], self.cols[b][:, None, :]), -blk)
+        d = L.diag
+        on = d > 0
+        S[np.flatnonzero(on), np.flatnonzero(on)] += lam * np.clip(d[on], _MIN_DIAG, _MAX_DIAG)
+        off = np.flatnonzero(~on)
+        S[off, :] = 0
+        S[:, off] = 0
+        S[off, off] = 1.0
+        rhs[off] = 0.0
+        try:
+            Lc = np.linalg.cholesky(S)
+        except np.linalg.LinAlgError:
+            return None
+        dc = np.linalg.solve(Lc.T, np.linalg.solve(Lc, rhs))
+        # back substitution
+        rx = -L.gx.copy()
+        np.add.at(rx, p.obs_point, -np.einsum("mij,mi->mj", L.W, dc[self.cols]))
+        dx = np.einsum("pij,pj->pi", Vi, rx)
+        dx[~free_pt] = 0
+        Dc = np.where(on, np.clip(d, _MIN_DIAG, _MAX_DIAG), 0.0)
+        pred = 0.5 * (np.sum(-L.gc * dc * on) + lam * np.sum(Dc * dc * dc)
+                      + np.sum(-L.gx * dx) + lam * np.sum(L.Dx * dx * dx))
+        return dc, dx, pred
+
+    def apply(self, dc, dx):
+        p = self.p
+        pose = dc[: 6 * self.N].reshape(self.N, 6)
+        R = _rodrigues(pose[:, :3]) @ p.R
+        t = p.t + pose[:, 3:]
+        intr = p.intr.copy()
+        intr[:, :9] += dc[6 * self.N:].reshape(self.C, 9)
+        return R, t, intr, p.X + dx
+
+    def run(self):
+        p, o = self.p, self.o
+        t0 = time.perf_counter()
+        lam, nu = 1e-4, 2.0
+        cost = self.cost(p.R, p.t, p.intr, p.X)
+        s = {"initial_cost": cost, "iterations": 0, "accepted": 0, "reduced_dim": self.n_red,
+             "linear_iterations": 0, "solver": "dense_schur", "termination": "max_iterations", "trace": []}
+        L = None
+        for it in range(o.max_iterations):
+            if L is None:
+                L = self.linearize()
+            if L.gmax <= 1e-12:
+                s["termination"] = "gradient_tolerance"
+                break
+            step = self.solve_step(L, lam)
+            s["iterations"] += 1
+            rec = {"iteration": it, "cost": cost, "lambda": lam, "step_norm": 0.0, "linear_iterations": 0,
+                   "accepted": False}
+            if step is None:
+                lam *= nu
+                nu *= 2
+                s["trace"].append(rec)
+                continue
+            dc, dx, pred = step
+            norm = float(np.sqrt(np.sum(dc * dc) + np.sum(dx * dx)))
+            rec["step_norm"] = norm
+            pn = float(np.sqrt(np.sum(p.t**2) + np.sum(p.intr[:, :9] ** 2) + np.sum(p.X**2)))
+            if norm <= o.parameter_tolerance * (pn + o.parameter_tolerance):
+                s["trace"].append(rec)
+                s["termination"] = "parameter_tolerance"
+                break
+            R, t, intr, X = self.apply(dc, dx)
+            new = self.cost(R, t, intr, X)
+            rho = (cost - new) / pred if pred > 0 else -1.0
+            if np.isfinite(new) and rho > 0:
+                p.R[:], p.t[:], p.intr[:], p.X[:] = R, t, intr, X
+                rel = (cost - new) / max(cost, 1e-300)
+                cost = new
+                rec.update(cost=new, accepted=True)
+                s["accepted"] += 1
+                s["trace"].append(rec)
+                lam = max(lam * max(1 / 3, 1 - (2 * rho - 1) ** 3), 1e-12)
+                nu = 2.0
+                L = None
+                if rel < o.function_tolerance:
+                    s["termination"] = "function_tolerance"
+                    break
+            else:
+                s["trace"].append(rec)
+                lam *= nu
+                nu *= 2
+                if lam > 1e16:
+                    s["termination"] = "no_progress"
+                    break
+        s["final_cost"] = cost
+        errors = reprojection_errors(p)
+        s["skipped_observations"] = int(np.sum(~np.isfinite(errors)))
+        s["seconds"] = time.perf_counter() - t0
+        return s, errors
+
+
+def reprojection_errors(p: BundleProblem) -> np.ndarray:
+    cam = p.pose_cam[p.obs_pose]
+    M = len(p.obs_pose)
+    uv, ok = _project(p.R[p.obs_pose], p.t[p.obs_pose], p.intr[cam, :9], p.intr[cam, 9:12], p.X[p.obs_point],
+                      np.zeros((M, 3)), np.zeros((M, 3)))
+    e = np.linalg.norm(uv - p.obs_uv, axis=1)
+    e[~ok] = np.nan
+    return e
+
+
+def bundle_adjust(p: BundleProblem, o: BundleOptions):
+    return _Solver(p, o).run()

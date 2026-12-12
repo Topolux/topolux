@@ -6,10 +6,15 @@ through nanobind. Every kernel has a NumPy twin in
 `topolux.accel` picks the compiled one when it is built.
 
 - `common/` shared code (Brown-Conrady lens model)
-- `dsm/` point gridding and hole filling
-- `ortho/` orthorectification of one image onto the DSM grid
+- `ba/` bundle adjustment: Levenberg-Marquardt on the Schur complement of the
+  camera parameters, forward-mode automatic differentiation (`jet.hpp`),
+  dense Cholesky for small blocks and preconditioned conjugate gradients for
+  large ones, Huber loss, camera position and point priors
+- `dsm/` point gridding, hole filling and min/max morphology for the ground
+  filter
+- `ortho/` true orthorectification of one image onto the DSM grid: depth
+  buffer visibility test and soft seam blending
 - `bindings/` the nanobind module
-- `ba/` bundle adjustment (phase 2)
 
 CMake options: `TOPOLUX_WITH_OPENMP` (on), `TOPOLUX_WITH_CUDA` (off).
 `pip install .` builds the module with scikit-build-core.

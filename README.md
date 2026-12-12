@@ -8,11 +8,11 @@ Topolux is an open-source photogrammetry suite for drone and aerial imagery.
 It turns overlapping photos into georeferenced point clouds, digital surface
 models (DSM), orthomosaics and quality reports.
 
-**Status:** alpha, phase 1. The full pipeline runs from images to a
-georeferenced DSM, orthomosaic and HTML accuracy report. Expect changes to
-file formats and options before 1.0.
+**Status:** alpha, phase 2. The full pipeline runs from images to a
+bundle-adjusted, georeferenced DSM, DTM, true orthomosaic and HTML accuracy
+report. Expect changes to file formats and options before 1.0.
 
-## What phase 1 does
+## What the pipeline does
 
 | Stage     | What it does |
 |-----------|--------------|
@@ -20,18 +20,39 @@ file formats and options before 1.0.
 | `control` | Ground control and check points (CSV or ODM-style `gcp_list.txt`) with their image measurements. |
 | `sfm`     | Structure from Motion with COLMAP (global or incremental mapper). Image pairs come from the camera positions, so large blocks match fast. |
 | `georef`  | Robust 7-parameter transform (RANSAC on camera positions, weighted with GCPs) into the target CRS. Residuals for camera positions, GCPs and independent check points. |
+| `adjust`  | Own bundle adjustment in C++: self-calibration (focal length, principal point, radial and tangential distortion), camera positions (GNSS/RTK) and GCPs as weighted constraints, robust loss and outlier rounds. Check points stay independent. |
 | `dense`   | COLMAP PatchMatch stereo when COLMAP has CUDA; otherwise the sparse tie points. Writes PLY and LAS. |
 | `dsm`     | Gridded surface heights with hole filling, as a tiled, compressed GeoTIFF. |
-| `ortho`   | Orthomosaic on the DSM; each cell takes the image that sees it nearest its centre. RGBA GeoTIFF. |
+| `dtm`     | Ground filter (SMRF) and terrain model under buildings and trees; ground-classified LAS. |
+| `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
 | `report`  | Self-contained HTML report and a JSON summary. |
 
 Each stage is cached. Changing the DSM resolution reruns only DSM, ortho and
 report. Stages, SfM engines, dense engines and file readers are plugins, so a
 new engine plugs in through a Python entry point.
 
-The DSM rasterizer, hole filling and orthorectification run in a C++ core
-with OpenMP. A NumPy version of each kernel is the fallback and the test
-reference.
+Bundle adjustment, the DSM rasterizer, hole filling, the ground filter's
+morphology and orthorectification run in a C++ core with OpenMP. A NumPy
+version of each kernel is the fallback and the test reference.
+
+Rasters are made tile by tile (`[compute] tile_size`, 4096 cells by default),
+kept on disk as memory-mapped grids and streamed into the GeoTIFF, so large
+areas fit in memory. The tiled result equals the one-pass result.
+
+### Speed
+
+`python benchmarks/bench_kernels.py` times each kernel. On 4 cores:
+
+| Kernel | NumPy | C++ | Speed-up |
+|--------|------:|----:|---------:|
+| rasterize 2 M points | 0.63 s | 0.09 s | 7× |
+| min/max filter, radius 10, 2000² | 0.66 s | 0.008 s | 87× |
+| hole filling, 8 passes, 2000² | 0.35 s | 0.026 s | 14× |
+| true ortho, one 6 MP image on 2000² | 1.01 s | 0.042 s | 24× |
+
+Bundle adjustment with the iterative Schur solver: 500 images, 40 000 points
+and 277 000 observations in 2.4 s; 1000 images, 80 000 points and 553 000
+observations in 5.7 s.
 
 ## Install
 
@@ -58,8 +79,10 @@ topolux run dsm      # one stage and what it needs
 topolux status
 ```
 
-Outputs go to `topolux_out/`: `dsm/dsm.tif`, `ortho/orthomosaic.tif`,
-`dense/cloud.las` and `report/report.html`.
+Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
+`dtm/cloud_classified.las`, `ortho/orthomosaic.tif`, `dense/cloud.las` and
+`report/report.html`. All options are listed in
+[docs/configuration.md](docs/configuration.md).
 
 From Python:
 
@@ -106,10 +129,11 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 
 ## Roadmap
 
-1. **Phase 1 (this release):** import, COLMAP SfM, GCP georeferencing, dense
+1. **Phase 1 (done):** import, COLMAP SfM, GCP georeferencing, dense
    cloud, DSM, orthomosaic, HTML report, CLI.
-2. **Phase 2:** own bundle adjustment (Ceres) with self-calibration and RTK
-   priors, true ortho with seamlines, DTM ground filter, tiled processing.
+2. **Phase 2 (this release):** own bundle adjustment with self-calibration
+   and RTK priors, true ortho with blended seams, DTM ground filter, tiled
+   processing.
 3. **Phase 3:** desktop GUI, mesh and texture, Windows packages and Docker.
 4. **Phase 4:** GNSS solver plugins for direct georeferencing (PRIDE PPP-AR,
    then pygnsslab), multispectral and thermal, distributed processing.
@@ -118,7 +142,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 
 ```
 python/topolux/   Python package (io, sfm, georef, dense, raster, report, cli, gui, gnss)
-cpp/              C++ core (dsm, ortho, bindings; ba in phase 2)
+cpp/              C++ core (ba, dsm, ortho, bindings)
 rust/             optional Rust crates
 tests/            unit and end-to-end tests
 benchmarks/       benchmark datasets, metric scripts, result tables

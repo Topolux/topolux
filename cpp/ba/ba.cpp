@@ -1,0 +1,891 @@
+// Bundle adjustment: Levenberg-Marquardt on the Schur-reduced camera system.
+//
+// Parameters per pose: a rotation increment w applied on the left
+// (R <- exp([w]x) R) and a translation increment; per camera group the
+// intrinsics fx, fy, cx, cy, k1, k2, p1, p2, k3; per point its position.
+// Jacobians come from forward-mode differentiation (Jet<18>).
+#include "ba.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+#include "jet.hpp"
+
+namespace topolux {
+namespace {
+
+constexpr int kJ = 18;  // pose 0..5, intrinsics 6..14, point 15..17
+using J18 = Jet<kJ>;
+constexpr double kMinDiag = 1e-6;
+constexpr double kMaxDiag = 1e32;
+constexpr double kMinDepth = 1e-9;
+
+inline void atomic_add(double& target, double v) {
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+  target += v;
+}
+
+// exp([w]x) for a small rotation vector.
+void rodrigues(const double w[3], double R[9]) {
+  const double th2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+  double a, b;
+  if (th2 < 1e-24) {
+    a = 1.0;
+    b = 0.5;
+  } else {
+    const double th = std::sqrt(th2);
+    a = std::sin(th) / th;
+    b = (1.0 - std::cos(th)) / th2;
+  }
+  const double x = w[0], y = w[1], z = w[2];
+  R[0] = 1 - b * (y * y + z * z);
+  R[1] = -a * z + b * x * y;
+  R[2] = a * y + b * x * z;
+  R[3] = a * z + b * x * y;
+  R[4] = 1 - b * (x * x + z * z);
+  R[5] = -a * x + b * y * z;
+  R[6] = -a * y + b * x * z;
+  R[7] = a * x + b * y * z;
+  R[8] = 1 - b * (x * x + y * y);
+}
+
+void matmul3(const double A[9], const double B[9], double C[9]) {
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) C[3 * i + j] = A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j];
+}
+
+// Inverse of a symmetric 3x3 matrix; returns false if it is singular.
+bool inverse3(const double M[9], double out[9]) {
+  const double a = M[0], b = M[1], c = M[2], d = M[4], e = M[5], f = M[8];
+  const double A = d * f - e * e, B = c * e - b * f, C = b * e - c * d;
+  const double det = a * A + b * B + c * C;
+  const double scale = std::abs(a) + std::abs(d) + std::abs(f);
+  if (!(std::abs(det) > 1e-30 * scale * scale * scale) || !std::isfinite(det)) return false;
+  const double inv = 1.0 / det;
+  out[0] = A * inv;
+  out[1] = B * inv;
+  out[2] = C * inv;
+  out[3] = out[1];
+  out[4] = (a * f - c * c) * inv;
+  out[5] = (b * c - a * e) * inv;
+  out[6] = out[2];
+  out[7] = out[5];
+  out[8] = (a * d - b * b) * inv;
+  return true;
+}
+
+// In-place Cholesky of a symmetric n x n matrix (lower triangle used).
+bool cholesky(double* A, int n) {
+  for (int j = 0; j < n; ++j) {
+    double s = A[j * n + j];
+    for (int k = 0; k < j; ++k) s -= A[j * n + k] * A[j * n + k];
+    if (!(s > 0) || !std::isfinite(s)) return false;
+    const double l = std::sqrt(s);
+    A[j * n + j] = l;
+    const double inv = 1.0 / l;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n - j > 256)
+#endif
+    for (int i = j + 1; i < n; ++i) {
+      double v = A[i * n + j];
+      const double* ri = A + (size_t)i * n;
+      const double* rj = A + (size_t)j * n;
+      for (int k = 0; k < j; ++k) v -= ri[k] * rj[k];
+      A[i * n + j] = v * inv;
+    }
+  }
+  return true;
+}
+
+void cholesky_solve(const double* L, int n, double* x) {
+  for (int i = 0; i < n; ++i) {
+    double v = x[i];
+    for (int k = 0; k < i; ++k) v -= L[i * n + k] * x[k];
+    x[i] = v / L[i * n + i];
+  }
+  for (int i = n - 1; i >= 0; --i) {
+    double v = x[i];
+    for (int k = i + 1; k < n; ++k) v -= L[k * n + i] * x[k];
+    x[i] = v / L[i * n + i];
+  }
+}
+
+// --------------------------------------------------------------------------
+// residual of one observation
+
+struct ObsLin {
+  bool valid = false;
+  double r[2];
+  double J[2][kJ];
+  double cost;  // 0.5 * rho
+};
+
+double huber_rho(double z, double k, double* weight) {
+  if (k > 0 && z > k * k) {
+    const double s = std::sqrt(z);
+    if (weight) *weight = k / s;
+    return 2.0 * k * s - k * k;
+  }
+  if (weight) *weight = 1.0;
+  return z;
+}
+
+template <typename T>
+bool project_obs(const double* R, const double* t, const double* in, const T w[3], const T dt[3], const T f[9],
+                 const T X[3], T uv[2]) {
+  T y[3];
+  for (int i = 0; i < 3; ++i) y[i] = R[3 * i] * X[0] + R[3 * i + 1] * X[1] + R[3 * i + 2] * X[2];
+  T xc[3];
+  xc[0] = y[0] + (w[1] * y[2] - w[2] * y[1]) + t[0] + dt[0];
+  xc[1] = y[1] + (w[2] * y[0] - w[0] * y[2]) + t[1] + dt[1];
+  xc[2] = y[2] + (w[0] * y[1] - w[1] * y[0]) + t[2] + dt[2];
+  if (!(value_of(xc[2]) > kMinDepth)) return false;
+  const T xn = xc[0] / xc[2], yn = xc[1] / xc[2];
+  const T r2 = xn * xn + yn * yn, r4 = r2 * r2, r6 = r4 * r2;
+  const T num = 1.0 + f[4] * r2 + f[5] * r4 + f[8] * r6;
+  const T den = 1.0 + in[9] * r2 + in[10] * r4 + in[11] * r6;
+  const T radial = num / den;
+  const T xy = xn * yn;
+  const T xd = xn * radial + 2.0 * f[6] * xy + f[7] * (r2 + 2.0 * xn * xn);
+  const T yd = yn * radial + f[6] * (r2 + 2.0 * yn * yn) + 2.0 * f[7] * xy;
+  uv[0] = f[0] * xd + f[2];
+  uv[1] = f[1] * yd + f[3];
+  return true;
+}
+
+class Solver {
+ public:
+  Solver(BaProblem& p, const BaOptions& o) : p_(p), o_(o) {
+    N_ = p.n_poses;
+    C_ = p.n_cams;
+    P_ = p.n_points;
+    n_red_ = kPoseDim * N_ + kIntrDim * C_;
+    build_point_index();
+    build_structure();
+  }
+
+  BaSummary run();
+  double evaluate(const double* R, const double* t, const double* intr, const double* X) const;
+
+ private:
+  // -- structure ----------------------------------------------------------
+  int64_t block_of_pose(int64_t i) const { return i; }
+  int64_t block_of_cam(int64_t c) const { return N_ + c; }
+  int block_dim(int64_t b) const { return b < N_ ? kPoseDim : kIntrDim; }
+  int64_t block_offset(int64_t b) const { return b < N_ ? kPoseDim * b : kPoseDim * N_ + kIntrDim * (b - N_); }
+  uint64_t key(int64_t a, int64_t b) const { return (uint64_t)a * (uint64_t)(N_ + C_) + (uint64_t)b; }
+
+  void build_point_index() {
+    pt_start_.assign(P_ + 1, 0);
+    for (int64_t k = 0; k < p_.n_obs; ++k) pt_start_[p_.obs_point[k] + 1]++;
+    for (int64_t j = 0; j < P_; ++j) pt_start_[j + 1] += pt_start_[j];
+    pt_obs_.resize(p_.n_obs);
+    std::vector<int64_t> fill(pt_start_.begin(), pt_start_.end() - 1);
+    for (int64_t k = 0; k < p_.n_obs; ++k) pt_obs_[fill[p_.obs_point[k]]++] = k;
+  }
+
+  void add_pair(int64_t a, int64_t b) {
+    if (a > b) std::swap(a, b);
+    auto it = pairs_.find(key(a, b));
+    if (it != pairs_.end()) return;
+    pairs_.emplace(key(a, b), (int64_t)S_size_);
+    pair_list_.push_back({a, b, (int64_t)S_size_});
+    S_size_ += (size_t)block_dim(a) * block_dim(b);
+  }
+
+  void build_structure() {
+    const int64_t nb = N_ + C_;
+    for (int64_t b = 0; b < nb; ++b) add_pair(b, b);
+    std::vector<int64_t> blocks;
+    for (int64_t j = 0; j < P_; ++j) {
+      blocks.clear();
+      for (int64_t q = pt_start_[j]; q < pt_start_[j + 1]; ++q) {
+        const int64_t k = pt_obs_[q];
+        const int64_t i = p_.obs_pose[k];
+        blocks.push_back(block_of_pose(i));
+        blocks.push_back(block_of_cam(p_.pose_cam[i]));
+      }
+      std::sort(blocks.begin(), blocks.end());
+      blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+      const bool free_pt = !p_.point_free || p_.point_free[j];
+      if (free_pt) {
+        for (size_t u = 0; u < blocks.size(); ++u)
+          for (size_t v = u; v < blocks.size(); ++v) add_pair(blocks[u], blocks[v]);
+      } else {
+        for (int64_t q = pt_start_[j]; q < pt_start_[j + 1]; ++q) {
+          const int64_t i = p_.obs_pose[pt_obs_[q]];
+          add_pair(block_of_pose(i), block_of_cam(p_.pose_cam[i]));
+        }
+      }
+    }
+    // row lists for the matrix-vector product
+    rows_.assign(nb, {});
+    for (const auto& pr : pair_list_) {
+      rows_[pr.a].push_back({pr.b, pr.off, false});
+      if (pr.a != pr.b) rows_[pr.b].push_back({pr.a, pr.off, true});
+    }
+    S_.assign(S_size_, 0.0);
+    locks_ = std::make_unique<std::mutex[]>(kLocks);
+  }
+
+  // -- linearization --------------------------------------------------------
+  bool linearize_obs(int64_t k, const double* R, const double* t, const double* intr, const double* X,
+                     ObsLin& out) const {
+    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
+    const int64_t c = p_.pose_cam[i];
+    const uint8_t* pf = p_.pose_free + 6 * i;
+    const uint8_t* cf = p_.intr_free + 9 * c;
+    const bool xf = !p_.point_free || p_.point_free[j];
+    const double* in = intr + 12 * c;
+    J18 w[3], dt[3], f[9], Xj[3], uv[2];
+    for (int a = 0; a < 3; ++a) {
+      w[a] = pf[a] ? J18(0.0, a) : J18(0.0);
+      dt[a] = pf[3 + a] ? J18(0.0, 3 + a) : J18(0.0);
+      Xj[a] = xf ? J18(X[3 * j + a], 15 + a) : J18(X[3 * j + a]);
+    }
+    for (int a = 0; a < 9; ++a) f[a] = cf[a] ? J18(in[a], 6 + a) : J18(in[a]);
+    out.valid = project_obs(R + 9 * i, t + 3 * i, in, w, dt, f, Xj, uv);
+    if (!out.valid) {
+      out.cost = 0;
+      return false;
+    }
+    const double inv = 1.0 / p_.obs_sigma[k];
+    double r0 = (uv[0].a - p_.obs_uv[2 * k]) * inv;
+    double r1 = (uv[1].a - p_.obs_uv[2 * k + 1]) * inv;
+    double weight;
+    out.cost = 0.5 * huber_rho(r0 * r0 + r1 * r1, o_.huber, &weight);
+    const double s = std::sqrt(weight) * inv;
+    out.r[0] = r0 * std::sqrt(weight);
+    out.r[1] = r1 * std::sqrt(weight);
+    for (int a = 0; a < kJ; ++a) {
+      out.J[0][a] = uv[0].v[a] * s;
+      out.J[1][a] = uv[1].v[a] * s;
+    }
+    return true;
+  }
+
+  struct Touch {
+    int64_t block;
+    double W[kIntrDim * 3];  // dim x 3
+  };
+
+  struct PointLin {
+    double V[9], gx[3], Dx[3];
+    double cost;
+    double gmax;
+    std::vector<Touch> touch;
+  };
+
+  Touch& touch_of(PointLin& pl, int64_t block) const {
+    for (auto& tt : pl.touch)
+      if (tt.block == block) return tt;
+    pl.touch.push_back(Touch{block, {}});
+    return pl.touch.back();
+  }
+
+  // Linearizes point j and its observations. With ``global`` the camera
+  // terms (U, gc, diag) are added to the shared system.
+  void linearize_point(int64_t j, PointLin& pl, bool global) {
+    std::memset(pl.V, 0, sizeof pl.V);
+    std::memset(pl.gx, 0, sizeof pl.gx);
+    pl.cost = 0;
+    pl.gmax = 0;
+    pl.touch.clear();
+    ObsLin ol;
+    for (int64_t q = pt_start_[j]; q < pt_start_[j + 1]; ++q) {
+      const int64_t k = pt_obs_[q];
+      if (!linearize_obs(k, p_.R, p_.t, p_.intr, p_.X, ol)) continue;
+      pl.cost += ol.cost;
+      const int64_t i = p_.obs_pose[k];
+      const int64_t bp = block_of_pose(i), bc = block_of_cam(p_.pose_cam[i]);
+      // point terms
+      for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b)
+          pl.V[3 * a + b] += ol.J[0][15 + a] * ol.J[0][15 + b] + ol.J[1][15 + a] * ol.J[1][15 + b];
+        pl.gx[a] += ol.J[0][15 + a] * ol.r[0] + ol.J[1][15 + a] * ol.r[1];
+      }
+      Touch& tp = touch_of(pl, bp);
+      for (int a = 0; a < 6; ++a)
+        for (int b = 0; b < 3; ++b) tp.W[3 * a + b] += ol.J[0][a] * ol.J[0][15 + b] + ol.J[1][a] * ol.J[1][15 + b];
+      Touch& tc = touch_of(pl, bc);
+      for (int a = 0; a < 9; ++a)
+        for (int b = 0; b < 3; ++b)
+          tc.W[3 * a + b] += ol.J[0][6 + a] * ol.J[0][15 + b] + ol.J[1][6 + a] * ol.J[1][15 + b];
+      if (global) add_camera_terms(bp, bc, ol);
+    }
+    // control point prior
+    if (p_.point_prior) {
+      for (int a = 0; a < 3; ++a) {
+        const double sg = p_.point_sigma[3 * j + a];
+        if (!(sg > 0)) continue;
+        const double r = (p_.X[3 * j + a] - p_.point_prior[3 * j + a]) / sg;
+        pl.cost += 0.5 * r * r;
+        pl.V[4 * a] += 1.0 / (sg * sg);
+        pl.gx[a] += r / sg;
+      }
+    }
+    const bool xf = !p_.point_free || p_.point_free[j];
+    for (int a = 0; a < 3; ++a) {
+      pl.Dx[a] = xf ? std::clamp(pl.V[4 * a], kMinDiag, kMaxDiag) : 0.0;
+      if (xf) pl.gmax = std::max(pl.gmax, std::abs(pl.gx[a]));
+    }
+    std::sort(pl.touch.begin(), pl.touch.end(), [](const Touch& x, const Touch& y) { return x.block < y.block; });
+  }
+
+  void add_block(int64_t a, int64_t b, const double* M, int da, int db) {
+    // M is da x db for the ordered pair (a, b) with a <= b
+    const int64_t off = pairs_.at(key(a, b));
+    std::lock_guard<std::mutex> g(locks_[(size_t)off % kLocks]);
+    double* S = S_.data() + off;
+    for (int u = 0; u < da * db; ++u) S[u] += M[u];
+  }
+
+  void add_camera_terms(int64_t bp, int64_t bc, const ObsLin& ol) {
+    double Upp[36], Upc[54], Ucc[81];
+    for (int a = 0; a < 6; ++a)
+      for (int b = 0; b < 6; ++b) Upp[6 * a + b] = ol.J[0][a] * ol.J[0][b] + ol.J[1][a] * ol.J[1][b];
+    for (int a = 0; a < 6; ++a)
+      for (int b = 0; b < 9; ++b) Upc[9 * a + b] = ol.J[0][a] * ol.J[0][6 + b] + ol.J[1][a] * ol.J[1][6 + b];
+    for (int a = 0; a < 9; ++a)
+      for (int b = 0; b < 9; ++b) Ucc[9 * a + b] = ol.J[0][6 + a] * ol.J[0][6 + b] + ol.J[1][6 + a] * ol.J[1][6 + b];
+    add_block(bp, bp, Upp, 6, 6);
+    add_block(bp, bc, Upc, 6, 9);
+    add_block(bc, bc, Ucc, 9, 9);
+    const int64_t op = block_offset(bp), oc = block_offset(bc);
+    for (int a = 0; a < 6; ++a) {
+      atomic_add(gc_[op + a], ol.J[0][a] * ol.r[0] + ol.J[1][a] * ol.r[1]);
+      atomic_add(diag_[op + a], Upp[7 * a]);
+    }
+    for (int a = 0; a < 9; ++a) {
+      atomic_add(gc_[oc + a], ol.J[0][6 + a] * ol.r[0] + ol.J[1][6 + a] * ol.r[1]);
+      atomic_add(diag_[oc + a], Ucc[10 * a]);
+    }
+  }
+
+  void add_pose_priors(double& cost) {
+    if (!p_.center_prior) return;
+    for (int64_t i = 0; i < N_; ++i) {
+      const double* cs = p_.center_sigma + 3 * i;
+      if (!(cs[0] > 0) && !(cs[1] > 0) && !(cs[2] > 0)) continue;
+      const uint8_t* pf = p_.pose_free + 6 * i;
+      using J6 = Jet<6>;
+      J6 w[3], tt[3];
+      for (int a = 0; a < 3; ++a) {
+        w[a] = pf[a] ? J6(0.0, a) : J6(0.0);
+        tt[a] = pf[3 + a] ? J6(p_.t[3 * i + a], 3 + a) : J6(p_.t[3 * i + a]);
+      }
+      // C = -R^T (t - w x t)
+      J6 v[3];
+      v[0] = tt[0] - (w[1] * tt[2] - w[2] * tt[1]);
+      v[1] = tt[1] - (w[2] * tt[0] - w[0] * tt[2]);
+      v[2] = tt[2] - (w[0] * tt[1] - w[1] * tt[0]);
+      const double* R = p_.R + 9 * i;
+      double J[3][6], r[3];
+      int rows = 0;
+      for (int a = 0; a < 3; ++a) {
+        if (!(cs[a] > 0)) continue;
+        J6 Ca = -(R[a] * v[0] + R[3 + a] * v[1] + R[6 + a] * v[2]);
+        r[rows] = (Ca.a - p_.center_prior[3 * i + a]) / cs[a];
+        for (int b = 0; b < 6; ++b) J[rows][b] = Ca.v[b] / cs[a];
+        rows++;
+      }
+      double U[36] = {};
+      const int64_t op = block_offset(block_of_pose(i));
+      for (int q = 0; q < rows; ++q) {
+        cost += 0.5 * r[q] * r[q];
+        for (int a = 0; a < 6; ++a) {
+          for (int b = 0; b < 6; ++b) U[6 * a + b] += J[q][a] * J[q][b];
+          gc_[op + a] += J[q][a] * r[q];
+        }
+      }
+      for (int a = 0; a < 6; ++a) diag_[op + a] += U[7 * a];
+      add_block(i, i, U, 6, 6);
+    }
+  }
+
+  // Builds S and rhs for damping lambda; returns the cost at the current
+  // parameters and sets gmax_.
+  double assemble(double lambda) {
+    std::fill(S_.begin(), S_.end(), 0.0);
+    gc_.assign(n_red_, 0.0);
+    diag_.assign(n_red_, 0.0);
+    rhs_.assign(n_red_, 0.0);
+    double cost = 0;
+    add_pose_priors(cost);
+    double gmax = 0;
+#ifdef _OPENMP
+#pragma omp parallel reduction(+ : cost) reduction(max : gmax)
+#endif
+    {
+      PointLin pl;
+      std::vector<double> T;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 64)
+#endif
+      for (int64_t j = 0; j < P_; ++j) {
+        linearize_point(j, pl, true);
+        cost += pl.cost;
+        gmax = std::max(gmax, pl.gmax);
+        const bool xf = !p_.point_free || p_.point_free[j];
+        if (!xf || pl.touch.empty()) continue;
+        double Vd[9], Vi[9];
+        std::memcpy(Vd, pl.V, sizeof Vd);
+        for (int a = 0; a < 3; ++a) Vd[4 * a] += lambda * pl.Dx[a];
+        if (!inverse3(Vd, Vi)) continue;
+        // T_a = W_a Vi  (dim x 3)
+        const size_t nt = pl.touch.size();
+        T.resize(nt * 27);
+        for (size_t u = 0; u < nt; ++u) {
+          const int da = block_dim(pl.touch[u].block);
+          const double* W = pl.touch[u].W;
+          double* Tu = T.data() + 27 * u;
+          for (int a = 0; a < da; ++a)
+            for (int b = 0; b < 3; ++b)
+              Tu[3 * a + b] = W[3 * a] * Vi[b] + W[3 * a + 1] * Vi[3 + b] + W[3 * a + 2] * Vi[6 + b];
+          const int64_t oa = block_offset(pl.touch[u].block);
+          for (int a = 0; a < da; ++a)
+            atomic_add(rhs_[oa + a], Tu[3 * a] * pl.gx[0] + Tu[3 * a + 1] * pl.gx[1] + Tu[3 * a + 2] * pl.gx[2]);
+        }
+        double M[81];
+        for (size_t u = 0; u < nt; ++u) {
+          const int da = block_dim(pl.touch[u].block);
+          const double* Tu = T.data() + 27 * u;
+          for (size_t v = u; v < nt; ++v) {
+            const int db = block_dim(pl.touch[v].block);
+            const double* Wv = pl.touch[v].W;
+            for (int a = 0; a < da; ++a)
+              for (int b = 0; b < db; ++b)
+                M[db * a + b] = -(Tu[3 * a] * Wv[3 * b] + Tu[3 * a + 1] * Wv[3 * b + 1] + Tu[3 * a + 2] * Wv[3 * b + 2]);
+            add_block(pl.touch[u].block, pl.touch[v].block, M, da, db);
+          }
+        }
+      }
+    }
+    // damping, fixed or unobserved dimensions, right-hand side
+    for (int64_t b = 0; b < N_ + C_; ++b) {
+      const int d = block_dim(b);
+      const int64_t ob = block_offset(b);
+      double* S = S_.data() + pairs_.at(key(b, b));
+      for (int a = 0; a < d; ++a) {
+        const double dg = diag_[ob + a];
+        if (dg > 0) {
+          S[d * a + a] += lambda * std::clamp(dg, kMinDiag, kMaxDiag);
+          rhs_[ob + a] -= gc_[ob + a];
+          gmax = std::max(gmax, std::abs(gc_[ob + a]));
+        } else {
+          for (int c = 0; c < d; ++c) S[d * a + c] = S[d * c + a] = 0.0;
+          S[d * a + a] = 1.0;
+          rhs_[ob + a] = 0.0;
+          zero_dims_.push_back(ob + a);
+        }
+      }
+    }
+    // a dimension without diagonal has no off-diagonal terms either, but be safe
+    if (!zero_dims_.empty()) clear_zero_dims();
+    gmax_ = gmax;
+    return cost;
+  }
+
+  void clear_zero_dims() {
+    std::vector<uint8_t> zero(n_red_, 0);
+    for (auto z : zero_dims_) zero[z] = 1;
+    zero_dims_.clear();
+    for (const auto& pr : pair_list_) {
+      if (pr.a == pr.b) continue;
+      const int da = block_dim(pr.a), db = block_dim(pr.b);
+      const int64_t oa = block_offset(pr.a), ob = block_offset(pr.b);
+      double* S = S_.data() + pr.off;
+      for (int a = 0; a < da; ++a)
+        for (int b = 0; b < db; ++b)
+          if (zero[oa + a] || zero[ob + b]) S[db * a + b] = 0.0;
+    }
+  }
+
+  // -- linear solvers ------------------------------------------------------
+  bool solve_dense(std::vector<double>& x) {
+    const int n = (int)n_red_;
+    std::vector<double> A((size_t)n * n, 0.0);
+    for (const auto& pr : pair_list_) {
+      const int da = block_dim(pr.a), db = block_dim(pr.b);
+      const int64_t oa = block_offset(pr.a), ob = block_offset(pr.b);
+      const double* S = S_.data() + pr.off;
+      for (int a = 0; a < da; ++a)
+        for (int b = 0; b < db; ++b) {
+          A[(oa + a) * n + (ob + b)] = S[db * a + b];
+          A[(ob + b) * n + (oa + a)] = S[db * a + b];
+        }
+    }
+    if (!cholesky(A.data(), n)) return false;
+    x = rhs_;
+    cholesky_solve(A.data(), n, x.data());
+    return true;
+  }
+
+  void matvec(const double* x, double* y) const {
+    const int64_t nb = N_ + C_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+    for (int64_t a = 0; a < nb; ++a) {
+      const int da = block_dim(a);
+      const int64_t oa = block_offset(a);
+      double acc[9] = {};
+      for (const auto& e : rows_[a]) {
+        const int db = block_dim(e.b);
+        const int64_t ob = block_offset(e.b);
+        const double* S = S_.data() + e.off;
+        if (!e.transposed) {
+          for (int u = 0; u < da; ++u)
+            for (int v = 0; v < db; ++v) acc[u] += S[db * u + v] * x[ob + v];
+        } else {
+          // stored block is (e.b, a): db x da
+          for (int u = 0; u < da; ++u)
+            for (int v = 0; v < db; ++v) acc[u] += S[da * v + u] * x[ob + v];
+        }
+      }
+      for (int u = 0; u < da; ++u) y[oa + u] = acc[u];
+    }
+  }
+
+  bool solve_pcg(std::vector<double>& x, int& iters) {
+    const int64_t n = n_red_, nb = N_ + C_;
+    // block-Jacobi preconditioner: Cholesky factors of the diagonal blocks
+    std::vector<double> Pf(S_size_diag());
+    std::vector<int64_t> poff(nb);
+    {
+      int64_t o = 0;
+      for (int64_t b = 0; b < nb; ++b) {
+        poff[b] = o;
+        const int d = block_dim(b);
+        const double* S = S_.data() + pairs_.at(key(b, b));
+        std::memcpy(Pf.data() + o, S, sizeof(double) * d * d);
+        if (!cholesky(Pf.data() + o, d)) {
+          // fall back to the diagonal
+          std::fill(Pf.data() + o, Pf.data() + o + d * d, 0.0);
+          for (int a = 0; a < d; ++a) Pf[o + d * a + a] = std::sqrt(std::max(S[d * a + a], kMinDiag));
+        }
+        o += d * d;
+      }
+    }
+    auto precond = [&](const double* r, double* z) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (int64_t b = 0; b < nb; ++b) {
+        const int d = block_dim(b);
+        const int64_t ob = block_offset(b);
+        std::memcpy(z + ob, r + ob, sizeof(double) * d);
+        cholesky_solve(Pf.data() + poff[b], d, z + ob);
+      }
+    };
+    x.assign(n, 0.0);
+    std::vector<double> r = rhs_, z(n), pv(n), q(n);
+    precond(r.data(), z.data());
+    pv = z;
+    double rz = 0, bn = 0;
+    for (int64_t u = 0; u < n; ++u) {
+      rz += r[u] * z[u];
+      bn += rhs_[u] * rhs_[u];
+    }
+    bn = std::sqrt(bn);
+    if (bn == 0) {
+      iters = 0;
+      return true;
+    }
+    iters = 0;
+    for (int it = 0; it < o_.pcg_max_iterations; ++it) {
+      matvec(pv.data(), q.data());
+      double pq = 0;
+      for (int64_t u = 0; u < n; ++u) pq += pv[u] * q[u];
+      if (!(pq > 0)) return it > 0;
+      const double alpha = rz / pq;
+      double rn = 0;
+      for (int64_t u = 0; u < n; ++u) {
+        x[u] += alpha * pv[u];
+        r[u] -= alpha * q[u];
+        rn += r[u] * r[u];
+      }
+      iters = it + 1;
+      if (std::sqrt(rn) <= o_.pcg_tolerance * bn) break;
+      precond(r.data(), z.data());
+      double rz_new = 0;
+      for (int64_t u = 0; u < n; ++u) rz_new += r[u] * z[u];
+      const double beta = rz_new / rz;
+      rz = rz_new;
+      for (int64_t u = 0; u < n; ++u) pv[u] = z[u] + beta * pv[u];
+    }
+    return true;
+  }
+
+  size_t S_size_diag() const { return (size_t)kPoseDim * kPoseDim * N_ + (size_t)kIntrDim * kIntrDim * C_; }
+
+  // -- back substitution -----------------------------------------------------
+  // Computes point steps and the model's predicted reduction.
+  double back_substitute(double lambda, const std::vector<double>& dc, std::vector<double>& dx) {
+    dx.assign(3 * P_, 0.0);
+    double pred = 0;
+    for (int64_t u = 0; u < n_red_; ++u) {
+      if (diag_[u] > 0) pred += -gc_[u] * dc[u] + lambda * std::clamp(diag_[u], kMinDiag, kMaxDiag) * dc[u] * dc[u];
+    }
+#ifdef _OPENMP
+#pragma omp parallel reduction(+ : pred)
+#endif
+    {
+      PointLin pl;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 64)
+#endif
+      for (int64_t j = 0; j < P_; ++j) {
+        const bool xf = !p_.point_free || p_.point_free[j];
+        if (!xf) continue;
+        linearize_point(j, pl, false);
+        double Vd[9], Vi[9];
+        std::memcpy(Vd, pl.V, sizeof Vd);
+        for (int a = 0; a < 3; ++a) Vd[4 * a] += lambda * pl.Dx[a];
+        if (!inverse3(Vd, Vi)) continue;
+        double rhs[3] = {-pl.gx[0], -pl.gx[1], -pl.gx[2]};
+        for (const auto& tt : pl.touch) {
+          const int d = block_dim(tt.block);
+          const int64_t ob = block_offset(tt.block);
+          for (int a = 0; a < d; ++a)
+            for (int b = 0; b < 3; ++b) rhs[b] -= tt.W[3 * a + b] * dc[ob + a];
+        }
+        for (int a = 0; a < 3; ++a) {
+          const double v = Vi[3 * a] * rhs[0] + Vi[3 * a + 1] * rhs[1] + Vi[3 * a + 2] * rhs[2];
+          dx[3 * j + a] = v;
+          pred += -pl.gx[a] * v + lambda * pl.Dx[a] * v * v;
+        }
+      }
+    }
+    return 0.5 * pred;
+  }
+
+  void apply_step(const std::vector<double>& dc, const std::vector<double>& dx, std::vector<double>& R,
+                  std::vector<double>& t, std::vector<double>& intr, std::vector<double>& X) const {
+    R.assign(p_.R, p_.R + 9 * N_);
+    t.assign(p_.t, p_.t + 3 * N_);
+    intr.assign(p_.intr, p_.intr + 12 * C_);
+    X.assign(p_.X, p_.X + 3 * P_);
+    for (int64_t i = 0; i < N_; ++i) {
+      const double* d = dc.data() + kPoseDim * i;
+      double dR[9], Rn[9];
+      rodrigues(d, dR);
+      matmul3(dR, p_.R + 9 * i, Rn);
+      std::memcpy(R.data() + 9 * i, Rn, sizeof Rn);
+      for (int a = 0; a < 3; ++a) t[3 * i + a] += d[3 + a];
+    }
+    for (int64_t c = 0; c < C_; ++c)
+      for (int a = 0; a < kIntrDim; ++a) intr[12 * c + a] += dc[kPoseDim * N_ + kIntrDim * c + a];
+    for (int64_t u = 0; u < 3 * P_; ++u) X[u] += dx[u];
+  }
+
+  double param_norm() const {
+    double s = 0;
+    for (int64_t u = 0; u < 3 * N_; ++u) s += p_.t[u] * p_.t[u];
+    for (int64_t c = 0; c < C_; ++c)
+      for (int a = 0; a < kIntrDim; ++a) s += p_.intr[12 * c + a] * p_.intr[12 * c + a];
+    for (int64_t u = 0; u < 3 * P_; ++u) s += p_.X[u] * p_.X[u];
+    return std::sqrt(s);
+  }
+
+  struct Pair {
+    int64_t a, b, off;
+  };
+  struct RowEntry {
+    int64_t b, off;
+    bool transposed;
+  };
+  static constexpr size_t kLocks = 4096;
+
+  BaProblem& p_;
+  BaOptions o_;
+  int64_t N_, C_, P_, n_red_;
+  std::vector<int64_t> pt_start_, pt_obs_;
+  std::unordered_map<uint64_t, int64_t> pairs_;
+  std::vector<Pair> pair_list_;
+  std::vector<std::vector<RowEntry>> rows_;
+  size_t S_size_ = 0;
+  std::vector<double> S_, gc_, diag_, rhs_;
+  std::vector<int64_t> zero_dims_;
+  std::unique_ptr<std::mutex[]> locks_;
+  double gmax_ = 0;
+};
+
+double Solver::evaluate(const double* R, const double* t, const double* intr, const double* X) const {
+  double cost = 0;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+ : cost) schedule(static)
+#endif
+  for (int64_t k = 0; k < p_.n_obs; ++k) {
+    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
+    const int64_t c = p_.pose_cam[i];
+    const double* in = intr + 12 * c;
+    const double w[3] = {0, 0, 0};
+    double uv[2];
+    if (!project_obs<double>(R + 9 * i, t + 3 * i, in, w, w, in, X + 3 * j, uv)) continue;
+    const double inv = 1.0 / p_.obs_sigma[k];
+    const double r0 = (uv[0] - p_.obs_uv[2 * k]) * inv, r1 = (uv[1] - p_.obs_uv[2 * k + 1]) * inv;
+    cost += 0.5 * huber_rho(r0 * r0 + r1 * r1, o_.huber, nullptr);
+  }
+  if (p_.center_prior) {
+    for (int64_t i = 0; i < N_; ++i) {
+      const double* Ri = R + 9 * i;
+      const double* ti = t + 3 * i;
+      for (int a = 0; a < 3; ++a) {
+        const double sg = p_.center_sigma[3 * i + a];
+        if (!(sg > 0)) continue;
+        const double C = -(Ri[a] * ti[0] + Ri[3 + a] * ti[1] + Ri[6 + a] * ti[2]);
+        const double r = (C - p_.center_prior[3 * i + a]) / sg;
+        cost += 0.5 * r * r;
+      }
+    }
+  }
+  if (p_.point_prior) {
+    for (int64_t j = 0; j < P_; ++j)
+      for (int a = 0; a < 3; ++a) {
+        const double sg = p_.point_sigma[3 * j + a];
+        if (!(sg > 0)) continue;
+        const double r = (X[3 * j + a] - p_.point_prior[3 * j + a]) / sg;
+        cost += 0.5 * r * r;
+      }
+  }
+  return cost;
+}
+
+BaSummary Solver::run() {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  BaSummary s;
+  s.reduced_dim = n_red_;
+  const bool dense = n_red_ <= o_.dense_max_dim;
+  s.solver = dense ? "dense_schur" : "iterative_schur";
+  double lambda = o_.initial_lambda;
+  double nu = 2.0;
+  double cost = evaluate(p_.R, p_.t, p_.intr, p_.X);
+  s.initial_cost = cost;
+  std::vector<double> dc, dx, Rn, tn, In, Xn;
+  s.termination = "max_iterations";
+  for (int it = 0; it < o_.max_iterations; ++it) {
+    const double lin_cost = assemble(lambda);
+    (void)lin_cost;
+    if (gmax_ <= o_.gradient_tolerance) {
+      s.termination = "gradient_tolerance";
+      break;
+    }
+    int lin_iters = 0;
+    bool ok = dense ? solve_dense(dc) : solve_pcg(dc, lin_iters);
+    s.linear_iterations += lin_iters;
+    BaIteration rec{it, cost, lambda, 0.0, lin_iters, false};
+    if (!ok) {
+      lambda *= nu;
+      nu *= 2;
+      s.trace.push_back(rec);
+      s.iterations++;
+      if (lambda > 1e16) {
+        s.termination = "linear_solver_failure";
+        break;
+      }
+      continue;
+    }
+    const double pred = back_substitute(lambda, dc, dx);
+    double step2 = 0;
+    for (double v : dc) step2 += v * v;
+    for (double v : dx) step2 += v * v;
+    const double step = std::sqrt(step2);
+    rec.step_norm = step;
+    const double pnorm = param_norm();
+    if (step <= o_.parameter_tolerance * (pnorm + o_.parameter_tolerance)) {
+      s.trace.push_back(rec);
+      s.iterations++;
+      s.termination = "parameter_tolerance";
+      break;
+    }
+    apply_step(dc, dx, Rn, tn, In, Xn);
+    const double new_cost = evaluate(Rn.data(), tn.data(), In.data(), Xn.data());
+    const double actual = cost - new_cost;
+    const double rho = pred > 0 ? actual / pred : -1.0;
+    s.iterations++;
+    if (std::isfinite(new_cost) && rho > 0) {
+      std::memcpy(p_.R, Rn.data(), sizeof(double) * Rn.size());
+      std::memcpy(p_.t, tn.data(), sizeof(double) * tn.size());
+      std::memcpy(p_.intr, In.data(), sizeof(double) * In.size());
+      std::memcpy(p_.X, Xn.data(), sizeof(double) * Xn.size());
+      rec.accepted = true;
+      rec.cost = new_cost;
+      s.accepted++;
+      s.trace.push_back(rec);
+      const double tmp = 2 * rho - 1;
+      lambda *= std::max(1.0 / 3.0, 1.0 - tmp * tmp * tmp);
+      lambda = std::max(lambda, 1e-12);
+      nu = 2.0;
+      const double rel = actual / std::max(cost, 1e-300);
+      cost = new_cost;
+      if (rel < o_.function_tolerance) {
+        s.termination = "function_tolerance";
+        break;
+      }
+    } else {
+      s.trace.push_back(rec);
+      lambda *= nu;
+      nu *= 2;
+      if (lambda > 1e16) {
+        s.termination = "no_progress";
+        break;
+      }
+    }
+  }
+  s.final_cost = cost;
+  // observations behind the camera at the end
+  int64_t skipped = 0;
+  for (int64_t k = 0; k < p_.n_obs; ++k) {
+    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
+    const double* R = p_.R + 9 * i;
+    const double* X = p_.X + 3 * j;
+    const double z = R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + p_.t[3 * i + 2];
+    if (!(z > kMinDepth)) skipped++;
+  }
+  s.skipped_observations = skipped;
+  s.seconds = std::chrono::duration<double>(clock::now() - t0).count();
+  return s;
+}
+
+}  // namespace
+
+BaSummary bundle_adjust(BaProblem& p, const BaOptions& opt) {
+  Solver solver(p, opt);
+  return solver.run();
+}
+
+void reprojection_errors(const BaProblem& p, double* out) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+  for (int64_t k = 0; k < p.n_obs; ++k) {
+    const int64_t i = p.obs_pose[k], j = p.obs_point[k];
+    const double* in = p.intr + 12 * p.pose_cam[i];
+    const double w[3] = {0, 0, 0};
+    double uv[2];
+    if (!project_obs<double>(p.R + 9 * i, p.t + 3 * i, in, w, w, in, p.X + 3 * j, uv)) {
+      out[k] = std::numeric_limits<double>::quiet_NaN();
+      continue;
+    }
+    out[k] = std::hypot(uv[0] - p.obs_uv[2 * k], uv[1] - p.obs_uv[2 * k + 1]);
+  }
+}
+
+}  // namespace topolux

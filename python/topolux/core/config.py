@@ -78,6 +78,24 @@ class GeorefSection(_Section):
     ransac_iterations: int = 500
 
 
+class AdjustSection(_Section):
+    # Bundle adjustment after georeferencing. Disabled, the similarity
+    # transform of the georef stage is the final orientation.
+    enabled: bool = True
+    # intrinsics to refine: fx fy cx cy k1 k2 p1 p2 k3, or groups f, pp,
+    # radial, tangential, all, none
+    refine_intrinsics: list[str] = Field(default_factory=lambda: ["f", "pp", "k1", "k2", "k3", "p1", "p2"])
+    use_positions: bool = True  # camera positions (GNSS/RTK) as weighted constraints
+    observation_sigma_px: float = 1.0  # tie point measurement sigma
+    gcp_sigma_px: float = 0.5  # GCP image measurement sigma
+    huber: float = 2.0  # robust loss threshold in sigma units; 0 = plain least squares
+    outlier_px: float = 4.0  # tie observations above this many sigma are dropped between rounds
+    position_outlier_sigma: float = 5.0  # camera positions off by more sigma are switched off
+    rounds: int = 2
+    max_iterations: int = 50
+    dense_max_dim: int = 1500  # camera parameters solved with dense Cholesky; more uses PCG
+
+
 class DenseSection(_Section):
     enabled: bool = True
     # "auto": COLMAP PatchMatch when COLMAP has CUDA, otherwise the sparse cloud;
@@ -96,11 +114,24 @@ class DsmSection(_Section):
     source: Literal["dense", "sparse"] = "dense"
 
 
+class DtmSection(_Section):
+    # Ground filter (SMRF) and terrain model on the DSM grid.
+    enabled: bool = True
+    cell: float = 1.0  # filter cell size (m)
+    slope: float = 0.15  # terrain slope tolerance (rise over run)
+    window: float = 18.0  # largest object to remove (m), e.g. the widest building
+    elevation_threshold: float = 0.5  # m
+    elevation_scaling: float = 1.25
+
+
 class OrthoSection(_Section):
     enabled: bool = True
     resolution: float | None = None  # meters; None = DSM resolution
     image_scale: float = 0.5  # decode images at this scale (JPEG decodes faster)
-    edge_margin: float = 0.05  # fraction of the image border not used
+    edge_margin: float = 0.02  # fraction of the image border not used
+    true_ortho: bool = True  # depth-buffer visibility test against the DSM
+    blend: float = 0.05  # seam blending width (score units); 0 = hard seams
+    occlusion_tol: float = 1.0  # meters of depth tolerance in the visibility test
 
 
 class ReportSection(_Section):
@@ -110,6 +141,7 @@ class ReportSection(_Section):
 class ComputeSection(_Section):
     threads: int = 0  # 0 = all cores
     native: bool = True  # use the compiled core when it is installed
+    tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = whole grid at once
 
     @field_validator("threads")
     @classmethod
@@ -126,8 +158,10 @@ class Config(_Section):
     control: ControlSection = Field(default_factory=ControlSection)
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)
+    adjust: AdjustSection = Field(default_factory=AdjustSection)
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
+    dtm: DtmSection = Field(default_factory=DtmSection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     report: ReportSection = Field(default_factory=ReportSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)
@@ -195,14 +229,26 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         'mapper = "global"',
         'pairing = "spatial"',
         "",
+        "[adjust]",
+        "# bundle adjustment with self-calibration and camera position / GCP constraints",
+        'refine_intrinsics = ["f", "pp", "k1", "k2", "k3", "p1", "p2"]',
+        "",
         "[dense]",
         'backend = "auto"   # COLMAP PatchMatch with CUDA, else the sparse cloud',
         "",
         "[dsm]",
         "# resolution = 0.05",
         "",
+        "[dtm]",
+        "window = 18.0   # widest building or tree crown to remove (m)",
+        "",
+        "[ortho]",
+        "true_ortho = true",
+        "blend = 0.05   # 0 = hard seams",
+        "",
         "[compute]",
         "threads = 0",
+        "tile_size = 4096   # raster tile side in cells; bounds memory for large areas",
         "",
     ]
     return "\n".join(lines)

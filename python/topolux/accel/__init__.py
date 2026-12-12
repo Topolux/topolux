@@ -62,6 +62,14 @@ def fill_nodata(grid, iterations):
     return _numpy.fill_nodata(grid, iterations)
 
 
+def minmax_filter(grid, radius, take_max):
+    """Square-window erosion (``take_max=False``) or dilation of a float grid."""
+    grid = np.ascontiguousarray(grid, dtype=np.float32)
+    if _use_native:
+        return _core.minmax_filter(grid, int(radius), bool(take_max))
+    return _numpy.minmax_filter(grid, radius, take_max)
+
+
 def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin=0.05):
     """See :func:`topolux.accel._numpy.ortho_update`. ``best`` and ``out`` change in place."""
     if image.ndim == 2:
@@ -74,3 +82,20 @@ def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_ma
             best, out, float(edge_margin),
         )
     return _numpy.ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin)
+
+
+def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, acc, edge_margin=0.02, blend=0.05,
+                     visibility=True, buffer_scale=1.0, occlusion_tol=1.0):
+    """True-orthophoto accumulation; ``best``, ``wsum`` and ``acc`` change in place."""
+    if image.ndim == 2:
+        image = image[:, :, None]
+    args = (float(edge_margin), float(blend), bool(visibility), float(buffer_scale), float(occlusion_tol))
+    if _use_native:
+        return _core.ortho_accumulate(
+            np.ascontiguousarray(dsm, dtype=np.float32), float(x_left), float(y_top), float(res),
+            np.ascontiguousarray(brown, dtype=np.float64), np.ascontiguousarray(R, dtype=np.float64),
+            np.ascontiguousarray(t, dtype=np.float64), np.ascontiguousarray(image, dtype=np.uint8),
+            best, wsum, acc, *args,
+        )
+    return _numpy.ortho_accumulate(np.asarray(dsm, np.float32), x_left, y_top, res, np.asarray(brown, float),
+                                   np.asarray(R, float), np.asarray(t, float), image, best, wsum, acc, *args)

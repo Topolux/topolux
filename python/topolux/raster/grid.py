@@ -68,3 +68,29 @@ def resample_nearest(grid: np.ndarray, src: GridSpec, dst: GridSpec) -> np.ndarr
     sub = grid[np.ix_(rows[okr], cols[okc])]
     out[np.ix_(np.nonzero(okr)[0], np.nonzero(okc)[0])] = sub
     return out
+
+
+def sample_bilinear(grid: np.ndarray, spec: GridSpec, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Bilinear interpolation at points (x, y) between cell centres; NaN outside."""
+    fc = (np.asarray(x, float) - spec.x_left) / spec.res - 0.5
+    fr = (spec.y_top - np.asarray(y, float)) / spec.res - 0.5
+    c0 = np.clip(np.floor(fc).astype(np.int64), 0, max(spec.ncols - 2, 0))
+    r0 = np.clip(np.floor(fr).astype(np.int64), 0, max(spec.nrows - 2, 0))
+    c1 = np.minimum(c0 + 1, spec.ncols - 1)
+    r1 = np.minimum(r0 + 1, spec.nrows - 1)
+    ax = np.clip(fc - c0, 0.0, 1.0)
+    ay = np.clip(fr - r0, 0.0, 1.0)
+    g = np.asarray(grid, np.float64)
+    top = g[r0, c0] * (1 - ax) + g[r0, c1] * ax
+    bot = g[r1, c0] * (1 - ax) + g[r1, c1] * ax
+    out = top * (1 - ay) + bot * ay
+    outside = (fc < -0.5) | (fr < -0.5) | (fc > spec.ncols - 0.5) | (fr > spec.nrows - 0.5)
+    out[outside] = np.nan
+    return out
+
+
+def resample_bilinear(grid: np.ndarray, src: GridSpec, dst: GridSpec) -> np.ndarray:
+    """Bilinear resampling of ``grid`` onto the cell centres of ``dst``."""
+    xs, ys = dst.cell_centers()
+    X, Y = np.meshgrid(xs, ys)
+    return sample_bilinear(grid, src, X.ravel(), Y.ravel()).reshape(dst.nrows, dst.ncols).astype(np.float32)

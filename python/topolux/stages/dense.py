@@ -14,6 +14,7 @@ from topolux.dense.base import DenseInput
 from topolux.georef.helmert import Similarity
 from topolux.io.pointcloud import write_las, write_ply
 from topolux.sfm.colmap import ColmapError, ColmapRunner
+from topolux.sfm.colmap_model import write_model_txt
 from topolux.stages._util import read_json, write_json
 
 log = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ def pick_backend(name: str, colmap: str, engine_model) -> str:
 class DenseStage(BaseStage):
     name = "dense"
     version = "1"
-    requires = ("georef", "accuracy")
+    requires = ("oriented", "accuracy_final")
     optional_requires = ("sfm_info",)
     provides = ("dense_cloud", "dense_las")
     config_sections = ("dense",)
@@ -49,15 +50,22 @@ class DenseStage(BaseStage):
         import topolux.dense.engines  # noqa: F401  (registers the built-in engines)
 
         cfg = ctx.config
-        recon = Reconstruction.load(ctx.artifact("georef"))
-        acc = read_json(ctx.artifact("accuracy"))
-        sim = Similarity.from_dict(acc["transform"])
+        recon = Reconstruction.load(ctx.artifact("oriented"))
+        acc = read_json(ctx.artifact("accuracy_final"))
         info = read_json(ctx.artifact("sfm_info")) if ctx.has("sfm_info") else {}
         engine_model = Path(info["colmap_model"]) if info.get("colmap_model") else None
         name = pick_backend(cfg.dense.backend, cfg.sfm.colmap, engine_model)
         engine = DENSE_BACKENDS.get(name)
         engine = engine() if isinstance(engine, type) else engine
         out = ctx.stage_dir(self.name)
+        if acc.get("adjusted"):
+            # the adjusted model replaces the SfM model: export it, no transform needed
+            sim = Similarity.identity()
+            if engine_model is not None:
+                engine_model = out / "work" / "oriented_model"
+                write_model_txt(recon, engine_model)
+        else:
+            sim = Similarity.from_dict(acc["transform"])
         inp = DenseInput(recon, sim, cfg.image_dir, out / "work", engine_model, ctx.threads,
                          {"colmap": cfg.sfm.colmap})
         (out / "work").mkdir(exist_ok=True)
