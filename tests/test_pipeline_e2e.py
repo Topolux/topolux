@@ -14,12 +14,8 @@ from topolux.io.pointcloud import read_las  # noqa: E402
 from topolux.raster.geotiff import read_geotiff  # noqa: E402
 
 
-@pytest.fixture(scope="module")
-def survey(tmp_path_factory):
-    root = tmp_path_factory.mktemp("survey")
-    scene = make_scene(root)
-    FakeSfm.scene = scene
-    SFM_BACKENDS.register("fake")(FakeSfm)
+def write_config(root, ortho_resolution=0.1):
+    """Project file of the synthetic survey (fake SfM engine, GCPs, positions)."""
     (root / "topolux.toml").write_text(f"""
 [project]
 name = "synthetic"
@@ -39,11 +35,20 @@ backend = "fake"
 resolution = 0.5
 fill_iterations = 8
 [ortho]
-resolution = 0.1
+resolution = {ortho_resolution}
 image_scale = 1.0
 [compute]
 threads = 2
 """)
+
+
+@pytest.fixture(scope="module")
+def survey(tmp_path_factory):
+    root = tmp_path_factory.mktemp("survey")
+    scene = make_scene(root)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(root)
     project = topolux.Project(root)
     ctx = project.run()
     return root, scene, project, ctx

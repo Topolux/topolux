@@ -92,10 +92,13 @@ class Job:
 
     def _record(self, ev: Event) -> None:
         if ev.stage is not None:
-            if ev.kind in ("stage_start", "stage_progress"):
+            if ev.kind == "stage_start":  # fraction of start/skip/done events is the run's, not the stage's
                 self.current_stage = ev.stage
-                if ev.fraction is not None or ev.kind == "stage_start":
-                    self.stage_fraction[ev.stage] = ev.fraction or 0.0
+                self.stage_fraction[ev.stage] = 0.0
+            elif ev.kind == "stage_progress":
+                self.current_stage = ev.stage
+                if ev.fraction is not None:
+                    self.stage_fraction[ev.stage] = ev.fraction
             elif ev.kind in ("stage_done", "stage_skip"):
                 self.stage_fraction[ev.stage] = 1.0
         self._queue.put(ev)

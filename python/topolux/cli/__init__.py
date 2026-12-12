@@ -109,6 +109,15 @@ def cmd_doctor(a) -> int:
     return 0 if ok else 1
 
 
+def cmd_gui(a) -> int:
+    from topolux.gui import main as gui_main
+
+    target = a.project
+    if target and Path(target).is_dir():
+        target = str(Path(target) / "topolux.toml")
+    return gui_main([target] if target else [])
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="topolux", description="Open-source photogrammetry: images to "
                                 "georeferenced point clouds, DSM and orthomosaic.")
@@ -144,6 +153,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("plugins", help="list registered plugins")
     s.set_defaults(func=cmd_plugins)
+
+    s = sub.add_parser("gui", help="open the desktop interface (needs PySide6)")
+    s.add_argument("project", nargs="?", help="project file or folder to open")
+    s.set_defaults(func=cmd_gui)
 
     s = sub.add_parser("doctor", help="check the installation and COLMAP")
     s.add_argument("--colmap", default="colmap")

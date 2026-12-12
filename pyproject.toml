@@ -31,10 +31,14 @@ dependencies = [
 [project.optional-dependencies]
 geo = ["pyproj>=3.6"]
 colmap = ["pycolmap>=3.11"]
+gui = ["PySide6-Essentials>=6.6"]
 dev = ["pytest>=8", "pyproj>=3.6"]
 
 [project.scripts]
 topolux = "topolux.cli:main"
+
+[project.gui-scripts]
+topolux-gui = "topolux.gui:main"
 
 [project.entry-points."topolux.stages"]
 import = "topolux.stages.importer:ImportStage"
