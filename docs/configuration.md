@@ -108,9 +108,21 @@ are weighted by their sigmas; check points are never used.
 |-----|---------|---------|
 | `enabled` | `true` | |
 | `backend` | `"auto"` | COLMAP PatchMatch with CUDA, else the sparse cloud. |
-| `max_image_size` | 2000 | |
-| `geom_consistency` | `true` | |
-| `min_num_pixels` | 5 | Fusion: views per point. |
+| `preset` | `"balanced"` | `fast`, `balanced` or `quality`; sets the keys below that are not given. See [Dense matching speed](dense.md). |
+| `resolution` | none | Wanted point spacing (m); sets the image size from the GSD. |
+| `max_image_size` | preset | Longest side of the matched images in pixels. |
+| `geom_consistency` | preset | Geometric PatchMatch pass. |
+| `geom_iterations` | preset | Iterations of the geometric pass. |
+| `num_iterations` | preset | Photometric PatchMatch iterations. |
+| `window_radius` | preset | Half size of the matching window (pixels). |
+| `window_step` | preset | 2 uses every second window pixel. |
+| `num_samples` | preset | Source images sampled per pixel. |
+| `max_sources` | preset | Source images per depth map. |
+| `view_selection` | preset | Depth maps only for the images needed to cover the area. |
+| `min_views` | preset | View selection: depth maps that must see each tie point. |
+| `min_num_pixels` | preset | Fusion: depth maps that must agree on a point. |
+| `workers` | 0 | PatchMatch jobs per GPU; 0 picks from the free GPU memory (at most 3). |
+| `reuse` | `true` | Keep finished depth maps when the settings are the same (resume). |
 
 ## `[dsm]`
 

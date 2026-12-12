@@ -32,7 +32,9 @@ _OPTIONS = {
     "global_mapper": ("GlobalMapper.num_threads",),
     "model_converter": (),
     "image_undistorter": ("max_image_size",),
-    "patch_match_stereo": ("PatchMatchStereo.geom_consistency", "PatchMatchStereo.max_image_size"),
+    "patch_match_stereo": tuple(f"PatchMatchStereo.{k}" for k in (
+        "geom_consistency", "max_image_size", "num_iterations", "window_radius", "window_step", "num_samples",
+        "gpu_index", "allow_missing_files", "cache_size", "filter", "filter_min_num_consistent")),
     "stereo_fusion": ("StereoFusion.min_num_pixels", "StereoFusion.num_threads"),
     "poisson_mesher": ("PoissonMeshing.depth", "PoissonMeshing.trim", "PoissonMeshing.num_threads"),
 }
@@ -85,7 +87,8 @@ class PycolmapRunner:
         return self.has_cuda() and self._gpus() > 0
 
     def __call__(self, cmd: str, required: dict[str, object], optional: dict[tuple[str, ...], object] | None = None,
-                 extra: dict[str, object] | None = None, span: tuple[float, float] = (0.0, 1.0)) -> None:
+                 extra: dict[str, object] | None = None, span: tuple[float, float] = (0.0, 1.0),
+                 passes: int | None = None) -> None:
         if cmd not in _OPTIONS:
             raise ColmapError(f"pycolmap cannot run the COLMAP step {cmd!r}; install the COLMAP program")
         opts: dict[str, object] = {}
@@ -236,10 +239,10 @@ class PycolmapRunner:
     def _patch_match_stereo(self, req, opts, extra, token):
         pc = self.pc
         o = pc.PatchMatchOptions()
-        if "PatchMatchStereo.geom_consistency" in opts:
-            o.geom_consistency = bool(opts["PatchMatchStereo.geom_consistency"])
-        if "PatchMatchStereo.max_image_size" in opts:
-            o.max_image_size = int(opts["PatchMatchStereo.max_image_size"])
+        for key, value in opts.items():
+            attr = key.split(".", 1)[1]
+            current = getattr(o, attr, None)
+            setattr(o, attr, type(current)(value) if current is not None else value)
         _apply_extra(extra, {"PatchMatchStereo": o})
         pc.patch_match_stereo(**self._with_token(dict(
             workspace_path=str(req["workspace_path"]), workspace_format=str(req.get("workspace_format", "COLMAP")),

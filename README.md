@@ -8,7 +8,7 @@ Topolux is an open-source photogrammetry suite for drone and aerial imagery.
 It turns overlapping photos into georeferenced point clouds, digital surface
 models (DSM), orthomosaics and quality reports.
 
-**Status:** 1.2. The full pipeline runs from images to a bundle-adjusted,
+**Status:** 1.3. The full pipeline runs from images to a bundle-adjusted,
 georeferenced point cloud, DSM, DTM, true orthomosaic, textured mesh and HTML
 accuracy report, from the command line, Python or a desktop window.
 
@@ -64,7 +64,7 @@ observations in 5.7 s.
 ## Install
 
 ```
-pip install "topolux-1.2.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.3.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 

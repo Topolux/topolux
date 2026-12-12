@@ -50,25 +50,12 @@ class DenseStage(BaseStage):
         import topolux.dense.engines  # noqa: F401  (registers the built-in engines)
 
         cfg = ctx.config
-        recon = Reconstruction.load(ctx.artifact("oriented"))
-        acc = read_json(ctx.artifact("accuracy_final"))
-        info = read_json(ctx.artifact("sfm_info")) if ctx.has("sfm_info") else {}
-        engine_model = Path(info["colmap_model"]) if info.get("colmap_model") else None
-        name = pick_backend(cfg.dense.backend, cfg.sfm.colmap, engine_model)
+        out = ctx.stage_dir(self.name)
+        (out / "work").mkdir(exist_ok=True)
+        inp, recon = build_input(cfg, ctx.artifacts, out / "work", ctx.threads)
+        name = pick_backend(cfg.dense.backend, cfg.sfm.colmap, inp.engine_model)
         engine = DENSE_BACKENDS.get(name)
         engine = engine() if isinstance(engine, type) else engine
-        out = ctx.stage_dir(self.name)
-        if acc.get("adjusted"):
-            # the adjusted model replaces the SfM model: export it, no transform needed
-            sim = Similarity.identity()
-            if engine_model is not None:
-                engine_model = out / "work" / "oriented_model"
-                write_model_txt(recon, engine_model)
-        else:
-            sim = Similarity.from_dict(acc["transform"])
-        inp = DenseInput(recon, sim, image_root(cfg), out / "work", engine_model, ctx.threads,
-                         {"colmap": cfg.sfm.colmap})
-        (out / "work").mkdir(exist_ok=True)
         res = engine.run(inp, cfg.dense)
         xyz = np.asarray(res.xyz, np.float64)
         ply = out / "cloud.ply"
@@ -82,3 +69,23 @@ class DenseStage(BaseStage):
             k: v for k, v in res.info.items() if isinstance(v, (int, float, str, bool))}}
         log.info("dense cloud: %d points (%s)", len(xyz), name)
         return {"dense_cloud": ply, "dense_las": las}
+
+
+def build_input(cfg, artifacts: dict, workdir: Path, threads: int, extra: dict | None = None):
+    """Dense input from the artifacts of the oriented model: (DenseInput, Reconstruction)."""
+    recon = Reconstruction.load(Path(artifacts["oriented"]))
+    acc = read_json(Path(artifacts["accuracy_final"]))
+    sfm_info = artifacts.get("sfm_info")
+    info = read_json(Path(sfm_info)) if sfm_info and Path(sfm_info).exists() else {}
+    engine_model = Path(info["colmap_model"]) if info.get("colmap_model") else None
+    if acc.get("adjusted"):
+        # the adjusted model replaces the SfM model: export it, no transform needed
+        sim = Similarity.identity()
+        if engine_model is not None:
+            engine_model = Path(workdir) / "oriented_model"
+            write_model_txt(recon, engine_model)
+    else:
+        sim = Similarity.from_dict(acc["transform"])
+    inp = DenseInput(recon, sim, image_root(cfg), Path(workdir), engine_model, threads,
+                     {"colmap": cfg.sfm.colmap, **(extra or {})})
+    return inp, recon
