@@ -41,6 +41,7 @@ topolux = "topolux.cli:main"
 topolux-gui = "topolux.gui:main"
 
 [project.entry-points."topolux.stages"]
+gnss = "topolux.stages.gnss:GnssStage"
 import = "topolux.stages.importer:ImportStage"
 control = "topolux.stages.control:ControlStage"
 sfm = "topolux.stages.sfm:SfmStage"
@@ -52,6 +53,11 @@ dtm = "topolux.stages.dtm:DtmStage"
 ortho = "topolux.stages.ortho:OrthoStage"
 mesh = "topolux.stages.mesh:MeshStage"
 report = "topolux.stages.report:ReportStage"
+
+[project.entry-points."topolux.gnss_solvers"]
+pride_pppar = "topolux.gnss.pride:PridePppAr"
+rtklib = "topolux.gnss.rtklib:Rnx2Rtkp"
+python = "topolux.gnss.pyfunc:PythonFunctionSolver"
 
 [project.urls]
 Homepage = "https://github.com/Topolux/topolux"

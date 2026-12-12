@@ -27,13 +27,18 @@ them).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `source` | `"exif"` | `exif`, `file` or `none`. |
+| `source` | `"exif"` | `exif`, `file`, `gnss` (computed from raw observations, see [GNSS processing](gnss.md)) or `none`. |
 | `file` | | CSV by image name, or a trajectory (CSV with `time`, RTKLIB `.pos`). |
 | `format` | `"auto"` | Reader plugin name. |
 | `crs` | `"EPSG:4979"` | CRS of the file. |
 | `sigma_h`, `sigma_v` | from file or EXIF | Override the 1-sigma accuracy (m). |
 | `time_offset_s` | `0` | Added to image times before the trajectory lookup. |
 | `max_time_gap_s` | `1.0` | Largest gap between trajectory epochs around an image. |
+
+## `[gnss]`
+
+Raw GNSS processing of the aircraft receiver, used with
+`positions.source = "gnss"`. See [GNSS processing](gnss.md) for every key.
 
 ## `[control]`
 

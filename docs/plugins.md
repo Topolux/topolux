@@ -11,7 +11,7 @@ so a separate package can add one without changing Topolux.
 | `topolux.mesh` | surface meshing engines |
 | `topolux.position_readers` | camera position file readers |
 | `topolux.control_readers` | ground control file readers |
-| `topolux.gnss_solvers` | GNSS solvers for direct georeferencing |
+| `topolux.gnss_solvers` | GNSS solvers for direct georeferencing ([details](gnss.md#adding-a-solver)) |
 
 `topolux plugins` lists what is installed.
 

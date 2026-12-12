@@ -111,6 +111,10 @@ def cmd_doctor(a) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"colmap     {exe} does not run: {exc}")
             ok = False
+    for exe, what in (("pdp3", "PRIDE PPP-AR, for gnss.solver = \"pride_pppar\""),
+                      ("rnx2rtkp", "RTKLIB, for gnss.solver = \"rtklib\"")):
+        found = shutil.which(exe)
+        print(f"{exe:10s} {found or 'not found'} (optional; {what})")
     return 0 if ok else 1
 
 

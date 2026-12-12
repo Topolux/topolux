@@ -94,6 +94,7 @@ class ImportStage(BaseStage):
     name = "import"
     version = "1"
     provides = ("images",)
+    optional_requires = ("gnss_positions",)
     config_sections = ("project", "positions")
 
     def input_signature(self, cfg):
@@ -128,6 +129,13 @@ class ImportStage(BaseStage):
             metrics["positions_missing"] = st["missing"][:50]
             if st["matched"] == 0:
                 raise PipelineError("no image matched a position in the positions file")
+        elif pos.source == "gnss":
+            data = read_positions(ctx.artifact("gnss_positions"), "csv")
+            st = attach_positions(iset, data, "EPSG:4979", pos.time_offset_s, pos.max_time_gap_s)
+            metrics["positions_matched"] = st["matched"]
+            metrics["positions_missing"] = st["missing"][:50]
+            if st["matched"] == 0:
+                raise PipelineError("no image matched a GNSS position; check image times or the event files")
         for r in iset.images.values():
             if r.prior is not None and (pos.sigma_h is not None or pos.sigma_v is not None):
                 sh = pos.sigma_h if pos.sigma_h is not None else r.prior.sigma[0]

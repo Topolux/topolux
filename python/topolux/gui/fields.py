@@ -22,6 +22,7 @@ PLUGIN_FIELDS = {
     ("sfm", "backend"): ("SFM_BACKENDS", ()),
     ("dense", "backend"): ("DENSE_BACKENDS", ("auto",)),
     ("mesh", "backend"): ("MESH_BACKENDS", ()),
+    ("gnss", "solver"): ("GNSS_SOLVERS", ()),
 }
 # path fields that name a folder (others name a file)
 FOLDER_FIELDS = {("project", "images"), ("project", "workdir")}
@@ -38,12 +39,14 @@ BASIC_LABELS = {
 }
 
 SECTION_TITLES = {
-    "project": "Project", "crs": "Coordinate system", "positions": "Camera positions", "control": "Ground control",
+    "project": "Project", "crs": "Coordinate system", "positions": "Camera positions", "gnss": "GNSS processing",
+    "control": "Ground control",
     "sfm": "Structure from motion", "georef": "Georeferencing", "adjust": "Bundle adjustment",
     "dense": "Dense matching", "dsm": "Surface model (DSM)", "dtm": "Terrain model (DTM)",
     "ortho": "Orthomosaic", "mesh": "Mesh", "report": "Report", "compute": "Compute",
 }
-ABBREVIATIONS = {"crs": "CRS", "gcp": "GCP", "gpu": "GPU", "dsm": "DSM", "dtm": "DTM", "m": "(m)", "px": "(px)",
+ABBREVIATIONS = {"crs": "CRS", "obs": "observations", "gnss": "GNSS",
+                 "gcp": "GCP", "gpu": "GPU", "dsm": "DSM", "dtm": "DTM", "m": "(m)", "px": "(px)",
                  "s": "(s)", "sfm": "SfM", "ransac": "RANSAC", "tol": "tolerance"}
 LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Output folder",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
@@ -144,7 +147,7 @@ def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
                 spec.kind = "str"
             elif isinstance(tp, type) and issubclass(tp, Path):
                 spec.kind, spec.folder = "path", (sec, name) in FOLDER_FIELDS
-            elif typing.get_origin(tp) is list and typing.get_args(tp) == (str,):
+            elif typing.get_origin(tp) is list and typing.get_args(tp) in ((str,), (Path,)):
                 spec.kind = "list"
             specs.append(spec)
         out[sec] = specs
@@ -163,6 +166,8 @@ def plugin_choices(spec: FieldSpec) -> list[str]:
         import topolux.dense.engines  # noqa: F401
     if reg_name == "SFM_BACKENDS":
         import topolux.sfm.colmap  # noqa: F401
+    if reg_name == "GNSS_SOLVERS":
+        import topolux.stages.gnss  # noqa: F401
     names = getattr(registry, reg_name).names()
     return [*extra, *[n for n in names if n not in extra]]
 

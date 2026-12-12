@@ -14,7 +14,7 @@ def test_field_specs_cover_config():
     assert set(specs) == {k for k in Config.model_fields if k != "base_dir"}
     by_key = {s.key: s for v in specs.values() for s in v}
     assert by_key["dsm.resolution"].kind == "float" and by_key["dsm.resolution"].optional
-    assert by_key["positions.source"].choices == ("exif", "file", "none")
+    assert by_key["positions.source"].choices == ("exif", "file", "gnss", "none")
     assert by_key["project.images"].kind == "path" and by_key["project.images"].folder
     assert by_key["mesh.backend"].kind == "plugin" and "dsm" in F.plugin_choices(by_key["mesh.backend"])
     assert "auto" in F.plugin_choices(by_key["dense.backend"])
@@ -24,6 +24,10 @@ def test_field_specs_cover_config():
     assert up.kind == "choice" and up.choices == ("auto", "true", "false")
     assert F.with_value(Config(), up.key, "false").adjust.use_positions is False
     assert F.to_text(up, True) == "true"
+    assert by_key["gnss.solver"].kind == "plugin" and "pride_pppar" in F.plugin_choices(by_key["gnss.solver"])
+    ev = by_key["gnss.events"]
+    assert ev.kind == "list"
+    assert F.with_value(Config(), ev.key, F.from_text(ev, "a.MRK, b.MRK")).gnss.events[1].name == "b.MRK"
 
 
 def test_values_roundtrip_and_validation(tmp_path):

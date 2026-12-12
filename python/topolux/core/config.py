@@ -37,8 +37,9 @@ class CrsSection(_Section):
 
 class PositionsSection(_Section):
     # "exif": GPS tags of the images; "file": positions or trajectory file;
+    # "gnss": computed by the [gnss] section from raw receiver data;
     # "none": no camera positions.
-    source: Literal["exif", "file", "none"] = "exif"
+    source: Literal["exif", "file", "gnss", "none"] = "exif"
     file: Path | None = None
     format: str = "auto"  # registry name of a position reader, or "auto"
     crs: str = "EPSG:4979"  # CRS of the file (lat, lon, ellipsoidal h by default)
@@ -46,6 +47,30 @@ class PositionsSection(_Section):
     sigma_v: float | None = None  # override vertical 1-sigma (m)
     time_offset_s: float = 0.0  # added to image timestamps before trajectory lookup
     max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an image time
+
+
+class GnssSection(_Section):
+    """Process raw GNSS observations of the aircraft (positions.source = "gnss")."""
+
+    solver: str = "pride_pppar"  # registry name: pride_pppar, rtklib, python or a plugin
+    executable: str | None = None  # solver program; default pdp3 / rnx2rtkp
+    function: str | None = None  # "module:function" for solver = "python"
+    rover_obs: Path | None = None  # RINEX observations of the aircraft receiver
+    base_obs: Path | None = None  # RINEX observations of a base station (relative solution)
+    nav: list[Path] = Field(default_factory=list)  # broadcast ephemerides
+    products: list[Path] = Field(default_factory=list)  # precise orbits, clocks, biases
+    antex: Path | None = None
+    solution: Literal["ppp", "relative", "spp"] = "ppp"
+    config: Path | None = None  # solver configuration file, passed through
+    extra_args: list[str] = Field(default_factory=list)
+    events: list[Path] = Field(default_factory=list)  # exposure files, e.g. DJI *_Timestamp.MRK
+    events_format: Literal["mrk"] = "mrk"
+    events_time: Literal["gpst", "utc"] = "gpst"
+    events_week: int | None = None  # GPS week for event files that carry none
+    apply_offsets: bool = True  # move antenna positions to the camera centre
+    sigma_h: float = 0.03  # 1-sigma floor of solved positions (m)
+    sigma_v: float = 0.06
+    max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an exposure
 
 
 class ControlSection(_Section):
@@ -172,6 +197,7 @@ class Config(_Section):
     project: ProjectSection = Field(default_factory=ProjectSection)
     crs: CrsSection = Field(default_factory=CrsSection)
     positions: PositionsSection = Field(default_factory=PositionsSection)
+    gnss: GnssSection = Field(default_factory=GnssSection)
     control: ControlSection = Field(default_factory=ControlSection)
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)
@@ -233,7 +259,10 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
     if positions:
         lines += ['source = "file"', f"file = {q(positions)}", 'crs = "EPSG:4979"']
     else:
-        lines += ['source = "exif"']
+        lines += ['source = "exif"   # "file", "gnss" (see [gnss]) or "none"']
+    lines += ["", "# [gnss]   # with positions.source = \"gnss\": PPP or PPK of the aircraft receiver",
+              '# solver = "pride_pppar"   # or "rtklib"', '# rover_obs = "gnss/rover.obs"',
+              '# nav = ["gnss/brdm.nav"]', '# events = ["images/flight_Timestamp.MRK"]']
     lines += ["", "[control]"]
     if control:
         lines.append(f"file = {q(control)}")
