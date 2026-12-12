@@ -41,9 +41,12 @@ import = "topolux.stages.importer:ImportStage"
 control = "topolux.stages.control:ControlStage"
 sfm = "topolux.stages.sfm:SfmStage"
 georef = "topolux.stages.georef:GeorefStage"
+adjust = "topolux.stages.adjust:AdjustStage"
 dense = "topolux.stages.dense:DenseStage"
 dsm = "topolux.stages.dsm:DsmStage"
+dtm = "topolux.stages.dtm:DtmStage"
 ortho = "topolux.stages.ortho:OrthoStage"
+mesh = "topolux.stages.mesh:MeshStage"
 report = "topolux.stages.report:ReportStage"
 
 [project.urls]

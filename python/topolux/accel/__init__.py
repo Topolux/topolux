@@ -99,3 +99,19 @@ def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, ac
         )
     return _numpy.ortho_accumulate(np.asarray(dsm, np.float32), x_left, y_top, res, np.asarray(brown, float),
                                    np.asarray(R, float), np.asarray(t, float), image, best, wsum, acc, *args)
+
+
+def face_views(V, F, brown, R, t, width, height, buffer_scale=1.0, depth_tol=0.01, edge_margin=0.01):
+    """Per-face view quality of one image: (score (M,), uv (M, 6)); score 0 = face not usable."""
+    V = np.ascontiguousarray(V, dtype=np.float64)
+    F = np.ascontiguousarray(F, dtype=np.int32)
+    score = np.zeros(len(F), np.float32)
+    uv = np.zeros((len(F), 6), np.float32)
+    args = (np.ascontiguousarray(brown, dtype=np.float64), np.ascontiguousarray(R, dtype=np.float64),
+            np.ascontiguousarray(t, dtype=np.float64), int(width), int(height), score, uv, float(buffer_scale),
+            float(depth_tol), float(edge_margin))
+    if _use_native:
+        _core.face_views(V, F, *args)
+    else:
+        _numpy.face_views(V, F, *args)
+    return score, uv

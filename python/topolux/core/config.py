@@ -134,6 +134,20 @@ class OrthoSection(_Section):
     occlusion_tol: float = 1.0  # meters of depth tolerance in the visibility test
 
 
+class MeshSection(_Section):
+    # Surface mesh with a texture atlas from the original images.
+    enabled: bool = True
+    # "dsm": 2.5D mesh of the DSM (fast, no overhangs); "colmap_poisson":
+    # screened Poisson surface of the dense cloud with COLMAP
+    backend: str = "dsm"
+    max_faces: int = 1_000_000  # the DSM mesh is thinned to stay below this
+    texture: Literal["views", "none"] = "views"
+    texture_scale: float = 0.5  # decode images at this scale for the atlas
+    page_size: int = 4096  # atlas page side in pixels
+    poisson_depth: int = 11  # octree depth of the Poisson solver
+    poisson_trim: float = 7.0  # trim low-density surface (higher removes more)
+
+
 class ReportSection(_Section):
     enabled: bool = True
 
@@ -163,6 +177,7 @@ class Config(_Section):
     dsm: DsmSection = Field(default_factory=DsmSection)
     dtm: DtmSection = Field(default_factory=DtmSection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
+    mesh: MeshSection = Field(default_factory=MeshSection)
     report: ReportSection = Field(default_factory=ReportSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)
 
@@ -245,6 +260,11 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "[ortho]",
         "true_ortho = true",
         "blend = 0.05   # 0 = hard seams",
+        "",
+        "[mesh]",
+        "backend = \"dsm\"   # or \"colmap_poisson\" for a full 3D surface",
+        "max_faces = 1000000",
+        "texture = \"views\"   # or \"none\"",
         "",
         "[compute]",
         "threads = 0",
