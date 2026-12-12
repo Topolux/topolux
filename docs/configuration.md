@@ -45,6 +45,11 @@ Raw GNSS processing of the aircraft receiver, used with
 Reflectance maps and vegetation indices from multispectral cameras. See
 [Multispectral](multispectral.md) for every key.
 
+## `[thermal]`
+
+Temperature maps from radiometric thermal cameras. See [Thermal](thermal.md)
+for every key.
+
 ## `[control]`
 
 | Key | Default | Meaning |

@@ -18,6 +18,7 @@ from topolux.stages import (  # noqa: F401
     ortho,
     report,
     sfm,
+    thermal,
 )
 from topolux.stages._util import file_signature
 

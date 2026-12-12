@@ -130,6 +130,85 @@ def make_ms_scene(root: Path, nx: int = 3, ny: int = 3, spacing: float = 14.0, h
     return Scene(root, names, poses)
 
 
+def surface_temperature(x, y):
+    """True surface temperature (deg C): warm soil, cooler vegetation and fine texture."""
+    veg = 0.5 + 0.5 * np.sin(x / 3.1) * np.cos(y / 2.7)
+    return 34.0 - 12.0 * veg + 3.0 * _noise(x, y)
+
+
+def write_flir_jpeg(path: Path, raw: np.ndarray, params, model: str = "Test R") -> None:
+    """Write a FLIR-style radiometric JPEG: a palette image and the FFF record of raw values."""
+    import io
+    import struct
+
+    h, w = raw.shape
+    png = io.BytesIO()
+    Image.fromarray(raw.astype(np.uint16).byteswap()).save(png, format="PNG")
+    raw_rec = struct.pack("<HHH", 2, w, h) + bytes(26) + png.getvalue()
+    cam = bytearray(0x320)
+    struct.pack_into("<H", cam, 0, 2)
+    for off, val in ((0x20, params.emissivity), (0x24, params.distance), (0x28, params.reflected_c + 273.15),
+                     (0x2C, params.atmosphere_c + 273.15), (0x30, params.window_c + 273.15),
+                     (0x34, params.window_transmission), (0x3C, params.humidity), (0x58, params.R1),
+                     (0x5C, params.B), (0x60, params.F), (0x70, params.alpha1), (0x74, params.alpha2),
+                     (0x78, params.beta1), (0x7C, params.beta2), (0x80, params.X), (0x30C, params.R2)):
+        struct.pack_into("<f", cam, off, val)
+    struct.pack_into("<i", cam, 0x308, int(params.O))
+    cam[0xD4:0xD4 + len(model)] = model.encode()
+    recs = [(1, bytes(raw_rec)), (0x20, bytes(cam))]
+    off = 64 + 32 * len(recs)
+    head = b"FFF\x00" + b"topolux test".ljust(16, b"\x00") + struct.pack(">III", 100, 64, len(recs)) + bytes(32)
+    dirs, body = b"", b""
+    for t, r in recs:
+        dirs += struct.pack(">HHIIII", t, 0, 100, 1, off + len(body), len(r)) + bytes(12)
+        body += r
+    fff = head + dirs + body
+    chunks = [fff[i:i + 60000] for i in range(0, len(fff), 60000)]
+    app1 = b"".join(b"\xff\xe1" + struct.pack(">H", len(c) + 10) + b"FLIR\x00\x01" + bytes([k, len(chunks) - 1])
+                    + c for k, c in enumerate(chunks))
+    v = raw.astype(np.float64)
+    vis = ((v - v.min()) / max(np.ptp(v), 1) * 255).astype(np.uint8)  # per-image palette stretch, as cameras do
+    jpg = io.BytesIO()
+    Image.fromarray(vis).save(jpg, format="JPEG", quality=90)
+    data = jpg.getvalue()
+    Path(path).write_bytes(data[:2] + app1 + data[2:])
+
+
+THERMAL_PARAMS = dict(emissivity=0.95, distance=40.0, reflected_c=18.0, atmosphere_c=22.0, humidity=0.6)
+
+
+def make_thermal_scene(root: Path, nx: int = 3, ny: int = 3, spacing: float = 14.0, height: float = 40.0) -> Scene:
+    """Thermal survey: FLIR-style radiometric JPEGs of :func:`surface_temperature`."""
+    from topolux.georef.crs import transform
+    from topolux.thermal.flir import FlirParams, celsius_to_raw
+
+    root = Path(root)
+    img_dir = root / "images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    params = FlirParams(**THERMAL_PARAMS)
+    names, poses, rows = [], [], []
+    k = 0
+    for j in range(ny):
+        for i in range(nx):
+            k += 1
+            C = np.array([i * spacing, j * spacing, H0 + height + 0.3 * k])
+            R = look_down(0.05 * k)
+            p = ground_points(R, C)
+            raw = celsius_to_raw(surface_temperature(p[:, 0], p[:, 1]), params).reshape(H, W)
+            name = f"IR_{k:04d}.jpg"
+            write_flir_jpeg(img_dir / name, np.round(raw), params)
+            names.append(name)
+            poses.append(Pose(R, -R @ C))
+            rows.append((name, C))
+    utm = np.array([[E0 + C[0], N0 + C[1], C[2]] for _, C in rows])
+    llh = transform(utm, CRS, "EPSG:4979")
+    with open(root / "positions.csv", "w") as fh:
+        fh.write("image,lat,lon,h,std_e,std_n,std_u\n")
+        for (name, _), (lat, lon, h) in zip(rows, llh):
+            fh.write(f"{name},{lat:.10f},{lon:.10f},{h:.4f},0.02,0.02,0.03\n")
+    return Scene(root, names, poses)
+
+
 @dataclass
 class Scene:
     root: Path

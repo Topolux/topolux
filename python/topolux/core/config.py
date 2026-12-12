@@ -14,7 +14,7 @@ except ModuleNotFoundError:  # Python 3.10
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class _Section(BaseModel):
@@ -88,6 +88,36 @@ class MultispectralSection(_Section):
     custom_indices: dict[str, str] = Field(default_factory=dict)  # name -> formula, e.g. "(NIR-Red)/(NIR+Red)"
     resolution: float | None = None  # m; default: the orthomosaic resolution
     image_scale: float = 1.0  # band images are averaged down to this scale
+
+
+class ThermalSection(_Section):
+    """Radiometric thermal cameras: temperature map in degrees Celsius."""
+
+    enabled: bool = False
+    emissivity: float | None = None  # overrides the value in the image files
+    distance: float | None = None  # m, camera to surface; default: from the files
+    reflected_temperature: float | None = None  # deg C
+    atmosphere_temperature: float | None = None  # deg C
+    humidity: float | None = None  # relative humidity, 0-1
+    tiff_scale: float | None = None  # TIFF value -> deg C; default 1 for float, 0.01 for integer (centikelvin)
+    tiff_offset: float | None = None  # default 0 for float, -273.15 for integer
+    resolution: float | None = None  # m; default: the orthomosaic resolution
+    image_scale: float = 1.0
+    preview_range: tuple[float, float] | None = None  # deg C for the preview colours; default: 2-98 percentile
+
+    @field_validator("emissivity")
+    @classmethod
+    def _emissivity(cls, v):
+        if v is not None and not 0 < v <= 1:
+            raise ValueError("emissivity must be in (0, 1]")
+        return v
+
+    @field_validator("humidity")
+    @classmethod
+    def _humidity(cls, v):
+        if v is not None and not 0 <= v <= 1:
+            raise ValueError("humidity is a fraction between 0 and 1")
+        return v
 
 
 class ControlSection(_Section):
@@ -216,6 +246,7 @@ class Config(_Section):
     positions: PositionsSection = Field(default_factory=PositionsSection)
     gnss: GnssSection = Field(default_factory=GnssSection)
     multispectral: MultispectralSection = Field(default_factory=MultispectralSection)
+    thermal: ThermalSection = Field(default_factory=ThermalSection)
     control: ControlSection = Field(default_factory=ControlSection)
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)
@@ -229,6 +260,12 @@ class Config(_Section):
     compute: ComputeSection = Field(default_factory=ComputeSection)
 
     base_dir: Path = Field(default=Path("."), exclude=True)
+
+    @model_validator(mode="after")
+    def _one_camera_kind(self):
+        if self.multispectral.enabled and self.thermal.enabled:
+            raise ValueError("[multispectral] and [thermal] cannot both be enabled; process them as two projects")
+        return self
 
     def resolve(self, p: Path | None) -> Path | None:
         if p is None:
@@ -281,6 +318,9 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
     lines += ["", "# [gnss]   # with positions.source = \"gnss\": PPP or PPK of the aircraft receiver",
               '# solver = "pride_pppar"   # or "rtklib"', '# rover_obs = "gnss/rover.obs"',
               '# nav = ["gnss/brdm.nav"]', '# events = ["images/flight_Timestamp.MRK"]']
+    lines += ["", "# [multispectral]   # one image per band: reflectance maps and indices", "# enabled = true",
+              "", "# [thermal]   # radiometric thermal images: temperature map", "# enabled = true",
+              "# emissivity = 0.95"]
     lines += ["", "[control]"]
     if control:
         lines.append(f"file = {q(control)}")

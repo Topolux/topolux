@@ -95,7 +95,7 @@ class ImportStage(BaseStage):
     version = "1"
     provides = ("images",)
     optional_requires = ("gnss_positions",)
-    config_sections = ("project", "positions", "multispectral")
+    config_sections = ("project", "positions", "multispectral", "thermal")
 
     def input_signature(self, cfg):
         root = cfg.image_dir
@@ -162,6 +162,17 @@ class ImportStage(BaseStage):
             metrics["multispectral"] = ms
             ctx.progress(0.5, "8-bit copies of the reference band")
             iset.root = str(prepare.write_8bit(paths, root, out / "sfm_images"))
+        elif cfg.thermal.enabled:
+            from topolux.thermal import images as thi
+
+            ctx.progress(0.5, "8-bit temperature images")
+            opt = thi.ThermalOptions.from_config(cfg.thermal)
+            try:
+                lo, hi = thi.stretch_limits(paths, opt)
+                iset.root = str(thi.write_8bit(paths, root, out / "sfm_images", opt, (lo, hi)))
+            except (ValueError, OSError) as exc:
+                raise PipelineError(f"thermal images: {exc}") from exc
+            metrics["thermal_stretch_c"] = [round(lo, 2), round(hi, 2)]
         path = out / "images.json"
         iset.save(path)
         write_json(out / "metrics.json", metrics)

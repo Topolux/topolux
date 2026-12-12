@@ -41,6 +41,7 @@ BASIC_LABELS = {
 SECTION_TITLES = {
     "project": "Project", "crs": "Coordinate system", "positions": "Camera positions", "gnss": "GNSS processing",
     "multispectral": "Multispectral",
+    "thermal": "Thermal",
     "control": "Ground control",
     "sfm": "Structure from motion", "georef": "Georeferencing", "adjust": "Bundle adjustment",
     "dense": "Dense matching", "dsm": "Surface model (DSM)", "dtm": "Terrain model (DTM)",
