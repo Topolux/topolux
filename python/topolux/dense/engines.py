@@ -40,10 +40,10 @@ class ColmapDense:
         ws = inp.workdir / "colmap_dense"
         ws.mkdir(parents=True, exist_ok=True)
         r = self.runner or ColmapRunner(inp.extra.get("colmap", self.colmap), inp.workdir / "colmap_dense.log")
-        if not r.has_cuda():
+        if not r.gpu_usable():
             raise ColmapError(
-                "COLMAP PatchMatch stereo needs a CUDA build of COLMAP; set dense.backend = \"sparse\" "
-                "to continue without a GPU"
+                "COLMAP PatchMatch stereo needs a CUDA build of COLMAP and an NVIDIA GPU; "
+                "set dense.backend = \"sparse\" to continue without a GPU"
             )
         r("image_undistorter",
           {"image_path": inp.image_dir, "input_path": inp.engine_model, "output_path": ws, "output_type": "COLMAP"},

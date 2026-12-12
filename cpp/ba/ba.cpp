@@ -429,18 +429,19 @@ class Solver {
     add_pose_priors(cost);
     double gmax = 0;
 #ifdef _OPENMP
-#pragma omp parallel reduction(+ : cost) reduction(max : gmax)
+#pragma omp parallel reduction(+ : cost)
 #endif
     {
       PointLin pl;
       std::vector<double> T;
+      double gmax_local = 0;  // max reductions need OpenMP 3.1; MSVC has 2.0
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, 64)
 #endif
       for (int64_t j = 0; j < P_; ++j) {
         linearize_point(j, pl, true);
         cost += pl.cost;
-        gmax = std::max(gmax, pl.gmax);
+        gmax_local = std::max(gmax_local, pl.gmax);
         const bool xf = !p_.point_free || p_.point_free[j];
         if (!xf || pl.touch.empty()) continue;
         double Vd[9], Vi[9];
@@ -475,6 +476,10 @@ class Solver {
           }
         }
       }
+#ifdef _OPENMP
+#pragma omp critical(topolux_gmax)
+#endif
+      gmax = std::max(gmax, gmax_local);
     }
     // damping, fixed or unobserved dimensions, right-hand side
     for (int64_t b = 0; b < N_ + C_; ++b) {

@@ -26,11 +26,11 @@ def pick_backend(name: str, colmap: str, engine_model) -> str:
     if engine_model is None:
         return "sparse"
     try:
-        if ColmapRunner(colmap).has_cuda():
+        if ColmapRunner(colmap).gpu_usable():
             return "colmap"
     except (ColmapError, OSError):
         pass
-    log.warning("COLMAP without CUDA: the dense cloud falls back to the sparse tie points")
+    log.warning("No CUDA build of COLMAP or no NVIDIA GPU: the dense cloud falls back to the sparse tie points")
     return "sparse"
 
 

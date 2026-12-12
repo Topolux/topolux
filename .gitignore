@@ -40,3 +40,4 @@ target/
 *.laz
 *.las
 *.ply
+.ca-bundle.crt

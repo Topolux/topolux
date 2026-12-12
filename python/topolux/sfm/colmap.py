@@ -38,11 +38,32 @@ class ColmapError(RuntimeError):
     pass
 
 
+_GPU_COUNT: int | None = None
+
+
+def nvidia_gpu_count() -> int:
+    """Number of NVIDIA GPUs that ``nvidia-smi -L`` lists (0 without a driver), cached."""
+    global _GPU_COUNT
+    if _GPU_COUNT is None:
+        exe = shutil.which("nvidia-smi")
+        n = 0
+        if exe:
+            try:
+                out = subprocess.run([exe, "-L"], capture_output=True, text=True, timeout=10).stdout
+                n = sum(1 for line in out.splitlines() if line.startswith("GPU"))
+            except (OSError, subprocess.SubprocessError):
+                n = 0
+        _GPU_COUNT = n
+    return _GPU_COUNT
+
+
 class ColmapRunner:
-    def __init__(self, exe: str = "colmap", log_path: Path | None = None, run: RunFn | None = None):
+    def __init__(self, exe: str = "colmap", log_path: Path | None = None, run: RunFn | None = None,
+                 gpus: Callable[[], int] | None = None):
         self.exe = exe
         self.log_path = Path(log_path) if log_path else None
         self._run = run or self._subprocess
+        self._gpus = gpus or nvidia_gpu_count
         self._help: dict[str, str] = {}
 
     def _subprocess(self, args: list[str], capture: bool) -> str:
@@ -100,6 +121,10 @@ class ColmapRunner:
         head = self.help("")
         return "with CUDA" in head and "without CUDA" not in head
 
+    def gpu_usable(self) -> bool:
+        """A CUDA build of COLMAP and at least one NVIDIA GPU on this machine."""
+        return self.has_cuda() and self._gpus() > 0
+
     def __call__(self, cmd: str, required: dict[str, object], optional: dict[tuple[str, ...], object] | None = None,
                  extra: dict[str, object] | None = None) -> None:
         args = [self.exe, cmd]
@@ -131,7 +156,7 @@ def _gpu(runner: ColmapRunner, setting: str) -> bool:
         return True
     if setting == "no":
         return False
-    return runner.has_cuda()
+    return runner.gpu_usable()
 
 
 def _prior_enu(images: list[ImageRecord]) -> np.ndarray | None:

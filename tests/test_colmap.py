@@ -1,6 +1,7 @@
 """COLMAP wrapper, without a real COLMAP: a fake runner records the calls."""
 
 import numpy as np
+import pytest
 from synthetic import BROWN, FakeSfm, make_scene  # noqa: E402
 from topolux.core.config import SfmSection
 from topolux.core.model import Camera, ImageRecord, ImageSet, PositionPrior
@@ -42,7 +43,8 @@ def test_pairs():
     assert sorted(map(tuple, p.tolist())) == [(0, 1), (2, 3)]
 
 
-def test_backend_calls(tmp_path):
+@pytest.mark.parametrize("gpus", [1, 0])
+def test_backend_calls(tmp_path, gpus):
     scene = make_scene(tmp_path / "s", 2, 2)
     FakeSfm.scene = scene
     iset = ImageSet({1: Camera(1, "PINHOLE", 320, 240, BROWN[:4])},
@@ -64,12 +66,12 @@ def test_backend_calls(tmp_path):
             write_model_txt(read_model_txt(src)[0] if False else truth, dst)
         return ""
 
-    res = ColmapBackend(ColmapRunner("colmap", run=run)).run(iset, tmp_path / "s/images", tmp_path / "w",
-                                                             SfmSection(), threads=3)
+    runner = ColmapRunner("colmap", run=run, gpus=lambda: gpus)
+    res = ColmapBackend(runner).run(iset, tmp_path / "s/images", tmp_path / "w", SfmSection(), threads=3)
     cmds = [c[1] for c in calls]
     assert cmds == ["feature_extractor", "matches_importer", "global_mapper", "model_converter"]
     fe = calls[0]
-    assert fe[fe.index("--FeatureExtraction.use_gpu") + 1] == "1"
+    assert fe[fe.index("--FeatureExtraction.use_gpu") + 1] == str(gpus)  # CUDA build, GPU only if present
     assert "--SiftExtraction.use_gpu" not in fe and "--ImageReader.camera_params" in fe
     assert res.info["pairing"] == "spatial" and res.info["mapper"] == "global_mapper"
     assert len(res.recon.poses) == 4
