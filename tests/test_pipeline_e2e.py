@@ -1,0 +1,98 @@
+"""End-to-end run on a synthetic survey with a fake SfM engine."""
+
+import json
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pyproj")
+
+import topolux  # noqa: E402
+from synthetic import CRS, E0, N0, FakeSfm, make_scene, terrain, texture  # noqa: E402
+from topolux.core.registry import SFM_BACKENDS  # noqa: E402
+from topolux.raster.geotiff import read_geotiff  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def survey(tmp_path_factory):
+    root = tmp_path_factory.mktemp("survey")
+    scene = make_scene(root)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    (root / "topolux.toml").write_text(f"""
+[project]
+name = "synthetic"
+images = "images"
+workdir = "out"
+[crs]
+target = "{CRS}"
+[positions]
+source = "file"
+file = "positions.csv"
+[control]
+file = "gcp.csv"
+observations = "gcp_obs.csv"
+[sfm]
+backend = "fake"
+[dsm]
+resolution = 0.5
+fill_iterations = 8
+[ortho]
+resolution = 0.1
+image_scale = 1.0
+[compute]
+threads = 2
+""")
+    project = topolux.Project(root)
+    ctx = project.run()
+    return root, scene, project, ctx
+
+
+def test_georef_accuracy(survey):
+    root, scene, project, ctx = survey
+    acc = json.loads(ctx.artifacts["accuracy"].read_text())
+    assert acc["method"] == "both"
+    assert acc["target_crs"] == CRS
+    assert acc["cp_stats"]["n"] == 2
+    assert acc["cp_stats"]["rmse_xyz"] < 0.01
+    assert acc["camera_positions"]["rmse_xyz"] < 0.02
+    assert acc["scale"] == pytest.approx(1 / 0.13, rel=1e-4)
+
+
+def test_dsm_matches_terrain(survey):
+    root, scene, project, ctx = survey
+    dsm, geo = read_geotiff(ctx.artifacts["dsm"])
+    assert geo.crs == CRS and geo.res == 0.5
+    rows, cols = np.nonzero(dsm > -9000)
+    x = geo.x_left + (cols + 0.5) * geo.res - E0
+    y = geo.y_top - (rows + 0.5) * geo.res - N0
+    inner = (x > 2) & (x < 26) & (y > 2) & (y < 26)
+    err = dsm[rows[inner], cols[inner]] - terrain(x[inner], y[inner])
+    assert inner.sum() > 1000
+    assert np.median(np.abs(err)) < 0.1
+
+
+def test_ortho_colours(survey):
+    root, scene, project, ctx = survey
+    rgba, geo = read_geotiff(ctx.artifacts["ortho"])
+    assert rgba.shape[2] == 4 and geo.res == 0.1
+    rows, cols = np.nonzero(rgba[:, :, 3] == 255)
+    x = geo.x_left + (cols + 0.5) * geo.res - E0
+    y = geo.y_top - (rows + 0.5) * geo.res - N0
+    inner = (x > 4) & (x < 24) & (y > 4) & (y < 24)
+    assert inner.mean() > 0.2
+    diff = np.abs(rgba[rows[inner], cols[inner], :3].astype(float) - texture(x[inner], y[inner]))
+    assert np.median(diff) < 25
+
+
+def test_report_and_cache(survey):
+    root, scene, project, ctx = survey
+    html = ctx.artifacts["report"].read_text()
+    assert "Check points" in html and "synthetic" in html
+    st = {r["stage"]: r for r in project.status()}
+    assert all(st[s]["done"] for s in ("import", "control", "sfm", "georef", "dense", "dsm", "ortho", "report"))
+    # second run is fully cached
+    before = json.loads((root / "out" / "manifest.json").read_text())["stages"]["sfm"]["finished"]
+    project.run()
+    after = json.loads((root / "out" / "manifest.json").read_text())["stages"]["sfm"]["finished"]
+    assert before == after
