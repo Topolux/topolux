@@ -1,0 +1,150 @@
+name: Installers
+
+# Builds the ready-to-run packages that need no Python: a setup program for
+# Windows, a tar.gz with an install script for Linux and a disk image for macOS.
+# Each one is tried before it is kept: version, doctor, the window, and a small
+# sample project from photos to outputs. On a v* tag they go on the release.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths:
+      - "packaging/**"
+      - ".github/workflows/installers.yml"
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/installers.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: Linux
+            os: ubuntu-22.04  # older glibc, so the package runs on more distributions
+          - name: macOS
+            os: macos-14      # Apple silicon
+    defaults:
+      run:
+        shell: bash
+    env:
+      TOPOLUX_NO_DOWNLOAD: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Version
+        run: echo "VERSION=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")" >> "$GITHUB_ENV"
+
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libxcb-cursor0
+
+      - name: OpenMP (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libomp
+          echo "OpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+
+      - name: Build and install Topolux
+        run: |
+          python -m pip install --upgrade pip build pyinstaller
+          python -m build --wheel --outdir wheelraw
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python -m pip install delvewheel
+            delvewheel repair -w wheelhouse wheelraw/*.whl  # bundles the OpenMP runtime
+          else
+            mkdir -p wheelhouse && cp wheelraw/*.whl wheelhouse/
+          fi
+          python -m pip install "$(ls wheelhouse/*.whl)[geo,gui]"
+
+      - name: Bundle with PyInstaller
+        run: |
+          python packaging/make_icons.py
+          pyinstaller packaging/topolux.spec --noconfirm --workpath build/pyinstaller --distpath dist
+
+      - name: Try the bundle
+        run: |
+          BIN="$PWD/dist/topolux"
+          "$BIN/topolux" --version
+          "$BIN/topolux" doctor
+          "$BIN/topolux-gui" --self-test
+          cd "$RUNNER_TEMP"
+          "$BIN/topolux" sample demo --strips 3 --images-per-strip 4 --image-size 800x600
+          "$BIN/topolux" run -c demo
+          ls demo
+
+      - name: Windows setup program
+        if: runner.os == 'Windows'
+        env:
+          MSYS_NO_PATHCONV: "1"  # keep the /D and /VERYSILENT switches as they are
+        run: |
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$ISCC" ]; then choco install innosetup -y --no-progress; fi
+          "$ISCC" "/DAppVersion=$VERSION" packaging/windows/topolux.iss
+          SETUP="dist/Topolux-$VERSION-Windows-Setup.exe"
+          ls -la "$SETUP"
+          # install it silently for this user, then run the installed copy
+          "$SETUP" /VERYSILENT /SUPPRESSMSGBOXES /TASKS=addtopath
+          INST="$(cygpath -u "$LOCALAPPDATA")/Programs/Topolux"
+          "$INST/topolux.exe" --version
+          "$INST/topolux-gui.exe" --self-test
+
+      - name: Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          sh packaging/linux/make_tarball.sh "$VERSION"
+          T="$(mktemp -d)"
+          tar -xzf "dist/Topolux-$VERSION-Linux-x86_64.tar.gz" -C "$T"
+          HOME="$T/home" "$T/Topolux-$VERSION-Linux-x86_64/install.sh"
+          "$T/home/.local/bin/topolux" --version
+          "$T/home/.local/bin/topolux-gui" --self-test
+          HOME="$T/home" "$T/Topolux-$VERSION-Linux-x86_64/install.sh" --uninstall
+
+      - name: macOS disk image
+        if: runner.os == 'macOS'
+        run: |
+          dist/Topolux.app/Contents/MacOS/topolux --version
+          sh packaging/macos/make_dmg.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: topolux-${{ matrix.name }}
+          path: |
+            dist/Topolux-*-Setup.exe
+            dist/Topolux-*.tar.gz
+            dist/Topolux-*.dmg
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp packaging/linux/install.sh installers/install.sh
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file /dev/null
+          gh release upload "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --clobber
