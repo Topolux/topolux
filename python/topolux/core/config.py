@@ -130,7 +130,12 @@ class ControlSection(_Section):
 
 class SfmSection(_Section):
     backend: str = "colmap"
-    colmap: str = "colmap"  # COLMAP executable
+    # COLMAP program: "colmap" finds it (PATH, the copy Topolux downloaded, C:\COLMAP, ...);
+    # a path or folder picks one. With none found, SfM runs through pycolmap.
+    colmap: str = "colmap"
+    # Windows: download the official COLMAP build once when none is installed and an
+    # NVIDIA GPU is present (GPU matching and dense matching need it)
+    auto_download: bool = True
     mapper: Literal["global", "incremental"] = "global"
     camera_model: str = "OPENCV"
     single_camera: bool = False  # force one camera for all images

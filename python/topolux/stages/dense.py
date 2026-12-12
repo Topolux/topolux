@@ -13,7 +13,7 @@ from topolux.core.registry import DENSE_BACKENDS, STAGES
 from topolux.dense.base import DenseInput
 from topolux.georef.helmert import Similarity
 from topolux.io.pointcloud import write_las, write_ply
-from topolux.sfm.colmap import ColmapError, ColmapRunner
+from topolux.sfm.colmap import ColmapError, colmap_runner
 from topolux.sfm.colmap_model import write_model_txt
 from topolux.stages._util import image_root, read_json, write_json
 
@@ -26,7 +26,7 @@ def pick_backend(name: str, colmap: str, engine_model) -> str:
     if engine_model is None:
         return "sparse"
     try:
-        if ColmapRunner(colmap).gpu_usable():
+        if colmap_runner(colmap, auto_download=False).gpu_usable():
             return "colmap"
     except (ColmapError, OSError):
         pass

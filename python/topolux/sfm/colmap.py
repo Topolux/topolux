@@ -1,4 +1,4 @@
-"""COLMAP engine wrapper (command-line interface).
+"""COLMAP engine wrapper (command-line interface, or pycolmap when no program is installed).
 
 COLMAP option names changed between releases (for example
 ``SiftExtraction.use_gpu`` became ``FeatureExtraction.use_gpu``). The
@@ -199,7 +199,7 @@ class ColmapBackend:
     def run(self, images: ImageSet, image_dir: Path, workdir: Path, cfg: SfmSection, threads: int) -> SfmResult:
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
-        r = self.runner or ColmapRunner(cfg.colmap, workdir / "colmap.log")
+        r = self.runner or colmap_runner(cfg.colmap, workdir / "colmap.log", auto_download=cfg.auto_download)
         db = workdir / "database.db"
         for p in (db, workdir / "database.db-wal", workdir / "database.db-shm"):
             p.unlink(missing_ok=True)
@@ -270,7 +270,7 @@ class ColmapBackend:
         model, names = read_model_txt(txt)
         recon = remap_to_imageset(model, names, images)
         return SfmResult(recon, {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,
-                                 "mapper": mapper, "gpu": use_gpu})
+                                 "mapper": mapper, "gpu": use_gpu, "colmap": str(r.exe)})
 
 
 def _largest_model(sparse: Path) -> Path:
@@ -285,3 +285,51 @@ def _largest_model(sparse: Path) -> Path:
         return f.stat().st_size
 
     return max(cands, key=size)
+
+
+def colmap_runner(configured: str = "colmap", log_path: Path | None = None, *, auto_download: bool = True,
+                  progress: Callable[[int, int | None], None] | None = None):
+    """The runner for COLMAP steps on this computer.
+
+    Uses the COLMAP program when one is found (see :mod:`topolux.sfm.locate`).
+    On 64-bit Windows with an NVIDIA GPU and no COLMAP yet, it first
+    downloads the official CUDA build once (``auto_download``), because
+    the GPU makes matching much faster and enables dense matching.
+    Otherwise it falls back to pycolmap, which installs with Topolux.
+    """
+    from topolux.sfm import install, locate, pycolmap_runner
+
+    loc = locate.find_colmap(configured)
+    if loc is None and auto_download and _should_download():
+        try:
+            install.install_colmap(progress=progress or _report_download)
+        except install.InstallError as exc:
+            log.warning("COLMAP download failed (%s); %s", exc,
+                        "using pycolmap" if pycolmap_runner.available() else "no COLMAP to use")
+        loc = locate.find_colmap(configured)
+    if loc is not None:
+        return ColmapRunner(loc.path, log_path)
+    if pycolmap_runner.available():
+        log.info("No COLMAP program found; running COLMAP through pycolmap")
+        return pycolmap_runner.PycolmapRunner(log_path)
+    raise ColmapError(f"COLMAP was not found and pycolmap is not installed; {install.manual_hint()}")
+
+
+def _should_download() -> bool:
+    import os
+
+    from topolux.sfm import install, pycolmap_runner
+
+    if os.environ.get("TOPOLUX_NO_DOWNLOAD", "").strip() not in ("", "0"):
+        return False
+    if not install.can_download():
+        return False
+    return nvidia_gpu_count() > 0 or not pycolmap_runner.available()
+
+
+def _report_download(done: int, total: int | None) -> None:
+    mb = done / 1e6
+    if total:
+        report_progress(done / total, f"Downloading COLMAP: {mb:.0f} of {total / 1e6:.0f} MB")
+    else:
+        report_progress(None, f"Downloading COLMAP: {mb:.0f} MB")

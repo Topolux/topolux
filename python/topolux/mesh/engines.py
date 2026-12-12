@@ -18,7 +18,7 @@ from topolux.core.registry import MESH_BACKENDS
 from topolux.mesh.from_dsm import mesh_from_dsm
 from topolux.mesh.mesh import Mesh, read_ply
 from topolux.raster.grid import GridSpec
-from topolux.sfm.colmap import ColmapError, ColmapRunner
+from topolux.sfm.colmap import ColmapError, ColmapRunner, colmap_runner
 
 log = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class ColmapPoisson:
         ws.mkdir(parents=True, exist_ok=True)
         src, dst = ws / "oriented.ply", ws / "poisson.ply"
         write_oriented_ply(src, inp.cloud, dsm_normals(inp.cloud, inp.dsm, inp.spec), inp.colors)
-        r = self.runner or ColmapRunner(inp.extra.get("colmap", "colmap"), ws / "poisson.log")
+        r = self.runner or colmap_runner(inp.extra.get("colmap", "colmap"), ws / "poisson.log", auto_download=False)
         r("poisson_mesher", {"input_path": src, "output_path": dst},
           {("PoissonMeshing.depth",): cfg.poisson_depth, ("PoissonMeshing.trim",): cfg.poisson_trim,
            ("PoissonMeshing.num_threads",): inp.threads})
