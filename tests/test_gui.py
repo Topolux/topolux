@@ -20,6 +20,10 @@ def test_field_specs_cover_config():
     assert "auto" in F.plugin_choices(by_key["dense.backend"])
     assert "GSD" in by_key["dsm.resolution"].help or "ground sampling" in by_key["dsm.resolution"].help
     assert all(f"{a}.{b}" in by_key for a, b in F.BASIC)
+    up = by_key["adjust.use_positions"]  # bool | "auto" becomes a choice
+    assert up.kind == "choice" and up.choices == ("auto", "true", "false")
+    assert F.with_value(Config(), up.key, "false").adjust.use_positions is False
+    assert F.to_text(up, True) == "true"
 
 
 def test_values_roundtrip_and_validation(tmp_path):

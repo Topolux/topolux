@@ -105,6 +105,12 @@ def _comments(model) -> dict[str, str]:
     return out
 
 
+def _bool_or_literal(tp) -> bool:
+    args = typing.get_args(tp)
+    return (len(args) >= 2 and bool in args
+            and all(a is bool or typing.get_origin(a) is Literal for a in args))
+
+
 def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
     """Field specs per section, in the order of the config classes."""
     out: dict[str, list[FieldSpec]] = {}
@@ -124,6 +130,10 @@ def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
                 spec.kind = "plugin"
             elif typing.get_origin(tp) is Literal:
                 spec.kind, spec.choices = "choice", tuple(str(a) for a in typing.get_args(tp))
+            elif _bool_or_literal(tp):  # e.g. bool | Literal["auto"]
+                lits = [str(a) for t in typing.get_args(tp) if typing.get_origin(t) is Literal
+                        for a in typing.get_args(t)]
+                spec.kind, spec.choices = "choice", (*lits, "true", "false")
             elif tp is bool:
                 spec.kind = "bool"
             elif tp is int:
@@ -167,6 +177,8 @@ def to_text(spec: FieldSpec, value) -> str:
         return ""
     if spec.kind == "list":
         return ", ".join(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if isinstance(value, Path):
         return value.as_posix()
     return str(value)

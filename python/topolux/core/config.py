@@ -85,7 +85,10 @@ class AdjustSection(_Section):
     # intrinsics to refine: fx fy cx cy k1 k2 p1 p2 k3, or groups f, pp,
     # radial, tangential, all, none
     refine_intrinsics: list[str] = Field(default_factory=lambda: ["f", "pp", "k1", "k2", "k3", "p1", "p2"])
-    use_positions: bool = True  # camera positions (GNSS/RTK) as weighted constraints
+    # camera positions (GNSS/RTK) as weighted constraints: true, false or
+    # "auto" (left out when three or more GCPs are measured and the positions
+    # are not RTK/PPK grade, because GNSS height offsets bend the model)
+    use_positions: bool | Literal["auto"] = "auto"
     observation_sigma_px: float = 1.0  # tie point measurement sigma
     gcp_sigma_px: float = 0.5  # GCP image measurement sigma
     huber: float = 2.0  # robust loss threshold in sigma units; 0 = plain least squares

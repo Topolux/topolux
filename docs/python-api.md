@@ -1,0 +1,40 @@
+# Python API
+
+```python
+import topolux
+
+project = topolux.Project("survey")        # folder or topolux.toml
+ctx = project.run()                        # whole pipeline, cached
+print(ctx.artifacts["dsm"], ctx.metrics["adjust"])
+project.run(["ortho"], force=["ortho"])    # one stage again
+```
+
+`Project.create(directory, crs="EPSG:5254")` writes a starter project.
+`project.config` is the validated configuration (pydantic); change it and
+call `project.save()` to write `topolux.toml`.
+
+## Background runs
+
+```python
+job = project.start()                      # runs in a thread
+for ev in job.events():                    # until the run ends
+    print(ev.kind, ev.stage, ev.fraction, ev.message)
+ctx = job.result()                         # raises the run's error, if any
+```
+
+`job.cancel()` stops the run at the next progress point of the running
+stage; finished stages stay cached. `job.poll()` returns the events so far
+without waiting, which suits a GUI timer. `job.stage_fraction` holds the
+progress of each stage.
+
+Event kinds: `run_start` (data `stages`), `stage_skip` (message `disabled`
+or `up to date`), `stage_start`, `stage_progress`, `stage_done` (data
+`seconds` and `metrics`), `stage_error`, `cancelled` and `run_done`. Events
+are also appended to `topolux_out/events.jsonl`.
+
+## Lower level
+
+The building blocks work on their own: `topolux.ba.adjust` (bundle
+adjustment), `topolux.raster` (DSM, ortho, GeoTIFF), `topolux.mesh` (meshes,
+texture atlas, PLY and OBJ) and `topolux.accel` (compiled kernels with NumPy
+fallbacks).

@@ -176,3 +176,30 @@ def test_adjust_stage_improves_accuracy(perturbed_survey):
     cam = after["intrinsics"][0]
     assert cam["after"]["fx"] == pytest.approx(260.0, rel=0.003)
     assert cam["model"] == "OPENCV"
+
+
+def test_positions_auto(perturbed_survey):
+    import dataclasses
+
+    from topolux.ba.adjust import positions_auto
+    from topolux.core.model import ControlSet, Reconstruction
+
+    ctx = perturbed_survey
+    recon = Reconstruction.load(ctx.artifacts["georef"])
+    control = ControlSet.load(ctx.artifacts["control"])
+    n_gcp = sum(p.role == "gcp" for p in control.points.values())
+    assert n_gcp >= 3
+    used, why = positions_auto(recon, control)
+    assert used and "RTK" in why  # the survey's positions are RTK grade
+    for im in recon.images.values():  # consumer GNSS
+        im.prior = dataclasses.replace(im.prior, sigma=(2.0, 2.0, 3.0))
+    used, why = positions_auto(recon, control)
+    assert not used and "GCPs" in why
+    assert positions_auto(recon, None)[0]
+    # the report still compares the adjusted cameras with the left-out positions
+    from topolux.ba import AdjustSettings, adjust
+
+    res = adjust(recon, control, AdjustSettings(refine_intrinsics=("f", "pp", "k1", "k2")))
+    assert res.report["positions"]["used"] is False
+    assert res.report["camera_positions"]["n"] == len(recon.poses)
+    assert res.report["cp_stats"]["rmse_xyz"] < 0.03

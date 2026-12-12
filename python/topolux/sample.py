@@ -317,7 +317,8 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
             poses.append(R)
     gnss = np.array(spec.gnss_bias) + rng.normal(0, 1, (len(centers), 3)) * [
         spec.gnss_noise_h, spec.gnss_noise_h, spec.gnss_noise_v]
-    utm = np.array([[ORIGIN[0] + c[0], ORIGIN[1] + c[1], c[2]] for c in centers]) + gnss
+    true_utm = np.array([[ORIGIN[0] + c[0], ORIGIN[1] + c[1], c[2]] for c in centers])
+    utm = true_utm + gnss
     llh = transform(utm, CRS, "EPSG:4979")
     obs = []
 
@@ -356,7 +357,7 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     # truth: camera centres and a DSM in the target CRS
     with open(root / "truth" / "cameras.csv", "w") as ft:
         ft.write("image,x,y,z\n")
-        for name, (E, N, h) in zip(names, utm):
+        for name, (E, N, h) in zip(names, true_utm):
             ft.write(f"{name},{E:.4f},{N:.4f},{h:.4f}\n")
     tres = max(0.1, 2 * spec.gsd)
     tx = np.arange(extent[0], extent[2], tres) + tres / 2

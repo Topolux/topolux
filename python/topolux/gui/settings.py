@@ -96,7 +96,7 @@ class FieldEditor(QWidget):
             if self.spec.kind == "bool":
                 self.w.setChecked(bool(value))
             elif isinstance(self.w, QComboBox):
-                text = AUTO if value is None else str(value)
+                text = AUTO if value is None else F.to_text(self.spec, value)
                 if self.w.findText(text) < 0:
                     self.w.addItem(text)
                 self.w.setCurrentText(text)
