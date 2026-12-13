@@ -16,3 +16,8 @@ pycolmap is installed from PyPI as a dependency. On Windows, Topolux can
 download the official COLMAP release build from the COLMAP GitHub releases
 into the user's data folder; that build carries its own license files,
 including those of its bundled libraries.
+
+Natural Earth
+The coastlines and country borders drawn in the coordinate system picker
+(python/topolux/gui/assets/world_outlines.npz) come from Natural Earth
+1:50m data, which is in the public domain (https://www.naturalearthdata.com).

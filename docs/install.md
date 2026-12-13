@@ -6,6 +6,33 @@ Topolux needs Python 3.10 or newer. Structure from Motion runs in
 so SfM works right after installing with nothing else to set up. See
 [COLMAP](#colmap) for the GPU build.
 
+## Installers (no Python needed)
+
+Each [release](https://github.com/Topolux/topolux/releases) has ready-to-run
+packages that bring everything with them, COLMAP included:
+
+- **Windows:** download `Topolux-<version>-Windows-Setup.exe` and run it. It
+  installs for your user without administrator rights and adds Topolux to the
+  Start menu. Tick "Add the topolux command to the PATH" to use the command line
+  too. Windows SmartScreen may warn that the publisher is unknown; choose
+  **More info**, then **Run anyway**.
+- **Linux (x86_64):** one line in a terminal installs the latest release for
+  your user and adds it to the applications menu:
+
+  ```
+  curl -fsSL https://github.com/Topolux/topolux/releases/latest/download/install.sh | sh
+  ```
+
+  Or download `Topolux-<version>-Linux-x86_64.tar.gz`, unpack it and run
+  `./install.sh`. `install.sh --uninstall` removes it. If the window does not
+  open on Debian or Ubuntu, install `libxcb-cursor0` and `libegl1`.
+- **macOS (Apple silicon, macOS 14 or newer):** open
+  `Topolux-<version>-macOS-arm64.dmg` and drag Topolux to Applications. The app
+  is not signed by Apple yet, so the first time macOS refuses to open it: go to
+  **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+The command line is in the same package: `topolux` next to `topolux-gui`.
+
 ## Prebuilt wheels
 
 Wheels for Linux (x86_64), Windows (AMD64) and macOS (Apple silicon) are

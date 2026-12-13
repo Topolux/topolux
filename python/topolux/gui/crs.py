@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -150,8 +152,27 @@ def describe(code: str | None) -> str:
     return code if len(code) < 60 else code[:57] + "…"
 
 
+@lru_cache(maxsize=1)
+def world_outlines():
+    """Coastlines and land borders (Natural Earth 1:50m) as lists of (n, 2) lon/lat arrays."""
+    path = Path(__file__).with_name("assets") / "world_outlines.npz"
+    if not path.exists():
+        return [], []
+    data = np.load(path)
+
+    def unpack(deltas, counts):
+        lines, i = [], 0
+        for n in counts:
+            a = np.cumsum(deltas[i : i + n].astype(np.int32), axis=0) / 100.0
+            lines.append((a, a[:, 0].min(), a[:, 0].max(), a[:, 1].min(), a[:, 1].max()))
+            i += n
+        return lines
+
+    return unpack(data["coast"], data["coast_n"]), unpack(data["border"], data["border_n"])
+
+
 class AreaMap(QWidget):
-    """World outline grid with the area of use of a system and the photo location."""
+    """World map (coastlines and borders) with the area of use of a system and the photo location."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -200,6 +221,25 @@ class AreaMap(QWidget):
             _, b = pt(0, lat)
             p.drawLine(int(box.left()), int(b), int(box.right()), int(b))
             lat += step
+        coast, border = world_outlines()
+        sx = box.width() / (x1 - x0)
+        sy = box.height() / (y1 - y0)
+        for lines, alpha, width in ((border, 110, 0.8), (coast, 230, 1.1)):
+            col = QColor(c.muted)
+            col.setAlpha(alpha)
+            pen = QPen(col, width)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            for shift in (-360.0, 0.0, 360.0):  # views that cross the antimeridian
+                if x1 < -180 + shift or x0 > 180 + shift:
+                    continue
+                for a, lo0, lo1, la0, la1 in lines:
+                    if lo1 + shift < x0 or lo0 + shift > x1 or la1 < y0 or la0 > y1:
+                        continue
+                    xs = box.left() + (a[:, 0] + shift - x0) * sx
+                    ys = box.bottom() - (a[:, 1] - y0) * sy
+                    p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in zip(xs, ys)]))
         if self.bounds:
             west, s, east, n = self.bounds
             if east < west:

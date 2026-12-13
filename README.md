@@ -63,6 +63,16 @@ observations in 5.7 s.
 
 ## Install
 
+The easiest way: download the package for your system from the
+[releases page](https://github.com/Topolux/topolux/releases) and run it. It
+needs no Python and brings everything with it.
+
+- **Windows:** `Topolux-<version>-Windows-Setup.exe`, then Topolux is in the Start menu.
+- **Linux:** `curl -fsSL https://github.com/Topolux/topolux/releases/latest/download/install.sh | sh`
+- **macOS (Apple silicon):** `Topolux-<version>-macOS-arm64.dmg`, drag Topolux to Applications.
+
+With Python:
+
 ```
 pip install "topolux-1.4.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
