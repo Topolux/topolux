@@ -20,18 +20,45 @@ from topolux.stages._util import file_signature, image_root, read_json, write_js
 log = logging.getLogger(__name__)
 
 
-def pick_backend(name: str, colmap: str, engine_model) -> str:
+NADIR_SHARE = 0.8  # share of near-vertical images that makes a block a nadir survey
+
+
+def pick_backend(name: str, colmap: str, engine_model, recon: Reconstruction | None = None,
+                 preset: str = "balanced") -> str:
+    """Dense engine for ``backend = "auto"``.
+
+    Nadir surveys use semi-global matching (``sgm``): it runs on the CPU and
+    takes minutes where PatchMatch takes most of an hour. The ``quality``
+    preset and other blocks (oblique, close range) use COLMAP PatchMatch when
+    COLMAP has CUDA, and SGM otherwise. Without tie points the sparse cloud
+    is all there is.
+    """
     if name != "auto":
         return name
-    if engine_model is None:
-        return "sparse"
-    try:
-        if colmap_runner(colmap, auto_download=False).gpu_usable():
-            return "colmap"
-    except (ColmapError, OSError):
-        pass
-    log.warning("No CUDA build of COLMAP or no NVIDIA GPU: the dense cloud falls back to the sparse tie points")
+    from topolux.dense.sgm import nadir_share
+
+    have_points = recon is None or (len(recon.points) > 0 and len(recon.poses) >= 2)
+    if recon is not None and have_points and preset != "quality" and nadir_share(recon) >= NADIR_SHARE:
+        return "sgm"
+    if engine_model is not None:
+        try:
+            if colmap_runner(colmap, auto_download=False).gpu_usable():
+                return "colmap"
+        except (ColmapError, OSError):
+            pass
+    if have_points and _has_opencv():
+        log.info("No CUDA build of COLMAP or no NVIDIA GPU: dense matching runs SGM on the CPU")
+        return "sgm"
+    log.warning("No tie points to match from: the dense cloud is the sparse tie points")
     return "sparse"
+
+
+def _has_opencv() -> bool:
+    try:
+        import cv2  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 @STAGES.register("dense")
@@ -58,8 +85,8 @@ class DenseStage(BaseStage):
         cfg = ctx.config
         out = ctx.stage_dir(self.name)
         (out / "work").mkdir(exist_ok=True)
-        inp, recon = build_input(cfg, ctx.artifacts, out / "work", ctx.threads)
-        name = pick_backend(cfg.dense.backend, cfg.sfm.colmap, inp.engine_model)
+        inp, recon = build_input(cfg, ctx.artifacts, out / "work", ctx.threads, {"progress": ctx.progress})
+        name = pick_backend(cfg.dense.backend, cfg.sfm.colmap, inp.engine_model, recon, cfg.dense.preset)
         engine = DENSE_BACKENDS.get(name)
         engine = engine() if isinstance(engine, type) else engine
         res = engine.run(inp, cfg.dense)

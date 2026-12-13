@@ -326,3 +326,90 @@ def voxel_features(keys, bits, cnt, s1, s2, sv=None):
     feat[few, 1:4] = (0.0, 0.0, 1.0)
     feat[:, 4] = 1.0 - np.abs(normal[:, 2])
     return feat, normal, (nsv / ncnt if sv is not None else None)
+
+
+class VoxelFusion:
+    """Voxel fusion of the depth maps of many stereo pairs (twin of the C++ ``VoxelFusion``).
+
+    Each pair adds its points. A voxel keeps the sum of its points and colours,
+    the number of points and the number of pairs with a point in it. ``result``
+    returns the mean point of every voxel that at least ``min_support`` pairs
+    support, counting the pairs of the voxels just above and below too.
+    """
+
+    BITS = 21
+
+    def __init__(self, ox: float, oy: float, oz: float, cell: float):
+        self.origin = np.array([ox, oy, oz], np.float64)
+        self.cell = float(cell)
+        self.parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+
+    @property
+    def pairs(self) -> int:
+        return len(self.parts)
+
+    @property
+    def voxels(self) -> int:
+        if not self.parts:
+            return 0
+        return int(len(np.unique(np.concatenate([p[0] for p in self.parts]))))
+
+    def _keys(self, xyz):
+        f = np.floor((xyz - self.origin) / self.cell)
+        lim = (1 << self.BITS) - 1
+        ok = np.all((f >= 0) & (f <= lim), axis=1)
+        ijk = f[ok].astype(np.int64)
+        return (ijk[:, 0] << (2 * self.BITS)) | (ijk[:, 1] << self.BITS) | ijk[:, 2], ok
+
+    def add_points(self, xyz, rgb) -> int:
+        xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
+        rgb = np.asarray(rgb).reshape(-1, 3)
+        keys, ok = self._keys(xyz)
+        xyz, rgb = xyz[ok], rgb[ok].astype(np.float64)
+        uk, inv, cnt = np.unique(keys, return_inverse=True, return_counts=True)
+        n = len(uk)
+        sx = np.stack([np.bincount(inv, xyz[:, c], n) for c in range(3)], 1)
+        sc = np.stack([np.bincount(inv, rgb[:, c], n) for c in range(3)], 1)
+        self.parts.append((uk, sx, sc, cnt))
+        return int(len(ok))
+
+    def add_disparity(self, disp, rgb, vertical, intr, M, b) -> int:
+        """Triangulate a disparity map (NaN = no match) and add its points as one pair.
+
+        ``intr`` is (fx, fy, cx, cy, dc, tf) of the rectified left camera, with
+        ``dc`` = c_left - c_right along the disparity axis and ``tf`` = -f *
+        baseline; ``M`` and ``b`` take rectified left coordinates to the world.
+        """
+        fx, fy, cx, cy, dc, tf = (float(v) for v in intr)
+        rows, cols = np.nonzero(np.isfinite(disp))
+        den = disp[rows, cols].astype(np.float64) - dc
+        good = den > 1e-3
+        rows, cols, den = rows[good], cols[good], den[good]
+        z = -tf / den
+        Xr = np.stack([(cols - cx) / fx * z, (rows - cy) / fy * z, z], 1)
+        X = Xr @ np.asarray(M, np.float64).T + np.asarray(b, np.float64)
+        n = self.add_points(X, rgb[rows, cols])
+        return n
+
+    def result(self, min_support: int):
+        if not self.parts:
+            return np.zeros((0, 3)), np.zeros((0, 3), np.uint8), np.zeros(0, np.int32)
+        keys = np.concatenate([p[0] for p in self.parts])
+        uk, inv = np.unique(keys, return_inverse=True)
+        n = len(uk)
+        sx = np.stack([np.bincount(inv, np.concatenate([p[1][:, c] for p in self.parts]), n) for c in range(3)], 1)
+        sc = np.stack([np.bincount(inv, np.concatenate([p[2][:, c] for p in self.parts]), n) for c in range(3)], 1)
+        cnt = np.bincount(inv, np.concatenate([p[3] for p in self.parts]).astype(np.float64), n)
+        pairs = np.bincount(inv, minlength=n).astype(np.int64)
+        support = pairs.copy()
+        zmask = (1 << self.BITS) - 1
+        for dz in (-1, 1):
+            z = (uk & zmask) + dz
+            nk = (uk & ~zmask) | np.clip(z, 0, zmask)
+            j = np.minimum(np.searchsorted(uk, nk), n - 1)
+            hit = (z >= 0) & (z <= zmask) & (uk[j] == nk)
+            support[hit] += pairs[j[hit]]
+        keep = support >= min_support
+        xyz = sx[keep] / cnt[keep, None]
+        rgb = np.clip(np.floor(sc[keep] / cnt[keep, None] + 0.5), 0, 255).astype(np.uint8)
+        return xyz, rgb, support[keep].astype(np.int32)

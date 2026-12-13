@@ -150,3 +150,6 @@ def central_views(recon, names: list[str], n: int) -> list[str]:
     d = np.linalg.norm(c[:, :2] - np.median(c[:, :2], axis=0), axis=1)
     pick = set(np.argsort(d)[:n].tolist())
     return [x for k, x in enumerate(have) if k in pick]
+
+
+from topolux.dense import sgm as _sgm  # noqa: E402,F401  (registers the SGM engine)

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.0
+
+Fast dense matching for nadir surveys, without a GPU.
+
+- New dense engine `sgm`: semi-global matching of image pairs on all CPU
+  cores. Each image is matched with the neighbours it shares the most tie
+  points with at a useful angle; pairs are rectified (vertical baselines
+  and strips flown the other way included), the search range comes from the
+  tie points, and OpenCV's SGBM matches with a left-right check, uniqueness
+  test and speckle filter. Borders outside the images are cleared.
+- Voxel fusion of all pairs in the compiled core (NumPy fallback): one mean
+  point per voxel, kept when enough pairs agree. New keys
+  `pairs_per_image` and `min_pairs`.
+- `backend = "auto"` now uses SGM for nadir blocks with the `fast` and
+  `balanced` presets, and for every block when COLMAP has no CUDA (before:
+  the sparse tie points). PatchMatch stays for the `quality` preset and for
+  oblique and close-range blocks on an NVIDIA GPU.
+- Dense progress shows the pair being matched; the report lists pairs,
+  voxels and the time of each step.
+
 ## 1.5.1
 
 - Windows: COLMAP and the other helper programs no longer open a console

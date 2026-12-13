@@ -2,6 +2,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <cmath>
 
@@ -15,6 +16,7 @@
 
 #include "../ba/ba.hpp"
 #include "../cloud/features.hpp"
+#include "../dense/fusion.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
 #include "../mesh/views.hpp"
@@ -275,6 +277,55 @@ static bool py_has_openmp() {
 #endif
 }
 
+template <typename T, size_t N>
+static nb::object to_numpy(std::vector<T>&& v) {
+  auto* buf = new std::vector<T>(std::move(v));
+  nb::capsule owner(buf, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+  size_t shape[2] = {buf->size() / N, N};
+  return nb::cast(nb::ndarray<nb::numpy, T>(buf->data(), N == 1 ? 1 : 2, shape, owner));
+}
+
+static int64_t py_fusion_add_disparity(topolux::VoxelFusion& f, CArray<const float, nb::ndim<2>> disp,
+                                       CArray<const uint8_t, nb::shape<-1, -1, 3>> rgb, int vertical,
+                                       CArray<const double, nb::shape<6>> intr,
+                                       CArray<const double, nb::shape<3, 3>> M,
+                                       CArray<const double, nb::shape<3>> b) {
+  if (rgb.shape(0) != disp.shape(0) || rgb.shape(1) != disp.shape(1))
+    throw std::invalid_argument("disparity and colour images differ in size");
+  topolux::Rectification r{};
+  r.vertical = vertical;
+  r.fx = intr.data()[0];
+  r.fy = intr.data()[1];
+  r.cx = intr.data()[2];
+  r.cy = intr.data()[3];
+  r.dc = intr.data()[4];
+  r.tf = intr.data()[5];
+  for (int i = 0; i < 9; ++i) r.M[i] = M.data()[i];
+  for (int i = 0; i < 3; ++i) r.b[i] = b.data()[i];
+  nb::gil_scoped_release release;
+  return f.add_disparity(disp.data(), static_cast<int64_t>(disp.shape(0)), static_cast<int64_t>(disp.shape(1)),
+                         rgb.data(), r);
+}
+
+static int64_t py_fusion_add_points(topolux::VoxelFusion& f, CArray<const double, nb::shape<-1, 3>> xyz,
+                                    CArray<const uint8_t, nb::shape<-1, 3>> rgb) {
+  if (xyz.shape(0) != rgb.shape(0)) throw std::invalid_argument("points and colours differ in length");
+  nb::gil_scoped_release release;
+  return f.add_points(xyz.data(), rgb.data(), static_cast<int64_t>(xyz.shape(0)));
+}
+
+static nb::tuple py_fusion_result(const topolux::VoxelFusion& f, int min_support) {
+  std::vector<double> xyz;
+  std::vector<uint8_t> rgb;
+  std::vector<int32_t> support;
+  {
+    nb::gil_scoped_release release;
+    f.result(min_support, xyz, rgb, support);
+  }
+  return nb::make_tuple(to_numpy<double, 3>(std::move(xyz)), to_numpy<uint8_t, 3>(std::move(rgb)),
+                        to_numpy<int32_t, 1>(std::move(support)));
+}
+
 NB_MODULE(_core, m) {
   m.doc() = "Topolux compiled core";
   m.def("rasterize", &py_rasterize, "xyz"_a, "x_left"_a, "y_top"_a, "res"_a, "nrows"_a, "ncols"_a,
@@ -298,6 +349,13 @@ NB_MODULE(_core, m) {
         "normal"_a, "mv"_a);
   m.def("face_views", &py_face_views, "V"_a, "F"_a, "brown"_a, "R"_a, "t"_a, "width"_a, "height"_a, "score"_a,
         "uv"_a, "buffer_scale"_a = 1.0, "depth_tol"_a = 0.01, "edge_margin"_a = 0.01);
+  nb::class_<topolux::VoxelFusion>(m, "VoxelFusion")
+      .def(nb::init<double, double, double, double>(), "ox"_a, "oy"_a, "oz"_a, "cell"_a)
+      .def("add_disparity", &py_fusion_add_disparity, "disp"_a, "rgb"_a, "vertical"_a, "intr"_a, "M"_a, "b"_a)
+      .def("add_points", &py_fusion_add_points, "xyz"_a, "rgb"_a)
+      .def("result", &py_fusion_result, "min_support"_a)
+      .def_prop_ro("voxels", &topolux::VoxelFusion::voxels)
+      .def_prop_ro("pairs", &topolux::VoxelFusion::pairs);
   m.def("set_num_threads", &py_set_num_threads, "n"_a);
   m.def("has_openmp", &py_has_openmp);
 }

@@ -256,8 +256,9 @@ class AdjustSection(_Section):
 
 class DenseSection(_Section):
     enabled: bool = True
-    # "auto": COLMAP PatchMatch when COLMAP has CUDA, otherwise the sparse cloud;
-    # "colmap" (needs CUDA) or "sparse"
+    # "auto": semi-global matching for nadir surveys (CPU, fast); COLMAP PatchMatch for the
+    # quality preset and oblique or close-range blocks when COLMAP has CUDA, SGM otherwise;
+    # "sgm", "colmap" (needs CUDA) or "sparse"
     backend: str = "auto"
     # Speed against detail. Each preset sets the keys below that are left empty
     # (see docs/dense.md); a key that is set always wins over the preset.
@@ -275,6 +276,8 @@ class DenseSection(_Section):
     view_selection: bool | None = None  # compute depth maps only for the images needed to cover the area
     min_views: int | None = None  # view selection: depth maps that must see each tie point
     workers: int = 0  # PatchMatch jobs per GPU; 0 picks from the free GPU memory
+    pairs_per_image: int | None = None  # SGM: stereo partners per image (fast 1, balanced 2, quality 3)
+    min_pairs: int | None = None  # SGM: pairs that must agree on a point (fast 1, otherwise 2)
     reuse: bool = True  # keep finished depth maps when the settings did not change (resume)
 
 

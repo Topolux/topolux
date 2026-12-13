@@ -9,7 +9,7 @@ and for close-range work on the ground. It turns overlapping photos or videos
 into georeferenced point clouds, digital surface models (DSM), orthomosaics,
 textured 3D models and quality reports.
 
-**Status:** 1.5. The full pipeline runs from images to a bundle-adjusted,
+**Status:** 1.6. The full pipeline runs from images to a bundle-adjusted,
 georeferenced point cloud, DSM, DTM, true orthomosaic, textured mesh and HTML
 accuracy report, from the command line, Python or a desktop window.
 
@@ -24,7 +24,7 @@ accuracy report, from the command line, Python or a desktop window.
 | `sfm`     | Structure from Motion with COLMAP (global or incremental mapper). Image pairs come from the camera positions, so large blocks match fast. |
 | `georef`  | Robust 7-parameter transform (RANSAC on camera positions, weighted with GCPs) into the target CRS. Residuals for camera positions, GCPs and independent check points. |
 | `adjust`  | Own bundle adjustment in C++: self-calibration (focal length, principal point, radial and tangential distortion), camera positions (GNSS/RTK) and GCPs as weighted constraints, robust loss and outlier rounds. Check points stay independent. |
-| `dense`   | COLMAP PatchMatch stereo when COLMAP has CUDA; otherwise the sparse tie points. Writes PLY and LAS. |
+| `dense`   | Semi-global matching (SGM) on the CPU for nadir surveys, COLMAP PatchMatch stereo on the GPU for oblique and close-range blocks and the `quality` preset. Writes PLY and LAS. |
 | `dsm`     | Gridded surface heights with hole filling, as a tiled, compressed GeoTIFF. |
 | `dtm`     | Ground filter (SMRF) and terrain model under buildings and trees; ground-classified LAS. |
 | `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
@@ -81,7 +81,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.5.1-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.6.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -208,7 +208,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 5. **1.2 to 1.5:** COLMAP installed with Topolux, faster dense matching, a new desktop interface,
    close-range and terrestrial mode (any camera, phone photos and video,
    scale bars and coded targets, full 3D mesh).
-6. **Next:** own fast dense matching (SGM) for nadir flights.
+6. **1.6:** own fast dense matching (SGM) for nadir flights, on the CPU.
 
 ## Repository layout
 

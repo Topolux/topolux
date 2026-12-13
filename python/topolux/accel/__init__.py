@@ -136,3 +136,39 @@ def voxel_features(keys, bits, cnt, s1, s2, sv=None):
         _core.voxel_features(keys, int(bits), cnt, s1, s2, svv, feat, normal, mv)
         return feat, normal, (mv if sv is not None else None)
     return _numpy.voxel_features(keys, bits, cnt, s1, s2, sv)
+
+
+def voxel_fusion(origin, cell):
+    """Voxel fusion of stereo depth maps: see :class:`topolux.accel._numpy.VoxelFusion`."""
+    ox, oy, oz = (float(v) for v in origin)
+    if _use_native and hasattr(_core, "VoxelFusion"):
+        return _NativeFusion(_core.VoxelFusion(ox, oy, oz, float(cell)))
+    return _numpy.VoxelFusion(ox, oy, oz, cell)
+
+
+class _NativeFusion:
+    """Puts the arrays in the layout the compiled ``VoxelFusion`` takes."""
+
+    def __init__(self, impl):
+        self._f = impl
+
+    @property
+    def pairs(self) -> int:
+        return self._f.pairs
+
+    @property
+    def voxels(self) -> int:
+        return self._f.voxels
+
+    def add_points(self, xyz, rgb) -> int:
+        return self._f.add_points(np.ascontiguousarray(xyz, np.float64).reshape(-1, 3),
+                                  np.ascontiguousarray(rgb, np.uint8).reshape(-1, 3))
+
+    def add_disparity(self, disp, rgb, vertical, intr, M, b) -> int:
+        return self._f.add_disparity(np.ascontiguousarray(disp, np.float32), np.ascontiguousarray(rgb, np.uint8),
+                                     int(bool(vertical)), np.ascontiguousarray(intr, np.float64),
+                                     np.ascontiguousarray(M, np.float64), np.ascontiguousarray(b, np.float64))
+
+    def result(self, min_support: int):
+        xyz, rgb, support = self._f.result(int(min_support))
+        return np.asarray(xyz).reshape(-1, 3), np.asarray(rgb).reshape(-1, 3), np.asarray(support).reshape(-1)

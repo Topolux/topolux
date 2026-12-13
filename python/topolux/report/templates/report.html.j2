@@ -128,7 +128,7 @@ code { font-size:13px; }
   <tr><th>Reprojection error median / p95</th><td>{{ sfm.get('reprojection_px', {}).get('median') | num(2) }} / {{ sfm.get('reprojection_px', {}).get('p95') | num(2) }} px</td></tr>
   {% if metrics.get('frames') %}<tr><th>Video key frames</th><td>{{ metrics.frames.frames }} from {{ metrics.frames.videos }} videos</td></tr>{% endif %}
   {% if metrics.get('import', {}).get('converted') %}<tr><th>Converted photos</th><td>{{ metrics['import'].converted }} HEIC/HEIF or RAW</td></tr>{% endif %}
-  {% if metrics.get('dense') %}<tr><th>Dense points</th><td>{{ metrics.dense.points | num }} ({{ metrics.dense.engine }}){% if metrics.dense.get('masked_points') %}, {{ metrics.dense.masked_points | num }} removed by masks{% endif %}</td></tr>{% endif %}
+  {% if metrics.get('dense') %}<tr><th>Dense points</th><td>{{ metrics.dense.points | num }} ({{ metrics.dense.engine }}{% if metrics.dense.get('pairs') %}, {{ metrics.dense.pairs }} image pairs{% endif %}{% if metrics.dense.get('total_s') %}, {{ (metrics.dense.total_s / 60) | round(1) }} min{% endif %}){% if metrics.dense.get('masked_points') %}, {{ metrics.dense.masked_points | num }} removed by masks{% endif %}</td></tr>{% endif %}
   {% if dsm %}<tr><th>DSM</th><td>{{ dsm.cols }} x {{ dsm.rows }} at {{ dsm.resolution_m | num(3) }} m, {{ (dsm.valid_fraction * 100) | num(1) }} % filled, from {{ dsm.source }} cloud</td></tr>{% endif %}
 </table>
 
