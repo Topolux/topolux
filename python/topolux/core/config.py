@@ -16,18 +16,36 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from topolux.io.formats import IMAGE_EXTENSIONS
+
 
 class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ImageGroup(_Section):
+    """Images in one sub folder of ``project.images`` that need their own settings."""
+
+    folder: str  # sub folder, e.g. "ground" for phone photos next to "air" for drone images
+    positions: Literal["exif", "none"] = "exif"  # "none": ignore the GPS tags of these images
+
+
 class ProjectSection(_Section):
     name: str = "topolux-project"
+    # "aerial": drone or aircraft survey with DSM, DTM and orthomosaic.
+    # "closerange": terrestrial photogrammetry with any camera, indoors or outdoors, for buildings,
+    # rooms and objects: full 3D mesh, local frame with scale bars when there is no usable GPS
+    # (see docs/closerange.md). The mode changes the defaults of other sections.
+    mode: Literal["aerial", "closerange"] = "aerial"
     images: Path = Path("images")
     workdir: Path = Path("topolux_out")
-    image_extensions: list[str] = Field(default_factory=lambda: [".jpg", ".jpeg", ".tif", ".tiff", ".png"])
+    # JPEG, PNG and TIFF are read directly; HEIC/HEIF (phones) and RAW (DNG, CR2, NEF...) are converted once
+    image_extensions: list[str] = Field(default_factory=lambda: list(IMAGE_EXTENSIONS))
     recursive: bool = False
     image_list: Path | None = None  # text file of image names (relative to images) to use; default: all
+    # folder of masks: <image name>.png or <image stem>.png, black where the image is to be ignored
+    masks: Path | None = None
+    groups: list[ImageGroup] = Field(default_factory=list)  # sub folders with their own settings
 
 
 class CrsSection(_Section):
@@ -72,6 +90,58 @@ class GnssSection(_Section):
     sigma_h: float = 0.03  # 1-sigma floor of solved positions (m)
     sigma_v: float = 0.06
     max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an exposure
+
+
+class VideoSection(_Section):
+    """Video input: key frames of each file become images of the project."""
+
+    files: list[Path] = Field(default_factory=list)  # mp4, mov, ...; frames go to <images>/video_<name>
+    scan: bool = False  # also use the videos found in the image folder (on in close-range mode)
+    max_fps: float = 4.0  # frames per second examined
+    advance: float = 0.2  # new key frame once the view moved this fraction of the frame width
+    min_sharpness: float = 0.6  # frames sharper than this fraction of the local median are candidates
+    max_frames: int = 0  # per file; 0 = no limit
+    focal_35mm: float | None = None  # 35 mm equivalent focal length; default: from the file, else a guess
+    max_size: int = 0  # longest side of the saved frames in pixels; 0 = full size
+    jpeg_quality: int = 95
+
+    @field_validator("advance")
+    @classmethod
+    def _advance(cls, v):
+        if not 0 < v < 1:
+            raise ValueError("advance is a fraction of the frame width between 0 and 1")
+        return v
+
+
+class Distance(_Section):
+    a: str  # target or point name
+    b: str
+    length: float  # m
+    sigma: float = 0.001  # m
+    check: bool = False  # check distance: reported, not used for the scale
+
+    @field_validator("length")
+    @classmethod
+    def _positive(cls, v):
+        if v <= 0:
+            raise ValueError("length must be positive")
+        return v
+
+
+class ScaleSection(_Section):
+    """Scale and axes of a project without usable GPS or control points (close range)."""
+
+    observations: Path | None = None  # image measurements of target points: point, image, u, v
+    distances: list[Distance] = Field(default_factory=list)  # scale bars and known distances
+    # "aruco": find printed ArUco markers (needs opencv-python); marker 7 becomes point "T7"
+    targets: Literal["none", "aruco"] = "none"
+    dictionary: str = "DICT_4X4_50"  # ArUco dictionary of the printed markers
+    target_size: float | None = None  # m, printed marker side; every marker seen then scales the model
+    origin: str | None = None  # point at the origin of the local frame
+    x_axis: str | None = None  # point on the positive X axis
+    plane: str | None = None  # point in the XY plane on the positive Y side
+    # vertical axis when no axis points are given: "cameras" uses the up direction of the photos
+    up: Literal["cameras", "none"] = "cameras"
 
 
 class MultispectralSection(_Section):
@@ -141,10 +211,14 @@ class SfmSection(_Section):
     single_camera: bool = False  # force one camera for all images
     max_image_size: int = 3200
     max_num_features: int = 8192
-    pairing: Literal["spatial", "exhaustive", "sequential"] = "spatial"
+    # "auto": spatial for images with positions, exhaustive for small sets, image retrieval for large
+    # ones, sequential within video folders; "retrieval": each image with its most similar images
+    pairing: Literal["auto", "spatial", "exhaustive", "sequential", "retrieval"] = "spatial"
     neighbors: int = 20  # spatial pairing: neighbors per image
     max_pair_distance_m: float | None = None
     sequential_overlap: int = 10
+    retrieval_neighbors: int = 20  # retrieval: most similar images matched with each image
+    loop_closure: bool = True  # sequential: also match frames that look alike (revisits)
     use_gpu: Literal["auto", "yes", "no"] = "auto"
     extra_args: dict[str, dict[str, Any]] = Field(default_factory=dict)  # per COLMAP command
 
@@ -152,6 +226,9 @@ class SfmSection(_Section):
 class GeorefSection(_Section):
     # "auto": GCPs if at least 3 are measured, then camera positions.
     method: Literal["auto", "positions", "gcp", "both", "none"] = "auto"
+    # camera positions with "auto": used only when their noise is small against the size of the block
+    # (phone GPS indoors or around one object is left out); "use" or "ignore" decide it
+    positions: Literal["auto", "use", "ignore"] = "auto"
     ransac_threshold_m: float = 3.0
     ransac_iterations: int = 500
 
@@ -248,8 +325,8 @@ class OrthoSection(_Section):
 class MeshSection(_Section):
     # Surface mesh with a texture atlas from the original images.
     enabled: bool = True
-    # "dsm": 2.5D mesh of the DSM (fast, no overhangs); "colmap_poisson":
-    # screened Poisson surface of the dense cloud with COLMAP
+    # "dsm": 2.5D mesh of the DSM (fast, no overhangs); "poisson": full 3D screened Poisson
+    # surface of the dense cloud (walls, overhangs, objects); "colmap_poisson" is the old name
     backend: str = "dsm"
     max_faces: int = 1_000_000  # the DSM mesh is thinned to stay below this
     texture: Literal["views", "none"] = "views"
@@ -298,8 +375,21 @@ class ComputeSection(_Section):
         return v
 
 
+CLOSERANGE_DEFAULTS: dict[str, dict] = {
+    "sfm": {"pairing": "auto"},
+    "video": {"scan": True},
+    "dsm": {"enabled": False},
+    "dtm": {"enabled": False},
+    "classify": {"enabled": False},
+    "ortho": {"enabled": False},
+    "mesh": {"backend": "poisson"},
+}
+
+
 class Config(_Section):
     project: ProjectSection = Field(default_factory=ProjectSection)
+    video: VideoSection = Field(default_factory=VideoSection)
+    scale: ScaleSection = Field(default_factory=ScaleSection)
     crs: CrsSection = Field(default_factory=CrsSection)
     positions: PositionsSection = Field(default_factory=PositionsSection)
     gnss: GnssSection = Field(default_factory=GnssSection)
@@ -320,6 +410,26 @@ class Config(_Section):
     compute: ComputeSection = Field(default_factory=ComputeSection)
 
     base_dir: Path = Field(default=Path("."), exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _mode_defaults(cls, data):
+        """Close range mode: defaults of the other sections for terrestrial projects; set keys win."""
+        if not isinstance(data, dict):
+            return data
+        project = data.get("project")
+        mode = project.get("mode") if isinstance(project, dict) else getattr(project, "mode", None)
+        if mode != "closerange":
+            return data
+        data = dict(data)
+        for section, values in CLOSERANGE_DEFAULTS.items():
+            cur = data.get(section)
+            if cur is not None and not isinstance(cur, dict):
+                continue
+            merged = dict(values)
+            merged.update(cur or {})
+            data[section] = merged
+        return data
 
     @model_validator(mode="after")
     def _one_camera_kind(self):
@@ -424,6 +534,55 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
     return "\n".join(lines)
 
 
+def closerange_config_toml(images: str = "images", workdir: str = "topolux_out", videos=(), masks: str | None = None,
+                           name: str = "topolux-project") -> str:
+    """Text of a commented starter ``topolux.toml`` for a close-range (terrestrial) project."""
+    q = lambda s: '"' + str(s).replace("\\", "/") + '"'  # noqa: E731
+    lines = [
+        "[project]",
+        'mode = "closerange"   # any camera, indoor or outdoor, buildings and objects; full 3D mesh',
+        f"name = {q(name)}",
+        f"images = {q(images)}   # photos (JPEG, HEIC, DNG...) and videos (MP4, MOV) may be mixed",
+        f"workdir = {q(workdir)}",
+        f"masks = {q(masks)}" if masks else '# masks = "masks"   # <image>.png, black = ignore (background, turntable)',
+        "# groups = [{ folder = \"drone\" }, { folder = \"phone\", positions = \"none\" }]",
+        "",
+        "[video]",
+        "# videos in the image folder are used too; key frames are chosen by motion and sharpness",
+    ]
+    if videos:
+        lines.append("files = [" + ", ".join(q(v) for v in videos) + "]")
+    lines += [
+        "max_fps = 4.0",
+        "advance = 0.2   # new key frame after the view moved this fraction of the frame",
+        "# focal_35mm = 26   # when the video does not say",
+        "",
+        "[scale]",
+        "# scale bars or known distances (m); targets: printed ArUco markers",
+        '# targets = "aruco"',
+        "# target_size = 0.10   # marker side (m): every marker then sets the scale",
+        '# distances = [{ a = "T1", b = "T2", length = 1.000, sigma = 0.001 }]',
+        '# origin = "T1"',
+        '# x_axis = "T2"',
+        "",
+        "[georef]",
+        'positions = "auto"   # GPS of the photos is used only when it is good enough for the scene',
+        "",
+        "[dense]",
+        'backend = "auto"',
+        "",
+        "[mesh]",
+        'backend = "poisson"   # full 3D surface of the dense cloud',
+        "max_faces = 1000000",
+        'texture = "views"',
+        "",
+        "[compute]",
+        "threads = 0",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def _toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -437,6 +596,8 @@ def _toml_value(v) -> str:
         return repr(v)
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{_toml_key(k)} = {_toml_value(x)}" for k, x in v.items() if x is not None) + "}"
     s = str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
     return f'"{s}"'
 
@@ -459,11 +620,32 @@ def _toml_key(k: str) -> str:
 def dump_config(cfg: Config, full: bool = False) -> str:
     """TOML text of ``cfg``; only values that differ from the defaults unless ``full``.
 
+    Defaults are those of the project mode, so a close range project does not repeat them.
     Paths are written as given (relative paths stay relative to the project file).
     """
-    data = cfg.model_dump(mode="json", exclude_defaults=not full, exclude={"base_dir"})
+    data = cfg.model_dump(mode="json", exclude={"base_dir"})
+    if not full:
+        base = Config.model_validate({"project": {"mode": cfg.project.mode}}).model_dump(
+            mode="json", exclude={"base_dir"})
+        data = _changed(data, base)
+        data.setdefault("project", {})
+        if cfg.project.mode != "aerial":
+            data["project"] = {"mode": cfg.project.mode, **data["project"]}
     out: list[str] = []
     for section, values in data.items():
         if isinstance(values, dict) and (values or full):
             _toml_table(section, values, out)
     return "\n".join(out).rstrip() + "\n"
+
+
+def _changed(data: dict, base: dict) -> dict:
+    out = {}
+    for k, v in data.items():
+        b = base.get(k)
+        if isinstance(v, dict) and isinstance(b, dict):
+            sub = _changed(v, b)
+            if sub:
+                out[k] = sub
+        elif v != b:
+            out[k] = v
+    return out

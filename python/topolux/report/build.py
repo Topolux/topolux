@@ -63,8 +63,19 @@ def collect(ctx) -> dict:
         data["warnings"].append("Control points with fewer than two measurements: "
                                 + ", ".join(acc["control_not_triangulated"]))
     if m.get("dense", {}).get("engine") == "sparse":
-        data["warnings"].append("The DSM and orthomosaic use the sparse tie points; install a CUDA build of "
-                                "COLMAP for a dense cloud.")
+        what = "The DSM and orthomosaic use" if cfg.dsm.enabled else "The mesh uses"
+        data["warnings"].append(f"{what} the sparse tie points; install a CUDA build of COLMAP for a dense cloud.")
+    lf = acc.get("local_frame") or (acc if str(acc.get("method", "")).startswith("local") else {})
+    ignored = acc.get("positions_ignored") or lf.get("positions_ignored")
+    if ignored:
+        data["warnings"].append("The GPS positions of the photos were not used: " + str(ignored))
+    if lf.get("warning"):
+        data["warnings"].append("Local frame: " + str(lf["warning"]) + ". Add a scale bar, a known distance or "
+                                "ArUco targets with scale.target_size.")
+    data["local_frame"] = {k: lf.get(k) for k in ("method", "scale", "axes") if lf.get(k) is not None}
+    data["distances"] = acc.get("distances") or []
+    data["scale_stats"] = acc.get("scale_stats") or {}
+    data["check_stats"] = acc.get("check_stats") or {}
     for cam in recon.cameras.values():
         n = sum(1 for i in recon.poses if recon.images[i].camera_id == cam.id)
         b = cam.brown

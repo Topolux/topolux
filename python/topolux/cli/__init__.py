@@ -17,7 +17,7 @@ def _config_path(arg: str) -> Path:
 
 
 def cmd_init(a) -> int:
-    from topolux.core.config import default_config_toml
+    from topolux.core.config import closerange_config_toml, default_config_toml
 
     d = Path(a.directory)
     d.mkdir(parents=True, exist_ok=True)
@@ -25,9 +25,37 @@ def cmd_init(a) -> int:
     if path.exists() and not a.overwrite:
         print(f"{path} exists; use --overwrite to replace it", file=sys.stderr)
         return 1
-    path.write_text(default_config_toml(a.images, a.workdir, a.crs, a.positions, a.control, a.observations,
-                                        a.name or d.resolve().name))
+    name = a.name or d.resolve().name
+    if a.mode == "closerange":
+        text = closerange_config_toml(a.images, a.workdir, a.video or (), a.masks, name)
+    else:
+        if a.video or a.masks:
+            print("--video and --masks belong to --mode closerange", file=sys.stderr)
+            return 1
+        text = default_config_toml(a.images, a.workdir, a.crs, a.positions, a.control, a.observations, name)
+    path.write_text(text)
     print(f"wrote {path}")
+    return 0
+
+
+def cmd_frames(a) -> int:
+    from topolux.closerange.video import VideoError, extract_keyframes
+    from topolux.core.config import VideoSection
+
+    try:
+        vs = VideoSection(max_fps=a.max_fps, advance=a.advance, max_frames=a.max_frames, focal_35mm=a.focal_35mm,
+                          max_size=a.max_size)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    for v in a.videos:
+        out = Path(a.output) / f"video_{Path(v).stem}" if len(a.videos) > 1 else Path(a.output)
+        try:
+            r = extract_keyframes(Path(v), out, vs)
+        except VideoError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f"{v}: {len(r.files)} key frames in {out} (focal {r.focal_35mm:g} mm eq., {r.focal_source})")
     return 0
 
 
@@ -329,8 +357,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--control", help="control points file (name, x, y, z[, role])")
     s.add_argument("--observations", help="control point image measurements (point, image, u, v)")
     s.add_argument("--name")
+    s.add_argument("--mode", choices=["aerial", "closerange"], default="aerial",
+                   help="closerange: any camera, buildings and objects, photos or video, full 3D mesh")
+    s.add_argument("--video", action="append", help="video file for key frames (closerange; repeatable)")
+    s.add_argument("--masks", help="mask folder (closerange): <image>.png, black = ignore")
     s.add_argument("--overwrite", action="store_true")
     s.set_defaults(func=cmd_init)
+
+    s = sub.add_parser("frames", help="save the key frames of videos as photos")
+    s.add_argument("videos", nargs="+")
+    s.add_argument("-o", "--output", default="frames", help="output folder")
+    s.add_argument("--max-fps", type=float, default=4.0, help="frames per second examined")
+    s.add_argument("--advance", type=float, default=0.2, help="motion between key frames, fraction of the width")
+    s.add_argument("--max-frames", type=int, default=0, help="per video; 0 = no limit")
+    s.add_argument("--focal-35mm", type=float, help="35 mm equivalent focal length when the video has none")
+    s.add_argument("--max-size", type=int, default=0, help="longest side of the frames; 0 = full size")
+    s.set_defaults(func=cmd_frames)
 
     s = sub.add_parser("run", help="run the pipeline (finished stages are skipped)")
     s.add_argument("stages", nargs="*", help="stages to run with their inputs (default: all)")

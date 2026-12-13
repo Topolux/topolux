@@ -31,7 +31,7 @@ class AdjustStage(BaseStage):
     name = "adjust"
     version = "1"
     requires = ("georef", "accuracy")
-    optional_requires = ("control",)
+    optional_requires = ("control", "targets")
     provides = ("oriented", "accuracy_final")
     config_sections = ("adjust",)
 
@@ -52,6 +52,20 @@ class AdjustStage(BaseStage):
         report["georef"] = {k: acc0[k] for k in ("method", "scale", "transform") if k in acc0}
         report["frame"] = res.recon.frame.to_dict()
         report["adjusted"] = True
+        if acc0.get("distances"):
+            # known distances measured again in the adjusted model (the gauge keeps the local scale)
+            from topolux.closerange.frame import distance_rows, distance_stats, triangulate_points
+            from topolux.stages.georef import scale_inputs
+
+            obs, _, _ = scale_inputs(cfg, ctx.artifacts)
+            pts = {n: v[0] for n, v in triangulate_points(res.recon, obs).items()}
+            rows = distance_rows(pts, [{k: r[k] for k in ("a", "b", "sigma", "check", "auto")} | {"length": r["known"]}
+                                       for r in acc0["distances"]])
+            report["distances"] = rows
+            report["scale_stats"] = distance_stats(rows, False)
+            report["check_stats"] = distance_stats(rows, True)
+            report["local_frame"] = {k: acc0[k] for k in ("method", "scale", "axes", "warning", "positions_ignored")
+                                     if k in acc0}
         acc = write_json(out / "accuracy.json", report)
         last = report["rounds"][-1]
         ctx.metrics[self.name] = {
@@ -59,7 +73,7 @@ class AdjustStage(BaseStage):
             "iterations": sum(r["iterations"] for r in report["rounds"]),
             "seconds": sum(r["seconds"] for r in report["rounds"]),
             "reprojection_rms_px": report["reprojection_px"].get("rms"),
-            **{k: report[k] for k in ("camera_positions", "gcp_stats", "cp_stats") if k in report},
+            **{k: report[k] for k in ("camera_positions", "gcp_stats", "cp_stats", "check_stats") if k in report},
         }
         log.info("bundle adjustment done: reprojection RMS %.3f px", report["reprojection_px"].get("rms", 0.0))
         return {"oriented": model, "accuracy_final": acc}

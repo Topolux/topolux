@@ -12,6 +12,7 @@ from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import STAGES
 from topolux.georef import crs as crsmod
 from topolux.gnss.trajectory import Trajectory
+from topolux.io import formats
 from topolux.io.exif import ImageMeta, initial_focal_px, prior_sigma, read_many
 from topolux.io.positions import read_positions
 from topolux.stages._util import file_signature, match_name, name_index, write_json
@@ -25,15 +26,75 @@ def scan_images(root: Path, extensions, recursive: bool = False) -> list[Path]:
     return sorted(p for p in it if p.is_file() and p.suffix.lower() in exts)
 
 
+def extra_folders(cfg) -> list[Path]:
+    """Sub folders scanned even without ``project.recursive``: image groups and video key frames."""
+    from topolux.closerange.video import frames_folder, project_videos
+
+    root = cfg.image_dir
+    out = [root / g.folder for g in cfg.project.groups]
+    out += [frames_folder(cfg, v) for v in project_videos(cfg)]
+    return out
+
+
 def project_images(cfg) -> list[Path]:
     """Images of the project: the image folder, limited to ``project.image_list`` when it is set."""
     root = cfg.image_dir
-    paths = scan_images(root, cfg.project.image_extensions, cfg.project.recursive) if root.is_dir() else []
+    exts = cfg.project.image_extensions
+    paths = scan_images(root, exts, cfg.project.recursive) if root.is_dir() else []
+    if not cfg.project.recursive:
+        found = set(paths)
+        for d in extra_folders(cfg):
+            if d.is_dir():
+                found.update(scan_images(d, exts, True))
+        paths = sorted(found)
     if cfg.project.image_list is not None:
         lst = cfg.resolve(cfg.project.image_list)
         wanted = {ln.strip().replace("\\", "/") for ln in lst.read_text().splitlines() if ln.strip()}
         paths = [p for p in paths if p.relative_to(root).as_posix() in wanted]
-    return paths
+    return formats.drop_duplicates(paths)
+
+
+CONVERTED_MARK = ".converted"
+
+
+def converted_root(cfg) -> Path:
+    return cfg.workdir / "import" / "sfm_images"
+
+
+def mirror_images(paths: list[Path], root: Path, out: Path, threads: int = 4, progress=None) -> list[Path]:
+    """Images readable by COLMAP under ``out``: HEIC/HEIF and RAW files as JPEG copies, the others as
+    hard links (copies where links fail), with the same relative names apart from the suffix."""
+    import os
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+
+    out.mkdir(parents=True, exist_ok=True)
+
+    def one(p: Path) -> Path:
+        rel = p.relative_to(root).as_posix()
+        if formats.needs_conversion(p):
+            return formats.convert_to_jpeg(p, out / formats.converted_name(rel))
+        dst = out / rel
+        if dst.exists():
+            st, sd = p.stat(), dst.stat()
+            if st.st_size == sd.st_size and sd.st_mtime >= st.st_mtime:
+                return dst
+            dst.unlink()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(p, dst)
+        except OSError:
+            shutil.copy2(p, dst)
+        return dst
+
+    res = []
+    with ThreadPoolExecutor(max_workers=max(1, threads)) as ex:
+        for k, d in enumerate(ex.map(one, paths)):
+            res.append(d)
+            if progress and k % 20 == 0:
+                progress(k / max(1, len(paths)), f"converting images {k} of {len(paths)}")
+    (out / CONVERTED_MARK).write_text("HEIC/HEIF and RAW images converted to JPEG\n")
+    return res
 
 
 def build_imageset(metas: list[ImageMeta], root: Path) -> ImageSet:
@@ -105,7 +166,7 @@ class ImportStage(BaseStage):
     name = "import"
     version = "1"
     provides = ("images",)
-    optional_requires = ("gnss_positions",)
+    optional_requires = ("gnss_positions", "frames")
     config_sections = ("project", "positions", "multispectral", "thermal")
 
     def input_signature(self, cfg):
@@ -132,6 +193,18 @@ class ImportStage(BaseStage):
             log.info("multispectral: %d captures, SfM on the %s band", len(caps), ref)
         if len(paths) < 2:
             raise PipelineError(f"found {len(paths)} images in {root}; at least 2 are needed")
+        mark = converted_root(cfg) / CONVERTED_MARK
+        mark.unlink(missing_ok=True)
+        convert = ms is None and not cfg.thermal.enabled and any(formats.needs_conversion(p) for p in paths)
+        if convert:
+            n_conv = sum(formats.needs_conversion(p) for p in paths)
+            try:
+                paths = mirror_images(paths, root, converted_root(cfg), ctx.threads,
+                                      lambda f, m: ctx.progress(0.4 * f, m))
+            except OSError as exc:
+                raise PipelineError(f"cannot convert an image: {exc}") from exc
+            root = converted_root(cfg)
+            log.info("converted %d HEIC/HEIF or RAW images to JPEG", n_conv)
         metas = read_many(paths, ctx.threads)
         bad = [m.path for m in metas if not m.width]
         if bad:
@@ -139,6 +212,8 @@ class ImportStage(BaseStage):
         iset = build_imageset(metas, root)
         pos = cfg.positions
         metrics = {"images": len(iset.images), "cameras": len(iset.cameras), "position_source": pos.source}
+        if convert:
+            metrics["converted"] = n_conv
         if pos.source == "none":
             for r in iset.images.values():
                 r.prior = None
@@ -158,6 +233,12 @@ class ImportStage(BaseStage):
             metrics["positions_missing"] = st["missing"][:50]
             if st["matched"] == 0:
                 raise PipelineError("no image matched a GNSS position; check image times or the event files")
+        no_gps = [g.folder.strip("/\\").replace("\\", "/") + "/" for g in cfg.project.groups
+                  if g.positions == "none"]
+        if no_gps:
+            for r in iset.images.values():
+                if any(r.name.startswith(f) for f in no_gps):
+                    r.prior = None
         for r in iset.images.values():
             if r.prior is not None and (pos.sigma_h is not None or pos.sigma_v is not None):
                 sh = pos.sigma_h if pos.sigma_h is not None else r.prior.sigma[0]

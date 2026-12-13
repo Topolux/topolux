@@ -4,11 +4,12 @@
 
 # Topolux
 
-Topolux is an open-source photogrammetry suite for drone and aerial imagery.
-It turns overlapping photos into georeferenced point clouds, digital surface
-models (DSM), orthomosaics and quality reports.
+Topolux is an open-source photogrammetry suite for drone and aerial imagery
+and for close-range work on the ground. It turns overlapping photos or videos
+into georeferenced point clouds, digital surface models (DSM), orthomosaics,
+textured 3D models and quality reports.
 
-**Status:** 1.3. The full pipeline runs from images to a bundle-adjusted,
+**Status:** 1.5. The full pipeline runs from images to a bundle-adjusted,
 georeferenced point cloud, DSM, DTM, true orthomosaic, textured mesh and HTML
 accuracy report, from the command line, Python or a desktop window.
 
@@ -16,8 +17,10 @@ accuracy report, from the command line, Python or a desktop window.
 
 | Stage     | What it does |
 |-----------|--------------|
+| `frames`  | Key frames from videos (phones, action cameras): sharp frames picked as the view moves, with camera tags and GPS. |
 | `import`  | Reads images, EXIF and DJI XMP tags (GPS, RTK flag and accuracy, gimbal, calibrated focal length). Camera positions can come from the EXIF, a CSV file by image name, or a trajectory (CSV with times or RTKLIB `.pos`) interpolated at the image times. |
 | `control` | Ground control and check points (CSV or ODM-style `gcp_list.txt`) with their image measurements. |
+| `targets` | Printed ArUco markers found in the images, for scale and axes in close-range projects. |
 | `sfm`     | Structure from Motion with COLMAP (global or incremental mapper). Image pairs come from the camera positions, so large blocks match fast. |
 | `georef`  | Robust 7-parameter transform (RANSAC on camera positions, weighted with GCPs) into the target CRS. Residuals for camera positions, GCPs and independent check points. |
 | `adjust`  | Own bundle adjustment in C++: self-calibration (focal length, principal point, radial and tangential distortion), camera positions (GNSS/RTK) and GCPs as weighted constraints, robust loss and outlier rounds. Check points stay independent. |
@@ -27,6 +30,10 @@ accuracy report, from the command line, Python or a desktop window.
 | `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
 | `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
 | `report`  | Self-contained HTML report and a JSON summary. |
+
+Photos from phones and cameras are read in any format they come in: JPEG,
+HEIC/HEIF, RAW (DNG, CR2, NEF, ...) and MP4/MOV video, with nothing to
+install or convert.
 
 Optional stages: `gnss` (camera positions from raw receiver data),
 `multispectral` (reflectance maps and indices), `thermal` (temperature
@@ -74,7 +81,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.4.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.5.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -117,6 +124,16 @@ topolux run dsm      # one stage and what it needs
 topolux status
 topolux gui .        # the same project in the desktop window
 ```
+
+A building, a room or an object, from photos or a phone video:
+
+```
+topolux init statue --mode closerange   # put photos and videos in statue/images
+topolux run -c statue
+```
+
+See [close range](docs/closerange.md) for scale bars, coded targets, masks
+and mixing drone and ground images.
 
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
 `dtm/cloud_classified.las`, `ortho/orthomosaic.tif`, `dense/cloud.las`,
@@ -188,6 +205,10 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    PPP-AR, RTKLIB, Python solvers such as pygnsslab), multispectral reflectance and indices,
    thermal maps, point classification, Gaussian splatting, large projects
    in parts on one or several machines.
+5. **1.2 to 1.5:** COLMAP installed with Topolux, faster dense matching,
+   close-range and terrestrial mode (any camera, phone photos and video,
+   scale bars and coded targets, full 3D mesh).
+6. **Next:** own fast dense matching (SGM) for nadir flights.
 
 ## Repository layout
 
