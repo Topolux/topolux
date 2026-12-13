@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from topolux.core import proc as procs
 from topolux.core.config import DenseSection
 from topolux.core.model import Reconstruction
 
@@ -231,7 +232,7 @@ def gpu_free_memory() -> list[tuple[int, int]]:
     if not exe:
         return []
     try:
-        out = subprocess.run([exe, "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
+        out = procs.run([exe, "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return []

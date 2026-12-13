@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from topolux.core import proc as procs
 from topolux.core.config import SfmSection
 from topolux.core.events import report_progress
 from topolux.core.model import ImageRecord, ImageSet, Reconstruction
@@ -106,7 +107,7 @@ def nvidia_gpu_count() -> int:
         n = 0
         if exe:
             try:
-                out = subprocess.run([exe, "-L"], capture_output=True, text=True, timeout=10).stdout
+                out = procs.run([exe, "-L"], capture_output=True, text=True, timeout=10).stdout
                 n = sum(1 for line in out.splitlines() if line.startswith("GPU"))
             except (OSError, subprocess.SubprocessError):
                 n = 0
@@ -130,7 +131,7 @@ class ColmapRunner:
         if shutil.which(args[0]) is None and not Path(args[0]).exists():
             raise ColmapError(f"COLMAP executable {args[0]!r} not found; install COLMAP or set sfm.colmap")
         if capture:
-            p = subprocess.run(args, capture_output=True, text=True)
+            p = procs.run(args, capture_output=True, text=True)
             return (p.stdout or "") + (p.stderr or "")
         log_fh = open(self.log_path, "a", encoding="utf-8") if self.log_path else None
         tracker = self._tracker
@@ -140,7 +141,7 @@ class ColmapRunner:
             if log_fh:
                 log_fh.write("\n$ " + " ".join(args) + "\n")
                 log_fh.flush()
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            proc = procs.popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                     encoding="utf-8", errors="replace", bufsize=1)
 
             def read():
