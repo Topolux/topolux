@@ -54,7 +54,8 @@ def test_no_direct_subprocess_calls():
 def test_system_language(monkeypatch):
     from topolux.gui import i18n
 
-    monkeypatch.delenv("TOPOLUX_LANG", raising=False)
+    for var in ("TOPOLUX_LANG", "LC_ALL", "LC_MESSAGES"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("LANG", "tr_TR.UTF-8")
     assert i18n.system_language("linux") == "tr"
     monkeypatch.setenv("TOPOLUX_LANG", "en")
