@@ -287,3 +287,17 @@ def test_crs_dialog_and_picker(qapp):
     assert p.findData(MORE) >= 0 and p.findData(None) >= 0 and p.value() is None
     p.setValue("EPSG:2320")
     assert got == ["EPSG:2320"] and p.currentData() == "EPSG:2320"
+
+
+def test_world_outlines():
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from topolux.gui.crs import world_outlines
+
+    coast, border = world_outlines()
+    assert len(coast) > 1000 and len(border) > 200
+    pts = np.concatenate([a for a, *_ in coast])
+    assert pts[:, 0].min() >= -180.01 and pts[:, 0].max() <= 180.01
+    assert pts[:, 1].min() >= -90.01 and pts[:, 1].max() <= 90.01
+    # the Bosphorus coast is near Istanbul
+    near = np.hypot(pts[:, 0] - 29.0, pts[:, 1] - 41.05) < 0.2
+    assert near.any()
