@@ -1,0 +1,27 @@
+name: Debug macOS crash
+on:
+  push:
+    branches: ["debug/macos-wheel-crash"]
+jobs:
+  mac:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["a", "b"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: python -m pip install . pytest pyproj
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+      - name: Loop the close-range tests
+        run: |
+          mkdir run && cd run
+          fails=0
+          for i in $(seq 1 50); do
+            python -X faulthandler -m pytest ../tests/test_closerange.py -q -x -p no:cacheprovider > out.txt 2>&1 || { fails=$((fails+1)); echo "=== run $i failed ==="; tail -30 out.txt; }
+          done
+          echo "failures: $fails / 50"
