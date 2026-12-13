@@ -42,6 +42,9 @@ class SurveyScan:
     observations: Path | None = None
     control_crs: str | None = None  # coordinate system the control points fit, if found
     warnings: list[tuple[str, dict]] = field(default_factory=list)  # (English template, values)
+    videos: list[Path] = field(default_factory=list)  # videos whose key frames become photos
+    video_seconds: float = 0.0  # total length of the videos
+    converted: int = 0  # HEIC/HEIF and RAW photos, converted to JPEG when the project runs
 
     def messages(self) -> list[str]:
         """The warnings in the interface language."""
@@ -73,21 +76,79 @@ class SurveyScan:
         return suggest_crs(self.lat, self.lon)
 
 
+# camera makes of drones and aerial survey cameras: their photos suggest an aerial project
+DRONE_MAKES = ("dji", "hasselblad", "autel", "parrot", "skydio", "sensefly", "micasense", "yuneec", "wingtra",
+               "phase one", "sentera", "slantrange", "flir")
+# makes of phones and action cameras: their photos suggest a close-range project
+PHONE_MAKES = ("apple", "samsung", "google", "xiaomi", "redmi", "huawei", "honor", "oneplus", "oppo", "vivo",
+               "realme", "motorola", "nokia", "lge", "asus", "nothing", "fairphone", "tecno", "infinix", "gopro",
+               "insta360")
+
+
 def list_images(folder: str | Path, extensions=IMAGE_EXTENSIONS, recursive: bool = False) -> list[Path]:
+    """Photos in ``folder``, one file per shot (a JPEG wins over the HEIC or RAW file of the same shot)."""
+    from topolux.io.formats import drop_duplicates
+
     folder = Path(folder)
     if not folder.is_dir():
         return []
     exts = {e.lower() for e in extensions}
     it = folder.rglob("*") if recursive else folder.iterdir()
-    return sorted(p for p in it if p.is_file() and p.suffix.lower() in exts and not p.name.startswith("."))
+    return drop_duplicates(sorted(p for p in it if p.is_file() and p.suffix.lower() in exts
+                                  and not p.name.startswith(".")))
 
 
-def scan_folder(folder: str | Path, progress=None, threads: int = 8, recursive: bool = False) -> SurveyScan:
-    """Read the metadata of every photo in ``folder`` (``progress(done, total)`` is called as it goes)."""
-    from concurrent.futures import ThreadPoolExecutor
+def list_videos(folder: str | Path, recursive: bool = False) -> list[Path]:
+    """Videos in ``folder``, without the short clips of iPhone Live Photos (a photo of the same name)."""
+    from topolux.closerange.video import VIDEO_EXTENSIONS
+    from topolux.io.formats import IMAGE_EXTENSIONS as PHOTO_EXTENSIONS
 
     folder = Path(folder)
-    scan = SurveyScan(folder, list_images(folder, recursive=recursive))
+    if not folder.is_dir():
+        return []
+    it = list(folder.rglob("*") if recursive else folder.iterdir())
+    files = [p for p in it if p.is_file() and not p.name.startswith(".")]
+    photos = {(p.parent, p.stem.lower()) for p in files if p.suffix.lower() in PHOTO_EXTENSIONS}
+    return sorted(p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS
+                  and (p.parent, p.stem.lower()) not in photos and not p.parent.name.startswith("video_"))
+
+
+def _video_seconds(path: Path) -> float:
+    try:
+        from topolux.closerange.video import probe
+
+        return float(probe(path).duration or 0.0)
+    except Exception:  # noqa: BLE001 - an unreadable video shows without its length
+        return 0.0
+
+
+def suggest_mode(s: SurveyScan) -> str:
+    """``"aerial"`` or ``"closerange"`` for what the folder holds."""
+    makes = [c.lower() for c in s.cameras]
+    if s.count and s.with_gps and any(c.startswith(DRONE_MAKES) for c in makes):
+        return "aerial"
+    if s.videos or not s.with_gps or any(c.startswith(PHONE_MAKES) for c in makes):
+        return "closerange"
+    return "aerial"
+
+
+def scan_folder(folder: str | Path, progress=None, threads: int = 8, recursive: bool = False,
+                videos: list[Path] | None = None) -> SurveyScan:
+    """Read the metadata of every photo in ``folder`` (``progress(done, total)`` is called as it goes).
+
+    ``videos``: video files picked one by one; without it the videos in the folder are listed.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from topolux.io.formats import needs_conversion
+
+    folder = Path(folder)
+    if videos is not None:
+        scan = SurveyScan(folder, [], videos=[Path(v) for v in videos])
+    else:
+        scan = SurveyScan(folder, list_images(folder, recursive=recursive), videos=list_videos(folder, recursive))
+    scan.converted = sum(needs_conversion(p) for p in scan.images)
+    scan.video_seconds = sum(_video_seconds(v) for v in scan.videos)
     metas = []
     total = scan.count
     if total:
@@ -124,11 +185,14 @@ def scan_folder(folder: str | Path, progress=None, threads: int = 8, recursive: 
         scan.extent_m = math.hypot(dx, dy)
     if f35:
         scan.focal_35mm = sorted(f35)[len(f35) // 2]
-    if total == 0:
-        scan.warnings.append(("No photos (JPG, TIFF or PNG) in this folder.", {}))
-    elif total < 5:
+    if total == 0 and not scan.videos:
+        scan.warnings.append(("No photos or videos in this folder.", {}))
+    elif total and total < 5 and not scan.videos:
         scan.warnings.append(("Fewer than 5 photos: a 3D model needs overlapping photos of the same area.", {}))
-    if total and scan.with_gps == 0:
+    if scan.converted:
+        scan.warnings.append(("{n} photos in HEIC or RAW format are converted to JPEG when the project runs.",
+                              {"n": scan.converted}))
+    if total and scan.with_gps == 0 and not scan.videos:
         scan.warnings.append(("The photos carry no GPS position. Add ground control points to georeference the "
                               "results, or the model has no real-world scale.", {}))
     elif total and scan.with_gps < total:

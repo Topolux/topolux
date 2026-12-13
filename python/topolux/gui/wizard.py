@@ -1,4 +1,4 @@
-"""New project wizard: photos, location, quality and outputs, where to save."""
+"""New project wizard: photos or videos, location, kind of project, quality and outputs, where to save."""
 
 from __future__ import annotations
 
@@ -27,20 +27,29 @@ from topolux.gui import fields as F
 from topolux.gui import icons, presets, scan, theme
 from topolux.gui.crs import CrsPicker
 from topolux.gui.crs import describe as crs_describe
-from topolux.gui.i18n import number, tr
+from topolux.gui.i18n import duration, number, tr
 from topolux.gui.project_page import PathRow, crs_items
 from topolux.gui.widgets import Card, ChoiceButton, ClickFrame, Switch, button, label
 
 STEPS = ("Photos", "Location", "Processing", "Save")
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".mts", ".m2ts", ".webm", ".insv")
+VIDEO_FILTER = "Videos (*.mp4 *.mov *.m4v *.3gp *.avi *.mkv *.mts *.m2ts *.webm *.insv);;All files (*)"
 
 
-def create_project(folder: Path, images: Path, name: str, crs: str | None = None, control: Path | None = None,
-                   observations: Path | None = None, preset: str = "balanced",
+def create_project(folder: Path, images: Path | None, name: str, crs: str | None = None,
+                   control: Path | None = None, observations: Path | None = None, preset: str = "balanced",
                    outputs: dict[str, bool] | None = None, overwrite: bool = False,
-                   control_crs: str | None = None) -> Path:
-    """Write ``topolux.toml`` in ``folder`` with the wizard's choices; returns its path."""
+                   control_crs: str | None = None, mode: str = "aerial", videos: list[Path] | None = None) -> Path:
+    """Write ``topolux.toml`` in ``folder`` with the wizard's choices; returns its path.
+
+    ``videos``: video files picked one by one. Their key frames go to ``images``
+    (``<folder>/images`` when no photo folder is given).
+    """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    if images is None:
+        images = folder / "images"
+        images.mkdir(parents=True, exist_ok=True)
     toml = folder / "topolux.toml"
     if toml.exists():
         if not overwrite:
@@ -53,6 +62,10 @@ def create_project(folder: Path, images: Path, name: str, crs: str | None = None
     proj = topolux.Project.create(folder, images=rel(images), name=name, crs=crs, control=rel(control),
                                   observations=rel(observations))
     cfg = presets.apply_preset(proj.config, preset)
+    if mode != cfg.project.mode:
+        cfg = presets.with_mode(cfg, mode)
+    if videos:
+        cfg = F.with_value(cfg, "video.files", [rel(v) for v in videos])
     if control is not None and control_crs and control_crs != crs:
         cfg = F.with_value(cfg, "control.crs", control_crs)
     for sec, on in (outputs or {}).items():
@@ -63,7 +76,8 @@ def create_project(folder: Path, images: Path, name: str, crs: str | None = None
 
 
 class DropZone(ClickFrame):
-    dropped = Signal(str)
+    dropped = Signal(str)  # a folder
+    videos_dropped = Signal(list)  # video files
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -77,10 +91,11 @@ class DropZone(ClickFrame):
         ic.setPixmap(icons.pixmap("folder-plus", theme.colors().accent, 40))
         ic.setAlignment(Qt.AlignCenter)
         lay.addWidget(ic)
-        t = label(tr("Drop the photo folder here"), "h2")
+        t = label(tr("Drop the photo folder or videos here"), "h2")
         t.setAlignment(Qt.AlignCenter)
         lay.addWidget(t)
-        d = label(tr("or click to choose it"), "muted")
+        d = label(tr("or click to choose the folder. Phone photos (HEIC, RAW) and videos (MP4, MOV) work as "
+                     "they are."), "muted", wrap=True)
         d.setAlignment(Qt.AlignCenter)
         lay.addWidget(d)
 
@@ -98,6 +113,11 @@ class DropZone(ClickFrame):
 
     def dropEvent(self, ev):  # noqa: N802
         self._hover(False)
+        paths = [Path(u.toLocalFile()) for u in ev.mimeData().urls()]
+        vids = [p for p in paths if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS]
+        if vids:
+            self.videos_dropped.emit(vids)
+            return
         for u in ev.mimeData().urls():
             p = Path(u.toLocalFile())
             if p.is_file():
@@ -147,6 +167,8 @@ class NewProjectWizard(QDialog):
         self.survey: scan.SurveyScan | None = None
         self.control_crs: str | None = None
         self.images: Path | None = None
+        self.video_files: list[Path] | None = None  # videos picked one by one, not a folder
+        self.mode = "aerial"
         self._pool = ThreadPoolExecutor(1)
         self._future = None
         self._progress = (0, 0)
@@ -187,12 +209,19 @@ class NewProjectWizard(QDialog):
         self.drop = DropZone()
         self.drop.clicked.connect(self._browse_images)
         self.drop.dropped.connect(self.choose_images)
+        self.drop.videos_dropped.connect(self.choose_videos)
         lay.addWidget(self.drop)
+        vrow = QHBoxLayout()
+        vrow.addStretch(1)
+        self.video_btn = button(tr("Choose video files…"), "flat", "image", self._browse_videos)
+        vrow.addWidget(self.video_btn)
+        lay.addLayout(vrow)
         self.scan_card = Card()
         head = QHBoxLayout()
         self.folder_label = label("", "h2")
         head.addWidget(self.folder_label, 1)
         head.addWidget(button(tr("Change"), "flat", "folder", self._browse_images))
+        head.addWidget(button(tr("Videos…"), "flat", "image", self._browse_videos))
         self.scan_card.add(head)
         self.scan_bar = QProgressBar()
         self.scan_bar.setRange(0, 1000)
@@ -202,7 +231,8 @@ class NewProjectWizard(QDialog):
         self.facts.setVerticalSpacing(6)
         self.fact_labels = {}
         for i, (k, t) in enumerate((("photos", "Photos"), ("camera", "Camera"), ("gps", "GPS positions"),
-                                    ("area", "Area"), ("height", "Flight height"), ("control", "Control points"))):
+                                    ("area", "Area"), ("height", "Height"), ("control", "Control points"),
+                                    ("videos", "Videos"))):
             self.facts.addWidget(label(tr(t), "muted"), i // 2, (i % 2) * 2)
             v = label("–")
             self.facts.addWidget(v, i // 2, (i % 2) * 2 + 1)
@@ -261,6 +291,19 @@ class NewProjectWizard(QDialog):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
+        m = Card(tr("Kind of project"), tr("Topolux suggests one from the photos; you can change it later."))
+        mrow = QHBoxLayout()
+        self.m_group = QButtonGroup(self)
+        self.m_buttons = {}
+        for key, title, summary in presets.MODES:
+            b = ChoiceButton(tr(title), tr(summary))
+            b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
+            self.m_group.addButton(b)
+            self.m_buttons[key] = b
+            mrow.addWidget(b)
+        self.m_buttons["aerial"].setChecked(True)
+        m.add(mrow)
+        lay.addWidget(m)
         q = Card(tr("Quality"), tr("You can change this later on the project page."))
         row = QHBoxLayout()
         self.q_group = QButtonGroup(self)
@@ -330,12 +373,37 @@ class NewProjectWizard(QDialog):
         if d:
             self.choose_images(d)
 
+    def _browse_videos(self):
+        start = str(self.images or Path.home())
+        files, _ = QFileDialog.getOpenFileNames(self, tr("Videos"), start, tr(VIDEO_FILTER))
+        if files:
+            self.choose_videos([Path(f) for f in files])
+
+    def choose_videos(self, files):
+        """Videos picked one by one; their key frames become the photos of a close-range project."""
+        files = [Path(f) for f in files]
+        self._start_scan(files[0].parent, files)
+
     def choose_images(self, folder: str):
-        self.images = Path(folder)
+        self._start_scan(Path(folder), None)
+
+    def set_mode(self, mode: str):
+        """Kind of project; switches the outputs to that kind's defaults."""
+        self.mode = mode
+        for k, b in self.m_buttons.items():
+            b.setChecked(k == mode)
+        close = mode == "closerange"
+        for sec, sw in self.switches.items():
+            sw.setChecked(sec not in (("dsm", "dtm", "ortho", "classify") if close else ("classify",)))
+
+    def _start_scan(self, folder: Path, videos: list[Path] | None):
+        self.images = folder
+        self.video_files = videos
         self.survey = None
         self.drop.hide()
+        self.video_btn.hide()
         self.scan_card.show()
-        self.folder_label.setText(str(self.images))
+        self.folder_label.setText(", ".join(v.name for v in videos) if videos else str(self.images))
         self.scan_bar.show()
         self.scan_bar.setValue(0)
         for v in self.fact_labels.values():
@@ -346,7 +414,7 @@ class NewProjectWizard(QDialog):
         def progress(done, total):
             self._progress = (done, total)
 
-        self._future = self._pool.submit(scan.scan_folder, self.images, progress)
+        self._future = self._pool.submit(scan.scan_folder, self.images, progress, 8, False, videos)
         self.timer.start()
         self._update_buttons()
 
@@ -388,6 +456,11 @@ class NewProjectWizard(QDialog):
         f["area"].setText(f"≈ {number(s.extent_m)} m" if s.extent_m else "–")
         f["height"].setText(f"{s.alt:.0f} m " + tr("above sea level") if s.alt is not None else "–")
         f["control"].setText(s.control.name if s.control else tr("none found"))
+        if s.videos:
+            v = tr("{n} videos", n=len(s.videos)) if len(s.videos) > 1 else s.videos[0].name
+            f["videos"].setText(v + (f"  ·  {duration(s.video_seconds)}" if s.video_seconds else ""))
+        else:
+            f["videos"].setText(tr("none"))
         self.scan_warn.setText("\n".join("• " + w for w in s.messages()))
         self.scan_warn.setVisible(bool(s.warnings))
         # later pages
@@ -402,8 +475,14 @@ class NewProjectWizard(QDialog):
             self.q_hint.setText(tr("{n} photos: Fast is a good first run.", n=number(s.count)))
         else:
             self.q_hint.clear()
-        target = scan.default_project_dir(self.images)
+        if self.video_files:
+            target = self.images / self.video_files[0].stem
+            if target.exists() and not target.is_dir():
+                target = self.images / f"{self.video_files[0].stem}_project"
+        else:
+            target = scan.default_project_dir(self.images)
         self.folder.setText(str(target))
+        self.set_mode(scan.suggest_mode(s))
         self.name.setText(target.name)
 
     def _fill_crs(self):
@@ -454,7 +533,7 @@ class NewProjectWizard(QDialog):
         self.back_btn.setEnabled(k > 0)
         last = k == len(STEPS) - 1
         self.next_btn.setText(tr("Create project") if last else tr("Next"))
-        ready = self.survey is not None and self.survey.count > 0
+        ready = self.survey is not None and (self.survey.count > 0 or bool(self.survey.videos))
         self.next_btn.setEnabled(ready or k > 0)
 
     def _back(self):
@@ -476,8 +555,13 @@ class NewProjectWizard(QDialog):
     def _fill_summary(self):
         s = self.survey
         outs = [tr(t) for k, t in presets.OUTPUTS if self.switches[k].isChecked()]
-        lines = [
-            tr("{n} photos from {f}", n=number(s.count) if s else 0, f=self.images),
+        mode = dict((k, t) for k, t, _ in presets.MODES)[self.mode]
+        lines = [tr("Kind of project: {m}", m=tr(mode))]
+        if s and s.count:
+            lines.append(tr("{n} photos from {f}", n=number(s.count), f=self.images))
+        if s and s.videos:
+            lines.append(tr("Videos: {v}", v=", ".join(v.name for v in s.videos)))
+        lines += [
             tr("Coordinate system: {c}", c=self.crs.currentText()),
             tr("Control points: {c}", c=self.gcp.edit.text() or tr("none")),
             tr("Quality: {q}", q=tr(presets.PRESETS[self.preset()].title)),
@@ -487,6 +571,7 @@ class NewProjectWizard(QDialog):
 
     def finish(self):
         folder = Path(self.folder.text().strip() or scan.default_project_dir(self.images))
+        explicit = bool(self.video_files)
         name = self.name.text().strip() or folder.name
 
         def path_of(row: PathRow):
@@ -496,9 +581,10 @@ class NewProjectWizard(QDialog):
             p = Path(t)
             return p if p.is_absolute() else (row.base / p)
 
-        args = dict(folder=folder, images=self.images, name=name, crs=self.crs.value(), control=path_of(self.gcp),
-                    observations=path_of(self.obs), preset=self.preset(), outputs=self.outputs(),
-                    control_crs=self.control_crs)
+        args = dict(folder=folder, images=None if explicit else self.images, name=name, crs=self.crs.value(),
+                    control=path_of(self.gcp), observations=path_of(self.obs), preset=self.preset(),
+                    outputs=self.outputs(), control_crs=self.control_crs, mode=self.mode,
+                    videos=self.video_files if explicit else None)
         try:
             self.project_path = create_project(**args)
         except FileExistsError as exc:

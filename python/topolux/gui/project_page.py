@@ -38,7 +38,13 @@ _pool = ThreadPoolExecutor(1, thread_name_prefix="topolux-scan")
 def survey_project(cfg: Config) -> scan.SurveyScan:
     """Scan the photos of a project and count its control and check points."""
     folder = cfg.project.images if Path(cfg.project.images).is_absolute() else cfg.base_dir / cfg.project.images
+    from topolux.closerange.video import project_videos
+
     s = scan.scan_folder(folder, None, 8, cfg.project.recursive)
+    try:
+        s.videos = project_videos(cfg)
+    except Exception:  # noqa: BLE001 - shown without videos
+        s.videos = []
     s.n_gcp = s.n_cp = None
     if cfg.control.file:
         try:
@@ -107,6 +113,7 @@ class OverviewView(QWidget):
 
     edited = Signal(str, object)  # config key, value
     preset_chosen = Signal(str)
+    mode_chosen = Signal(str)
     output_toggled = Signal(str, bool)
     advanced_requested = Signal()
 
@@ -150,6 +157,20 @@ class OverviewView(QWidget):
         self.notes = label("", "warn", wrap=True)
         self.notes.hide()
         lay.addWidget(self.notes)
+        # kind of project
+        m = Card(tr("Kind of project"), tr("Changes the outputs and how the photos are matched and scaled."))
+        mrow = QHBoxLayout()
+        mrow.setSpacing(10)
+        self.m_group = QButtonGroup(self)
+        self.m_buttons: dict[str, ChoiceButton] = {}
+        for key, title, summary in presets.MODES:
+            b = ChoiceButton(tr(title), tr(summary))
+            b.clicked.connect(lambda _=False, k=key: self.mode_chosen.emit(k))
+            self.m_group.addButton(b)
+            self.m_buttons[key] = b
+            mrow.addWidget(b)
+        m.add(mrow)
+        lay.addWidget(m)
         # quality
         q = Card(tr("Quality"), tr("How much detail to compute. Higher quality takes longer and needs more memory."))
         self.q_chip = Chip("")
@@ -215,6 +236,8 @@ class OverviewView(QWidget):
     def set_config(self, cfg: Config, survey: scan.SurveyScan | None):
         self.name.setText(cfg.project.name)
         self.where.setText(str(cfg.base_dir))
+        for k, b in self.m_buttons.items():
+            b.setChecked(k == cfg.project.mode)
         cur = presets.current_preset(cfg)
         for k, b in self.q_buttons.items():
             b.setChecked(k == cur)
@@ -252,11 +275,17 @@ class OverviewView(QWidget):
         if s is None:
             self.c_photos.set("…", tr("Reading the photos"))
             self.c_pos.set("…", "")
+        elif not s.count and s.videos:
+            self.c_photos.set(tr("{n} videos", n=len(s.videos)) if len(s.videos) > 1 else tr("1 video"),
+                              tr("Key frames become the photos when the project runs"))
+            self.c_pos.set("–", "")
         elif not s.count:
             self.c_photos.set("0", tr("No photos in {f}", f=Path(cfg.project.images).name), "error")
             self.c_pos.set("–", "")
         else:
             mp = f"  ·  {s.megapixels:.0f} MP" if s.megapixels else ""
+            if s.videos:
+                mp += "  ·  " + (tr("{n} videos", n=len(s.videos)) if len(s.videos) > 1 else tr("1 video"))
             self.c_photos.set(number(s.count), tr(s.camera or "Unknown camera") + mp)
             src = cfg.positions.source
             if src == "exif":
@@ -348,6 +377,7 @@ class ProjectPage(QStackedWidget):
         self.advanced.apply_btn.clicked.connect(self.apply_toml)
         self.overview.edited.connect(self._edit)
         self.overview.preset_chosen.connect(self._preset)
+        self.overview.mode_chosen.connect(self._mode)
         self.overview.output_toggled.connect(self._output)
         self.settings.changed.connect(self._from_settings)
         self.timer = QTimer(self)
@@ -357,7 +387,8 @@ class ProjectPage(QStackedWidget):
     # -- data -------------------------------------------------------------------
     def set_config(self, cfg: Config, rescan: bool = False):
         self.cfg = cfg
-        key = (str(cfg.base_dir / cfg.project.images), cfg.project.recursive, str(cfg.control.file))
+        key = (str(cfg.base_dir / cfg.project.images), cfg.project.recursive, str(cfg.control.file),
+               cfg.video.scan, tuple(map(str, cfg.video.files)))
         if rescan or key != self._scan_key:
             self._scan_key = key
             self.survey = None
@@ -414,6 +445,12 @@ class ProjectPage(QStackedWidget):
 
     def _preset(self, name):
         self._apply(presets.apply_preset(self.cfg, name))
+
+    def _mode(self, mode):
+        if self.cfg is not None and mode != self.cfg.project.mode:
+            new = presets.with_mode(self.cfg, mode)
+            self.set_config(new)  # rescans when the mode changes which videos are used
+            self.changed.emit(new)
 
     def _output(self, section, on):
         self._apply(presets.set_output(self.cfg, section, on))

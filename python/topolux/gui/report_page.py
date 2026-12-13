@@ -5,11 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QScrollArea,
@@ -41,7 +42,9 @@ OUTPUT_TITLES = {
     "oriented": ("Adjusted camera model", "camera"),
     "georef": ("Georeferenced camera model", "camera"),
     "sparse": ("Camera model from SfM", "camera"),
+    "frames": ("Video key frames (JSON)", "image"),
 }
+THUMBS = 6  # key frames shown per video
 HIDDEN = {"images", "sfm_info", "dsm_grid", "dtm_grid"}
 
 
@@ -52,6 +55,23 @@ def _m(v) -> str:
     if abs(v) < 0.1:
         return f"{v * 100:.1f} cm"
     return f"{v:.2f} m"
+
+
+def video_frames(outputs: dict) -> list[dict]:
+    """Rows of the ``frames`` stage (one per video) with the key frame files, oldest first."""
+    import json
+
+    p = outputs.get("frames")
+    if not p or not Path(p).is_file():
+        return []
+    try:
+        rows = json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    for r in rows:
+        folder = Path(r.get("folder", ""))
+        r["files"] = sorted(folder.glob("*.jpg")) if folder.is_dir() else []
+    return rows
 
 
 def _stats(metrics: dict, key: str) -> dict | None:
@@ -121,6 +141,12 @@ class ReportPage(QWidget):
         self.cp_table.setMinimumHeight(140)
         self.cp_card.add(self.cp_table)
         lay.addWidget(self.cp_card)
+        self.frames_card = Card(tr("Key frames from video"),
+                                tr("Sharp frames Topolux picked as the camera moved; they are used like photos."))
+        self.frames_box = QVBoxLayout()
+        self.frames_box.setSpacing(10)
+        self.frames_card.add(self.frames_box)
+        lay.addWidget(self.frames_card)
         out = Card(tr("Files"), tr("Double-click a file to open it"))
         self.outputs = QListWidget()
         self.outputs.setIconSize(QSize(18, 18))
@@ -152,6 +178,7 @@ class ReportPage(QWidget):
         self.warn_card.setVisible(bool(warns))
         self.warn_text.setText("\n".join("• " + w for w in warns))
         self._fill_points(rep.get("georef", {}))
+        self._fill_frames(video_frames(outputs))
         self.outputs.clear()
         c = theme.colors()
         for key, path in sorted(outputs.items(), key=lambda kv: (kv[0] not in OUTPUT_TITLES, kv[0])):
@@ -200,6 +227,42 @@ class ReportPage(QWidget):
                                            b=f"{dsm.get('z_max', 0):.1f} m") if "z_min" in dsm else "")
         else:
             self.cards["area"].set("–")
+
+    def _fill_frames(self, rows: list[dict]):
+        while self.frames_box.count():
+            item = self.frames_box.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+            elif item.layout() is not None:
+                lay = item.layout()
+                while lay.count():
+                    sub = lay.takeAt(0).widget()
+                    if sub is not None:
+                        sub.deleteLater()
+        self.frames_card.setVisible(bool(rows))
+        for r in rows:
+            head = QHBoxLayout()
+            name = Path(r.get("video", "")).name
+            head.addWidget(label(tr("{v}: {n} key frames from {t}", v=name, n=r.get("frames", 0),
+                                    t=duration(r.get("duration_s"))), "h2"), 1)
+            folder = r.get("folder")
+            if folder:
+                head.addWidget(button(tr("Open frames"), "flat", "folder", lambda _=False, f=folder: self._open(f)))
+            self.frames_box.addLayout(head)
+            strip = QHBoxLayout()
+            strip.setSpacing(6)
+            files = r["files"]
+            step = max(1, len(files) // THUMBS)
+            for f in files[::step][:THUMBS]:
+                th = QLabel()
+                th.setToolTip(f.name)
+                pm = QPixmap(str(f))
+                if not pm.isNull():
+                    th.setPixmap(pm.scaled(128, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                strip.addWidget(th)
+            strip.addStretch(1)
+            self.frames_box.addLayout(strip)
 
     def _fill_points(self, g: dict):
         rows = [(r, tr("control")) for r in g.get("gcp_residuals", [])]

@@ -115,6 +115,10 @@ def _f(d: dict, *keys) -> float | None:
 def read_image_meta(path: str | Path) -> ImageMeta:
     path = str(path)
     meta = ImageMeta(path)
+    from topolux.io import formats
+
+    if Path(path).suffix.lower() in formats.HEIF_EXTENSIONS:
+        formats.register()
     with Image.open(path) as img:
         meta.width, meta.height = img.size
         exif = img.getexif()

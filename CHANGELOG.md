@@ -36,6 +36,11 @@ with any camera, indoors or outdoors, from photos or video.
   again without trim.
 - Report: known and check distances, scale, local frame, key frames,
   converted photos and masked points.
+- Desktop interface: the wizard takes a folder with photos and videos or
+  video files picked one by one, and suggests the kind of project (close
+  range for videos, phone photos and photos without GPS). The project page
+  switches between aerial survey and close range, and the results page shows
+  the key frames taken from each video.
 - New dependencies: opencv-python-headless, pi-heif, rawpy.
 - New page: docs/closerange.md.
 

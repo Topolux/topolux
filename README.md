@@ -205,7 +205,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    PPP-AR, RTKLIB, Python solvers such as pygnsslab), multispectral reflectance and indices,
    thermal maps, point classification, Gaussian splatting, large projects
    in parts on one or several machines.
-5. **1.2 to 1.5:** COLMAP installed with Topolux, faster dense matching,
+5. **1.2 to 1.5:** COLMAP installed with Topolux, faster dense matching, a new desktop interface,
    close-range and terrestrial mode (any camera, phone photos and video,
    scale bars and coded targets, full 3D mesh).
 6. **Next:** own fast dense matching (SGM) for nadir flights.
