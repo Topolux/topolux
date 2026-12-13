@@ -12,6 +12,7 @@ matching (PatchMatch) needs a CUDA build of COLMAP.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -275,6 +276,12 @@ class PycolmapRunner:
             if key in opts:
                 setattr(o, attr, cast(opts[key]))
         _apply_extra(extra, {"PoissonMeshing": o})
+        if sys.platform == "darwin" and o.num_threads != 1:
+            # The macOS builds of pycolmap sometimes stop the whole program with "Failed to close
+            # loop" from PoissonRecon when the surface is extracted on several threads (a few runs
+            # in a hundred on the same cloud). One thread has not shown it, so macOS meshes on one.
+            log.info("pycolmap Poisson meshing runs on one thread on macOS")
+            o.num_threads = 1
         pc.poisson_meshing(input_path=str(req["input_path"]), output_path=str(req["output_path"]), options=o)
 
 

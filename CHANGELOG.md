@@ -8,6 +8,8 @@
 - Windows: the first start follows the Windows display language or the
   regional format (Turkish or English). `LANG` set by Git or MSYS tools no
   longer decides it. `TOPOLUX_LANG=tr` or `en` still overrides it.
+- macOS: Poisson meshing through pycolmap runs on one thread. On several
+  threads it stopped Topolux now and then with "Failed to close loop".
 
 ## 1.5.0
 
