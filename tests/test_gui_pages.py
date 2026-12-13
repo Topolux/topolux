@@ -1,0 +1,289 @@
+"""Desktop interface pages: presets, survey scan, wizard, 3D view, results, start page and translations."""
+
+import ast
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+from topolux.core.config import Config
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+GUI = Path(__file__).resolve().parents[1] / "python" / "topolux" / "gui"
+
+
+@pytest.fixture
+def qapp(tmp_path_factory):
+    qt = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6.QtCore import QSettings
+
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, str(tmp_path_factory.mktemp("qsettings")))
+    app = qt.QApplication.instance() or qt.QApplication([])
+    from topolux.gui import i18n, theme
+
+    i18n.set_language("en")
+    theme.apply(app, "dark")
+    yield app
+    i18n.set_language("en")
+
+
+@pytest.fixture(scope="module")
+def sample(tmp_path_factory):
+    from topolux.sample import SampleSpec, make_sample
+
+    root = tmp_path_factory.mktemp("sample")
+    make_sample(root, SampleSpec(nx=3, ny=3, width=640, height=480, focal_px=700.0), threads=2)
+    return root
+
+
+def _literals(node) -> str | None:
+    """The text of a string literal, also when it is split over several lines."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        a, b = _literals(node.left), _literals(node.right)
+        return None if a is None or b is None else a + b
+    return None
+
+
+def test_every_text_has_a_turkish_translation():
+    pytest.importorskip("PySide6")
+    from topolux.gui import presets
+    from topolux.gui.lang_tr import TR
+
+    texts = set()
+    for py in GUI.glob("*.py"):
+        if py.name == "lang_tr.py":
+            continue
+        tree = ast.parse(py.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args:
+                t = _literals(node.args[0])
+                if t is not None:
+                    texts.add(t)
+            # survey warnings are (text, fields) pairs translated later
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "append" and node.args
+                    and isinstance(node.args[0], ast.Tuple) and len(node.args[0].elts) == 2):
+                t = _literals(node.args[0].elts[0])
+                if t is not None and isinstance(node.args[0].elts[1], ast.Dict):
+                    texts.add(t)
+    texts |= {p.title for p in presets.PRESETS.values()} | {p.summary for p in presets.PRESETS.values()}
+    texts |= {t for _, t in presets.OUTPUTS}
+    missing = sorted(t for t in texts if t not in TR)
+    assert not missing, missing
+    for en, tr_text in TR.items():  # the same {fields} on both sides
+        import string
+
+        fields = {f for _, f, _, _ in string.Formatter().parse(en) if f}
+        assert fields == {f for _, f, _, _ in string.Formatter().parse(tr_text) if f}, en
+
+
+def test_language_switch():
+    from topolux.gui import i18n
+
+    try:
+        i18n.set_language("tr")
+        assert i18n.tr("Start processing") == "İşlemi başlat"
+        assert i18n.tr("{n} photos from {f}", n=3, f="x") == "x klasöründen 3 fotoğraf"
+        assert i18n.tr("Some text nobody translated") == "Some text nobody translated"
+        assert i18n.number(12345) == "12 345"
+        i18n.set_language("en")
+        assert i18n.tr("Start processing") == "Start processing" and i18n.number(12345) == "12,345"
+        assert i18n.duration(75) == "1 min 15 s"
+    finally:
+        i18n.set_language("en")
+
+
+def test_presets_roundtrip():
+    from topolux.gui import presets
+
+    cfg = Config()
+    for name in presets.PRESET_ORDER:
+        cfg = presets.apply_preset(cfg, name)
+        assert presets.current_preset(cfg) == name
+    cfg = presets.set_output(cfg, "mesh", False)
+    assert presets.outputs_enabled(cfg)["mesh"] is False
+    from topolux.gui import fields as F
+
+    cfg = F.with_value(cfg, "sfm.max_num_features", 1234)
+    assert presets.current_preset(cfg) == "custom"
+
+
+def test_guess_control_crs():
+    pytest.importorskip("pyproj")
+    from topolux.georef.crs import transform
+    from topolux.gui import scan
+
+    gps = [(41.10 + 0.0005 * i, 29.02 + 0.0005 * j) for i in range(3) for j in range(3)]
+    llh = np.array([(a, b, 0.0) for a, b in gps[:4]])
+    for code in ("EPSG:32635", "EPSG:5254"):
+        pts = transform(llh, "EPSG:4979", code)
+        assert scan.guess_control_crs(pts + 2.0, gps) == code
+    assert scan.guess_control_crs(np.array([(41.1003, 29.0204, 50.0)]), gps) == "EPSG:4326"
+    assert scan.guess_control_crs(np.array([(1e6, 1e6, 0.0)]), gps) is None
+    assert scan.guess_control_crs(np.zeros((0, 3)), gps) is None
+
+
+def test_scan_and_create_project(sample, tmp_path):
+    pytest.importorskip("pyproj")
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)  # the wizard module is a Qt page
+    import topolux
+    from topolux.gui import scan
+    from topolux.gui.wizard import create_project
+
+    s = scan.scan_folder(sample / "images")
+    assert s.count == 9 and s.with_gps == 9 and s.gps
+    assert s.control is not None and s.control.name == "gcp.csv"
+    assert s.control_crs is not None
+    folder = tmp_path / "proj"
+    p = create_project(folder, sample / "images", "Demo", crs="EPSG:5254", control=s.control,
+                       observations=s.observations, preset="fast", outputs={"mesh": False},
+                       control_crs=s.control_crs)
+    proj = topolux.Project(p)
+    assert proj.config.project.name == "Demo"
+    assert proj.config.crs.target == "EPSG:5254"
+    assert proj.config.control.crs == s.control_crs
+    assert proj.config.mesh.enabled is False
+    with pytest.raises(FileExistsError):
+        create_project(folder, sample / "images", "Again")
+    create_project(folder, sample / "images", "Again", overwrite=True)
+    assert topolux.Project(p).config.project.name == "Again"
+
+
+def test_render_points():
+    pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    from topolux.gui.viewer3d import render
+
+    rng = np.random.default_rng(1)
+    xyz = rng.uniform(-10, 10, (5000, 3)).astype(np.float32)
+    rgb = np.full((5000, 3), 200, np.uint8)
+    img, depth = render(xyz, rgb, np.array([0.0, -40.0, 20.0]), np.zeros(3), 160, 120)
+    assert img.shape == (120, 160, 3) and depth.shape == (120, 160)
+    assert (img.reshape(-1, 3).max(1) > 100).sum() > 500  # points drawn
+    assert np.isfinite(depth).sum() > 500
+
+
+def test_report_page(qapp, tmp_path):
+    from topolux.gui.report_page import ReportPage
+
+    rep = {
+        "created": "2026-12-12", "version": "1.2.0",
+        "metrics": {
+            "import": {"images": 10}, "sfm": {"registered": 9, "reprojection_px": {"rms": 0.6}},
+            "adjust": {"gcp_stats": {"n": 4, "rmse_xy": 0.021, "rmse_z": 0.034},
+                       "cp_stats": {"n": 2, "rmse_xy": 0.04, "rmse_z": 0.05}},
+            "dsm": {"gsd_m": 0.02, "resolution_m": 0.04, "area_m2": 12_500.0, "z_min": 10.0, "z_max": 42.0},
+        },
+        "warnings": ["Photo x.jpg was not aligned"],
+        "timings": {"sfm": 30.0, "dense": 90.0},
+        "georef": {"gcp_residuals": [{"name": "G1", "dx": 0.01, "dy": -0.02, "dz": 0.03, "views": 5}],
+                   "cp_residuals": [{"name": "C1", "dx": 0.03, "dy": 0.01, "dz": -0.04, "views": 3}]},
+    }
+    (tmp_path / "report").mkdir()
+    (tmp_path / "report" / "report.json").write_text(json.dumps(rep))
+    page = ReportPage()
+    page.set_results({"dsm": tmp_path / "dsm.tif", "report": tmp_path / "report" / "report.html"}, tmp_path)
+    assert page.cards["aligned"].value.text() == "9 / 10"
+    assert "1 photos could not be aligned" in page.cards["aligned"].detail.text()
+    assert page.cp_table.rowCount() == 2
+    assert page.outputs.count() >= 1 and not page.warn_card.isHidden()
+    page.set_results({}, None)
+    assert not page.empty.isHidden()
+
+
+def test_start_page_recent(qapp, tmp_path):
+    from topolux.gui import start
+
+    a, b = tmp_path / "a" / "topolux.toml", tmp_path / "b" / "topolux.toml"
+    for p in (a, b):
+        p.parent.mkdir()
+        p.write_text('[project]\nname = "x"\nimages = "."\n')
+    start.remember_project(a)
+    start.remember_project(b)
+    assert start.recent_projects()[:2] == [b, a]
+    page = start.StartPage()
+    chosen = []
+    page.project_chosen.connect(chosen.append)
+    page.refresh()
+    cards = page.findChildren(start.RecentCard)
+    assert len([c for c in cards if c.parent() is not None]) >= 2
+    start.forget_project(b)
+    assert b not in start.recent_projects()
+
+
+def test_wizard_creates_project(qapp, sample, tmp_path):
+    pytest.importorskip("pyproj")
+    import topolux
+    from topolux.gui.wizard import NewProjectWizard
+
+    w = NewProjectWizard()
+    w.choose_images(str(sample / "images"))
+    w.wait_scan()
+    assert w.survey is not None and w.survey.count == 9
+    w._next()  # location
+    assert w.gcp.edit.text()  # found next to the photos
+    assert w.crs.value()
+    w._next()  # processing
+    w.q_buttons["fast"].setChecked(True)
+    w._next()  # save
+    w.folder.setText(str(tmp_path / "wiz"))
+    w.start_box.setChecked(False)
+    w.finish()
+    assert w.project_path == tmp_path / "wiz" / "topolux.toml" and not w.start_now
+    proj = topolux.Project(w.project_path)
+    assert proj.config.control.file is not None
+
+
+def test_crs_search_and_regional():
+    pytest.importorskip("pyproj")
+    pytest.importorskip("PySide6")
+    from topolux.gui import crs
+
+    assert len(crs.database()) > 5000
+    assert crs.search("5254")[0].code == "EPSG:5254"
+    assert "EPSG:5254" in [e.code for e in crs.search("turef tm30")]
+    assert "EPSG:5254" in [e.code for e in crs.search("TÜRKİYE", "projected")]
+    here = crs.search("", "projected", 41.0, 29.0, here_only=True)
+    assert "EPSG:5254" in [e.code for e in here] and "EPSG:2154" not in [e.code for e in here]
+    reg = crs.regional(41.0, 29.0)
+    assert reg[0] == "EPSG:5254" and {f"EPSG:{c}" for c in range(5253, 5260)} <= set(reg)
+    assert "EPSG:32635" in reg and "EPSG:2320" in reg and "EPSG:4326" in reg
+    assert crs.covers(crs.entry("EPSG:5254"), 41.0, 29.5)
+    assert crs.describe("EPSG:5254") == "TUREF / TM30 (EPSG:5254)"
+
+
+def test_crs_dialog_and_picker(qapp):
+    pytest.importorskip("pyproj")
+    from topolux.gui.crs import MORE, CrsDialog, CrsPicker
+
+    dlg = CrsDialog(None, "EPSG:5254", 41.0, 29.0)
+    assert dlg.code == "EPSG:5254" and dlg.list.currentItem().data(0x0100) == "EPSG:5254"
+    dlg.search_box.setText("ED50 TM30")
+    dlg._refresh()
+    dlg.accept()
+    assert dlg.code == "EPSG:2320"
+    dlg = CrsDialog(None, None, 41.0, 29.0)
+    from pyproj import CRS
+
+    dlg.custom.setText(CRS.from_epsg(32635).to_wkt())
+    dlg._use_custom()
+    assert dlg.code == "EPSG:32635"  # a WKT of a known system becomes its code
+    proj = "+proj=tmerc +lat_0=0 +lon_0=30.5 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs"
+    dlg = CrsDialog(None, None, 41.0, 29.0)
+    dlg.custom.setText(proj)
+    dlg._use_custom()
+    assert dlg.code == proj
+    dlg = CrsDialog(None, None)
+    dlg.custom.setText("not a system")
+    dlg._use_custom()
+    assert dlg.code is None and dlg.custom_msg.text()
+
+    p = CrsPicker(none_text="Same")
+    got = []
+    p.picked.connect(got.append)
+    p.fill([("EPSG:5254", "TUREF")], None, 41.0, 29.0)
+    assert p.findData(MORE) >= 0 and p.findData(None) >= 0 and p.value() is None
+    p.setValue("EPSG:2320")
+    assert got == ["EPSG:2320"] and p.currentData() == "EPSG:2320"

@@ -64,7 +64,7 @@ observations in 5.7 s.
 ## Install
 
 ```
-pip install "topolux-1.3.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.4.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -83,6 +83,12 @@ docker run --rm -v "$PWD/survey:/data" ghcr.io/topolux/topolux run
 Details in [docs/install.md](docs/install.md).
 
 ## Use
+
+The desktop window walks you from a folder of photos to maps and a 3D
+model, in English or Turkish: `topolux-gui`. See
+[docs/gui.md](docs/gui.md).
+
+![Topolux desktop window](docs/assets/gui-project.png)
 
 Try it on a rendered sample survey with control points and ground truth:
 

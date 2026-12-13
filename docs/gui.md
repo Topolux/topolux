@@ -1,28 +1,110 @@
 # Desktop interface
 
 ```
-pip install "topolux[gui]"
-topolux gui survey          # or the topolux-gui launcher
+pip install "topolux[geo,gui]"
+topolux-gui                 # or: topolux gui survey
 ```
 
-The window has the project settings on the left and four tabs on the right.
+The window speaks English and Turkish and has a dark and a light theme
+(**View** at the bottom left; the first start follows the system).
 
-- **Settings (left):** the most used options are on the first page, every other
-  option is in its section. Each field shows the help text of its option.
-  A value is checked when you leave its field, and changes are saved to `topolux.toml` before a run.
-- **Run:** overall progress, a table with the state, progress and time of each
-  stage, and the log. **Run** (F5) continues from the cache, **Run all
-  again** reruns every stage and **Stop** ends the run at the next safe point.
-- **Outputs:** the files of finished stages; double-click opens one.
-- **Preview:** the DSM, DTM and orthomosaic previews.
-- **Project file:** the TOML text of the project, editable; **Apply** checks
-  and loads it.
+![Start screen](assets/gui-start.png)
 
-The toolbar has New, Open, Save, Run, Run all again, Stop, Report (opens the
-HTML report), Output folder and COLMAP. COLMAP shows which COLMAP is in use
-and, on Windows, downloads the official build. On the first start on Windows
-with an NVIDIA GPU and no COLMAP, the window offers that download with a
-progress bar; see [Install](install.md#colmap).
+## Start
+
+**New project** asks for a folder of photos, **Open project** opens a
+`topolux.toml`, and **Try the sample** makes a small rendered survey with
+control points in `Documents/Topolux/sample`. Recent projects show with a
+preview of their orthomosaic; one click opens them. A folder of photos
+passed to `topolux-gui` starts the wizard.
+
+## New project wizard
+
+![New project wizard](assets/gui-wizard.png)
+
+1. **Photos:** drop or pick the folder. Topolux reads every photo in the
+   background: camera, image size, GPS positions (and RTK fix) and flight
+   height, and warns about photos without GPS or from several cameras.
+2. **Location:** the coordinate system of the results. Topolux suggests one
+   from the photo positions (UTM, and TUREF TM zones in Türkiye) and lists
+   the usual systems of the area; **More coordinate systems** opens the whole
+   EPSG list (below). A `gcp.csv` and `gcp_obs.csv` next to the photos are
+   found by themselves, and the coordinate system of the control points is
+   recognised by checking which system puts them under the photos; it can be
+   changed under **System of the control points**.
+3. **Processing:** quality (Fast, Balanced, High quality) and the outputs to
+   make. Fewer outputs and a lower quality finish sooner.
+4. **Save:** project name and folder (the photos stay where they are), and
+   whether to start right away.
+
+## Coordinate systems
+
+![Coordinate system list](assets/gui-crs.png)
+
+Every coordinate system of the EPSG database (from PROJ, about 6 700) can be
+picked from a list: search by name, code or country (`TUREF 30`, `5254`,
+`Türkiye`), filter projected, geographic or with heights, and keep only the
+systems used at the photo location. The systems suggested for the area come
+first; in Türkiye these are TUREF TM27 to TM45, TUREF 3-degree Gauss-Krüger,
+ED50 TM and UTM, and WGS 84 / UTM 35N to 38N. The side panel shows where a
+system is used, with the photo location on a small map. A system that is not
+in the list can be given as WKT or PROJ text. Systems with heights need
+their geoid model, which PROJ downloads when its network access is on
+(`PROJ_NETWORK=ON`).
+
+## Project
+
+![Project page](assets/gui-project.png)
+
+The project page shows what Topolux found (photos, positions, coordinate
+system, control points) and the choices that matter most: quality, outputs,
+coordinate system and control point files. **All settings** opens every
+option, grouped by section with a search box, and the project file itself as
+text (**Apply** checks and loads it). Changes are saved before a run;
+**Save** (Ctrl+S) saves them at once.
+
+## Process
+
+![Processing](assets/gui-process.png)
+
+**Start processing** (F5) runs every step that is not up to date and
+continues from the cache, so a changed setting only redoes what depends on
+it. Each step shows its state, its progress (for example depth map 120 of
+480) and its time, and the header shows the elapsed time and an estimate of
+the time left, which learns from earlier runs on this computer. **Stop**
+(Esc) ends the run after the current step; **Process all again** starts
+from the beginning. The log can be copied.
+
+## Map and 3D
+
+![Map](assets/gui-map.jpg)
+
+The map shows the orthomosaic, surface model, terrain model and other
+rasters with a height legend, the camera positions and the control and check
+points. Drag to move, wheel to zoom, double-click or **Fit** to see it all.
+
+![3D view](assets/gui-3d.jpg)
+
+The 3D view shows the dense, classified or sparse point cloud in photo
+colours, by height or by class, with depth shading and the camera
+positions. Drag to orbit, right-drag to pan, wheel to zoom, double-click to
+reset.
+
+## Results
+
+![Results](assets/gui-results.png)
+
+Photos aligned, reprojection error, control and check point errors, ground
+sample distance and area, the warnings of the run, the error of each point
+and every output file (double-click opens it). **Open full report** opens
+the HTML report.
+
+## COLMAP
+
+The **COLMAP** button shows which COLMAP is in use and, on Windows,
+downloads the official build with CUDA. On the first start on Windows with
+an NVIDIA GPU and no COLMAP, the window offers that download with a progress
+bar; see [Install](install.md#colmap).
 
 The window uses the same pipeline as the command line, so a project can be
 started in one and continued in the other.

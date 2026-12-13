@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 135 135">
+  <title>Topolux</title>
+  <rect width="135" height="135" rx="24" fill="#0F3D3E"/>
+  <g transform="rotate(-15 67.5 67.5)" fill="none" stroke="#7FD1AE" stroke-width="3">
+    <ellipse cx="67.5" cy="67.5" rx="44" ry="30"/>
+    <ellipse cx="70" cy="68" rx="30" ry="19"/>
+    <ellipse cx="73" cy="68.5" rx="15" ry="9"/>
+  </g>
+  <circle cx="106" cy="26" r="7" fill="#F2B84B"/>
+</svg>

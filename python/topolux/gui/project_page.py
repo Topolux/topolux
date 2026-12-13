@@ -1,0 +1,463 @@
+"""Project page: what the project holds, the quality preset, the outputs, the
+coordinate system and the control points. Every other option is one click
+away under "All settings", together with the project file itself."""
+
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QPlainTextEdit,
+    QScrollArea,
+    QStackedWidget,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from topolux.core.config import Config, dump_config
+from topolux.gui import fields as F
+from topolux.gui import presets, scan, theme
+from topolux.gui.crs import CrsPicker
+from topolux.gui.crs import describe as crs_describe
+from topolux.gui.i18n import number, tr
+from topolux.gui.settings import SettingsPanel
+from topolux.gui.widgets import Card, Chip, ChoiceButton, StatCard, Switch, button, label
+
+_pool = ThreadPoolExecutor(1, thread_name_prefix="topolux-scan")
+
+
+def survey_project(cfg: Config) -> scan.SurveyScan:
+    """Scan the photos of a project and count its control and check points."""
+    folder = cfg.project.images if Path(cfg.project.images).is_absolute() else cfg.base_dir / cfg.project.images
+    s = scan.scan_folder(folder, None, 8, cfg.project.recursive)
+    s.n_gcp = s.n_cp = None
+    if cfg.control.file:
+        try:
+            from topolux.io.control import read_control
+
+            f = Path(cfg.control.file)
+            pts = read_control(f if f.is_absolute() else cfg.base_dir / f, None, cfg.control.format).points
+            s.n_gcp = sum(p.role == "gcp" for p in pts.values())
+            s.n_cp = sum(p.role == "cp" for p in pts.values())
+            s.control_crs = scan.guess_control_crs([p.xyz for p in pts.values()], s.gps)
+        except Exception:  # noqa: BLE001 - a broken file shows as "file set"
+            pass
+    return s
+
+
+def crs_items(lat=None, lon=None, current: str | None = None) -> list[tuple[str | None, str]]:
+    """Coordinate systems for the picker: the suggestions for the area, then the current one."""
+    items = [(c, t if c else tr(t)) for c, t in scan.suggest_crs(lat, lon)]
+    if current and all(c != current for c, _ in items):
+        items.insert(0, (current, f"{current} – {scan.crs_name(current) or tr('custom')}"))
+    if all(c is not None for c, _ in items):
+        items.append((None, tr("Automatic (UTM zone of the area)")))
+    return items
+
+
+class PathRow(QWidget):
+    """A file field with a browse button and a clear button."""
+
+    edited = Signal(object)
+
+    def __init__(self, placeholder: str, filt: str, parent=None):
+        super().__init__(parent)
+        self.filt = filt
+        self.base = Path.cwd()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText(placeholder)
+        self.edit.editingFinished.connect(self._typed)
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(button(tr("Browse…"), "flat", "folder", self._browse))
+        self._value = None
+
+    def set(self, path: Path | None, base: Path):
+        self.base = base
+        self._value = path
+        self.edit.setText("" if path is None else F.relative_path(Path(path), base).as_posix())
+
+    def _typed(self):
+        t = self.edit.text().strip()
+        new = Path(t) if t else None
+        if new != self._value:
+            self._value = new
+            self.edited.emit(new)
+
+    def _browse(self):
+        p, _ = QFileDialog.getOpenFileName(self, tr("Choose a file"), str(self.base), self.filt)
+        if p:
+            self.edit.setText(F.relative_path(Path(p), self.base).as_posix())
+            self._typed()
+
+
+class OverviewView(QWidget):
+    """The everyday view of a project."""
+
+    edited = Signal(str, object)  # config key, value
+    preset_chosen = Signal(str)
+    output_toggled = Signal(str, bool)
+    advanced_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("page")
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        body = QWidget()
+        body.setObjectName("page")
+        scroll.setWidget(body)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(28, 22, 28, 22)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        self.name = label("", "title")
+        col.addWidget(self.name)
+        self.where = label("", "muted", selectable=True)
+        col.addWidget(self.where)
+        head.addLayout(col, 1)
+        self.folder_btn = button(tr("Open folder"), "flat", "folder")
+        head.addWidget(self.folder_btn)
+        self.adv_btn = button(tr("All settings"), None, "sliders", self.advanced_requested.emit)
+        head.addWidget(self.adv_btn)
+        lay.addLayout(head)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.c_photos = StatCard(tr("Photos"), "image")
+        self.c_pos = StatCard(tr("Positions"), "pin")
+        self.c_crs = StatCard(tr("Coordinate system"), "globe")
+        self.c_gcp = StatCard(tr("Ground control"), "target")
+        for i, c in enumerate((self.c_photos, self.c_pos, self.c_crs, self.c_gcp)):
+            grid.addWidget(c, 0, i)
+        lay.addLayout(grid)
+        self.notes = label("", "warn", wrap=True)
+        self.notes.hide()
+        lay.addWidget(self.notes)
+        # quality
+        q = Card(tr("Quality"), tr("How much detail to compute. Higher quality takes longer and needs more memory."))
+        self.q_chip = Chip("")
+        q.header.addWidget(self.q_chip)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.q_group = QButtonGroup(self)
+        self.q_group.setExclusive(True)
+        self.q_buttons: dict[str, ChoiceButton] = {}
+        for key in presets.PRESET_ORDER:
+            p = presets.PRESETS[key]
+            b = ChoiceButton(tr(p.title), tr(p.summary))
+            b.clicked.connect(lambda _=False, k=key: self.preset_chosen.emit(k))
+            self.q_group.addButton(b)
+            self.q_buttons[key] = b
+            row.addWidget(b)
+        q.add(row)
+        lay.addWidget(q)
+        # outputs
+        o = Card(tr("Outputs"), tr("Turn off what you don't need; processing gets faster."))
+        og = QGridLayout()
+        og.setHorizontalSpacing(24)
+        og.setVerticalSpacing(10)
+        self.switches: dict[str, Switch] = {}
+        for i, (sec, title) in enumerate(presets.OUTPUTS):
+            s = Switch(tr(title))
+            s.toggled.connect(lambda on, k=sec: self.output_toggled.emit(k, on))
+            self.switches[sec] = s
+            og.addWidget(s, i // 3, i % 3)
+        o.add(og)
+        lay.addWidget(o)
+        # CRS and control
+        cc = Card(tr("Coordinates and ground control"))
+        form = QGridLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+        form.addWidget(label(tr("Output coordinate system")), 0, 0)
+        self.crs = CrsPicker(title=tr("Output coordinate system"))
+        self.crs.picked.connect(lambda v: self.edited.emit("crs.target", v))
+        form.addWidget(self.crs, 0, 1)
+        self.crs_hint = label("", "muted", wrap=True)
+        form.addWidget(self.crs_hint, 1, 1)
+        form.addWidget(label(tr("Control points file")), 2, 0)
+        self.gcp = PathRow(tr("CSV or TXT: name, X, Y, Z (optional)"), tr("Point files (*.csv *.txt);;All files (*)"))
+        self.gcp.edited.connect(lambda v: self.edited.emit("control.file", v))
+        form.addWidget(self.gcp, 2, 1)
+        self.gcp_crs_label = label(tr("System of the control points"))
+        form.addWidget(self.gcp_crs_label, 3, 0)
+        self.gcp_crs = CrsPicker(none_text=tr("Same as the output system"),
+                                 title=tr("System of the control points"))
+        self.gcp_crs.picked.connect(lambda v: self.edited.emit("control.crs", v))
+        form.addWidget(self.gcp_crs, 3, 1)
+        form.addWidget(label(tr("Marks on the photos")), 4, 0)
+        self.obs = PathRow(tr("CSV: point, photo, column, row (optional)"),
+                           tr("Point files (*.csv *.txt);;All files (*)"))
+        self.obs.edited.connect(lambda v: self.edited.emit("control.observations", v))
+        form.addWidget(self.obs, 4, 1)
+        form.setColumnStretch(1, 1)
+        cc.add(form)
+        lay.addWidget(cc)
+        lay.addStretch(1)
+
+    def set_config(self, cfg: Config, survey: scan.SurveyScan | None):
+        self.name.setText(cfg.project.name)
+        self.where.setText(str(cfg.base_dir))
+        cur = presets.current_preset(cfg)
+        for k, b in self.q_buttons.items():
+            b.setChecked(k == cur)
+        if cur == "custom":
+            self.q_group.setExclusive(False)
+            for b in self.q_buttons.values():
+                b.setChecked(False)
+            self.q_group.setExclusive(True)
+        self.q_chip.set(tr("Custom settings") if cur == "custom" else "", "chip-muted")
+        self.q_chip.setVisible(cur == "custom")
+        on = presets.outputs_enabled(cfg)
+        for k, s in self.switches.items():
+            s.blockSignals(True)
+            s.setChecked(on.get(k, False))
+            s.blockSignals(False)
+        lat = survey.lat if survey else None
+        lon = survey.lon if survey else None
+        self.crs.fill(crs_items(lat, lon, cfg.crs.target), cfg.crs.target, lat, lon)
+        guess = getattr(survey, "control_crs", None) if cfg.control.file else None
+        gitems = [(None, "")] + ([(guess, crs_describe(guess))] if guess else [])
+        gitems += [(c, crs_describe(c)) for c, _ in crs_items(lat, lon) if c]
+        self.gcp_crs.fill(gitems, cfg.control.crs, lat, lon)
+        for w in (self.gcp_crs, self.gcp_crs_label):
+            w.setVisible(bool(cfg.control.file))
+        name = scan.crs_name(cfg.crs.target) if cfg.crs.target else None
+        self.c_crs.set(cfg.crs.target or tr("Automatic"),
+                       name or (tr("UTM zone of the area") if not cfg.crs.target else ""))
+        self.crs_hint.setText(tr("Suggested for this area: {n}", n=crs_items(lat, lon)[0][1])
+                              if lat is not None else "")
+        self.gcp.set(cfg.control.file, cfg.base_dir)
+        self.obs.set(cfg.control.observations, cfg.base_dir)
+        self._fill_survey(cfg, survey)
+
+    def _fill_survey(self, cfg: Config, s: scan.SurveyScan | None):
+        if s is None:
+            self.c_photos.set("…", tr("Reading the photos"))
+            self.c_pos.set("…", "")
+        elif not s.count:
+            self.c_photos.set("0", tr("No photos in {f}", f=Path(cfg.project.images).name), "error")
+            self.c_pos.set("–", "")
+        else:
+            mp = f"  ·  {s.megapixels:.0f} MP" if s.megapixels else ""
+            self.c_photos.set(number(s.count), tr(s.camera or "Unknown camera") + mp)
+            src = cfg.positions.source
+            if src == "exif":
+                if s.with_gps:
+                    rtk = tr("{n} RTK fixed", n=s.rtk_fixed) if s.rtk_fixed else tr("from the photos (GPS)")
+                    self.c_pos.set(f"{s.with_gps} / {s.count}", rtk, "ok" if s.with_gps == s.count else "warn")
+                else:
+                    self.c_pos.set(tr("None"), tr("Photos have no GPS; use control points"), "warn")
+            else:
+                self.c_pos.set({"file": tr("From a file"), "gnss": tr("GNSS processing"),
+                                "none": tr("Not used")}.get(src, src), "")
+        if cfg.control.file:
+            n_gcp = getattr(s, "n_gcp", None)
+            if n_gcp is None:
+                self.c_gcp.set(tr("File set"), Path(cfg.control.file).name)
+            else:
+                self.c_gcp.set(str(n_gcp + s.n_cp), tr("{g} control, {c} check  ·  {f}", g=n_gcp, c=s.n_cp,
+                                                       f=Path(cfg.control.file).name))
+        else:
+            self.c_gcp.set(tr("None"), tr("Optional; improves absolute accuracy"), "muted")
+        warns = s.messages() if s else []
+        used = cfg.control.crs or cfg.crs.target
+        guess = getattr(s, "control_crs", None) if cfg.control.file else None
+        if guess and used and guess != used:
+            warns.append(tr("The control points look like {g}, but they are read as {u}. Pick their system under "
+                            "System of the control points.", g=guess, u=used))
+        self.notes.setVisible(bool(warns))
+        self.notes.setText("\n".join("• " + w for w in warns))
+
+
+class AdvancedView(QWidget):
+    """All options (searchable) and the project file."""
+
+    back = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("page")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 18, 28, 18)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(button(tr("Back"), "flat", "back", self.back.emit))
+        head.addWidget(label(tr("All settings"), "title"))
+        head.addStretch(1)
+        lay.addLayout(head)
+        self.tabs = QTabWidget()
+        self.settings = SettingsPanel()
+        self.tabs.addTab(self.settings, tr("Options"))
+        tf = QWidget()
+        tl = QVBoxLayout(tf)
+        tl.setContentsMargins(0, 8, 0, 0)
+        tl.addWidget(label(tr("The project file as it will be saved. Edit it and press Apply."), "muted"))
+        self.toml = QPlainTextEdit()
+        self.toml.setFont(theme.mono_font(9.5))
+        tl.addWidget(self.toml, 1)
+        brow = QHBoxLayout()
+        self.toml_status = label("", "muted")
+        brow.addWidget(self.toml_status, 1)
+        self.apply_btn = button(tr("Apply"), "primary")
+        brow.addWidget(self.apply_btn)
+        tl.addLayout(brow)
+        self.tabs.addTab(tf, tr("Project file"))
+        lay.addWidget(self.tabs, 1)
+
+
+class ProjectPage(QStackedWidget):
+    """``changed(Config)`` fires on every accepted edit, from either view."""
+
+    changed = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cfg: Config | None = None
+        self.survey: scan.SurveyScan | None = None
+        self._scan: Future | None = None
+        self._scan_key = None
+        self.overview = OverviewView()
+        self.advanced = AdvancedView()
+        self.addWidget(self.overview)
+        self.addWidget(self.advanced)
+        self.settings = self.advanced.settings
+        self.toml = self.advanced.toml
+        self.toml_status = self.advanced.toml_status
+        self.overview.advanced_requested.connect(lambda: self.setCurrentIndex(1))
+        self.overview.folder_btn.clicked.connect(self._open_folder)
+        self.advanced.back.connect(lambda: self.setCurrentIndex(0))
+        self.advanced.tabs.currentChanged.connect(self._tab_changed)
+        self.advanced.apply_btn.clicked.connect(self.apply_toml)
+        self.overview.edited.connect(self._edit)
+        self.overview.preset_chosen.connect(self._preset)
+        self.overview.output_toggled.connect(self._output)
+        self.settings.changed.connect(self._from_settings)
+        self.timer = QTimer(self)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self._poll_scan)
+
+    # -- data -------------------------------------------------------------------
+    def set_config(self, cfg: Config, rescan: bool = False):
+        self.cfg = cfg
+        key = (str(cfg.base_dir / cfg.project.images), cfg.project.recursive, str(cfg.control.file))
+        if rescan or key != self._scan_key:
+            self._scan_key = key
+            self.survey = None
+            self._start_scan(cfg)
+        self.settings.set_config(cfg)
+        self.overview.set_config(cfg, self.survey)
+        if self.advanced.tabs.currentIndex() == 1:
+            self._tab_changed(1)
+
+    def _start_scan(self, cfg: Config):
+        self._scan = _pool.submit(survey_project, cfg)
+        self.timer.start()
+
+    def _poll_scan(self):
+        if self._scan is None or not self._scan.done():
+            return
+        self.timer.stop()
+        try:
+            self.survey = self._scan.result()
+        except Exception:  # noqa: BLE001 - shown as an empty survey
+            self.survey = scan.SurveyScan(folder=Path())
+        self._scan = None
+        if self.cfg is not None:
+            self.overview.set_config(self.cfg, self.survey)
+
+    def wait_scan(self, timeout: float = 30.0) -> bool:
+        if self._scan is not None:
+            self._scan.result(timeout)
+            self._poll_scan()
+        return self.survey is not None
+
+    # -- edits ------------------------------------------------------------------
+    def _apply(self, new: Config | None):
+        if new is None:
+            return
+        self.cfg = new
+        self.settings.set_config(new)
+        self.overview.set_config(new, self.survey)
+        self.changed.emit(new)
+
+    def _edit(self, key, value):
+        try:
+            new = F.with_value(self.cfg, key, value)
+        except ValueError as exc:
+            self.overview.notes.setText(str(exc))
+            self.overview.notes.show()
+            return
+        if key.startswith("control."):
+            self._scan_key = None  # count the points again
+            self.set_config(new)
+            self.changed.emit(new)
+            return
+        self._apply(new)
+
+    def _preset(self, name):
+        self._apply(presets.apply_preset(self.cfg, name))
+
+    def _output(self, section, on):
+        self._apply(presets.set_output(self.cfg, section, on))
+
+    def _from_settings(self, cfg):
+        self.cfg = cfg
+        self.overview.set_config(cfg, self.survey)
+        self.changed.emit(cfg)
+
+    def _open_folder(self):
+        if self.cfg is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.cfg.base_dir)))
+
+    # -- project file -----------------------------------------------------------
+    def _tab_changed(self, i):
+        if i == 1 and self.cfg is not None:
+            self.toml.setPlainText(dump_config(self.cfg))
+            self.toml.document().setModified(False)
+            self.toml_status.clear()
+
+    def apply_toml(self) -> bool:
+        if self.cfg is None:
+            return False
+        try:
+            cfg = F.config_from_toml(self.toml.toPlainText(), self.cfg.base_dir)
+        except ValueError as exc:
+            self.toml_status.setText(tr("Not applied: {e}", e=exc))
+            self.toml_status.setProperty("role", "error")
+            theme.repolish(self.toml_status)
+            return False
+        self.toml_status.setText(tr("Applied"))
+        self.toml_status.setProperty("role", "ok")
+        theme.repolish(self.toml_status)
+        self.toml.document().setModified(False)
+        self.set_config(cfg)
+        self.changed.emit(cfg)
+        return True
+
+    def apply_toml_if_edited(self) -> bool:
+        if self.toml.document().isModified():
+            return self.apply_toml()
+        return True
+
+    def set_running(self, running: bool):
+        self.overview.setEnabled(not running)
+        self.settings.setEnabled(not running)
+        self.advanced.apply_btn.setEnabled(not running)

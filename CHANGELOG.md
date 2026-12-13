@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.0
+
+A new desktop interface, in English and Turkish.
+
+- Start screen with recent projects (with an orthomosaic preview), a new
+  project, open project and a one-click sample survey.
+- New project wizard: pick or drop the photo folder; Topolux reads the
+  camera, GPS and flight height, suggests the coordinate system (UTM, TUREF
+  TM in Türkiye), finds `gcp.csv` and `gcp_obs.csv` next to the photos and
+  recognises the coordinate system of the control points.
+- Project page with what was found, quality presets (Fast, Balanced, High
+  quality), output switches and the coordinate system; every other option
+  under All settings, searchable, and the project file as text.
+- Processing page with one row per step, progress inside each step, elapsed
+  time and an estimate of the time left that learns from earlier runs.
+- Built-in map (orthomosaic, surface and terrain models, cameras, control
+  and check points) and 3D point cloud viewer (photo colours, height or
+  class, depth shading).
+- Results page with alignment, reprojection, control and check point errors,
+  ground sample distance, area, warnings and output files.
+- Coordinate systems are picked from a list: the systems of the area first
+  (TUREF TM, ED50 and UTM zones in Türkiye), then the whole EPSG database,
+  searchable by name, code or country, with the area of use on a small map;
+  WKT or PROJ text for anything else. The same list for the output system
+  and the system of the control points.
+- Dark and light themes, English and Turkish (View menu; the first start
+  follows the system).
+- `topolux-gui <photo folder>` opens the wizard for that folder.
+
 ## 1.3.0
 
 Faster dense matching on laptops.
