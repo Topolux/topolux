@@ -1,14 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Ready-to-run packages that need no Python: a setup program for Windows,
-  a one-line install for Linux and a disk image for macOS (Apple silicon).
-  They bring COLMAP (pycolmap) and PROJ with them and are attached to each
-  release.
-- The map in the coordinate system picker shows coastlines and country
-  borders (Natural Earth).
-
 ## 1.4.0
 
 A new desktop interface, in English and Turkish.
@@ -37,6 +28,12 @@ A new desktop interface, in English and Turkish.
 - Dark and light themes, English and Turkish (View menu; the first start
   follows the system).
 - `topolux-gui <photo folder>` opens the wizard for that folder.
+- Ready-to-run packages that need no Python: a setup program for Windows,
+  a one-line install for Linux and a disk image for macOS (Apple silicon).
+  They bring COLMAP (pycolmap) and PROJ with them and are attached to each
+  release.
+- The map in the coordinate system picker shows coastlines and country
+  borders (Natural Earth).
 
 ## 1.3.0
 
