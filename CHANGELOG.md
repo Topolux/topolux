@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1
+
+- Windows: COLMAP and the other helper programs no longer open a console
+  window at every processing step; they run hidden behind the desktop
+  window.
+- Windows: the first start follows the Windows display language or the
+  regional format (Turkish or English). `LANG` set by Git or MSYS tools no
+  longer decides it. `TOPOLUX_LANG=tr` or `en` still overrides it.
+- macOS: Poisson meshing through pycolmap runs on one thread. On several
+  threads it stopped Topolux now and then with "Failed to close loop".
+
 ## 1.5.0
 
 Close-range and terrestrial photogrammetry: buildings, rooms and objects

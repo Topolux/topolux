@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from topolux.core import proc as procs
 from topolux.core.events import report_progress
 
 RunFn = Callable[[list[str], Path], int]
@@ -36,7 +37,7 @@ def run_process(args: Sequence[str], cwd: Path, log_path: Path | None = None) ->
         if log_path:
             log_fh.write("\n$ " + " ".join(map(str, args)) + "\n")
             log_fh.flush()
-        proc = subprocess.Popen(list(map(str, args)), cwd=cwd, stdout=log_fh, stderr=subprocess.STDOUT)
+        proc = procs.popen(list(map(str, args)), cwd=cwd, stdout=log_fh, stderr=subprocess.STDOUT)
         try:
             while True:
                 try:

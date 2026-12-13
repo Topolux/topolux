@@ -263,6 +263,21 @@ def test_pycolmap_runner_interface(tmp_path):
         r("delaunay_mesher", {})
 
 
+@pytest.mark.parametrize("platform, threads", [("darwin", 1), ("linux", 4), ("win32", 4)])
+def test_pycolmap_poisson_threads(tmp_path, monkeypatch, platform, threads):
+    """pycolmap's Poisson aborts now and then on several threads on macOS, so macOS uses one."""
+    import topolux.sfm.pycolmap_runner as runner_mod
+
+    pc = FakePycolmap()
+    pc.PoissonMeshingOptions = lambda: _Opts(depth=13, trim=10.0, num_threads=-1)
+    pc.poisson_meshing = lambda **kw: pc.calls.append(("poisson_meshing", kw))
+    monkeypatch.setattr(runner_mod.sys, "platform", platform)
+    PycolmapRunner(module=pc)("poisson_mesher", {"input_path": tmp_path / "a.ply", "output_path": tmp_path / "b.ply"},
+                              {("PoissonMeshing.depth",): 9, ("PoissonMeshing.num_threads",): 4})
+    (name, kw), = pc.calls
+    assert name == "poisson_meshing" and kw["options"].depth == 9 and kw["options"].num_threads == threads
+
+
 def test_pycolmap_errors_are_colmap_errors(tmp_path):
     pc = FakePycolmap()
 

@@ -9,28 +9,47 @@ from __future__ import annotations
 
 import locale
 import os
+import sys
 
 LANGUAGES = {"en": "English", "tr": "Türkçe"}
 _current = "en"
 
 
-def system_language() -> str:
-    for var in ("TOPOLUX_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+def _windows_turkish() -> bool:
+    """True when the Windows display language or the regional format is Turkish."""
+    try:
+        import ctypes
+
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        ids = (k32.GetUserDefaultUILanguage(), k32.GetUserDefaultLangID())
+    except Exception:  # noqa: BLE001
+        return False
+    return any((i & 0x3FF) == 0x1F for i in ids)  # LANG_TURKISH
+
+
+def system_language(platform: str | None = None) -> str:
+    """``"tr"`` on a Turkish system, otherwise ``"en"``; ``TOPOLUX_LANG`` overrides it."""
+    v = os.environ.get("TOPOLUX_LANG", "")
+    if v:
+        return "tr" if v.lower().startswith("tr") else "en"
+    if (platform or sys.platform) == "win32":
+        # LANG and LC_* on Windows usually come from Git or MSYS tools, not from the system,
+        # and the C runtime locale follows the regional format only; ask Windows instead
+        if _windows_turkish():
+            return "tr"
+        try:
+            loc = locale.getlocale()[0] or ""
+        except ValueError:
+            loc = ""
+        return "tr" if loc.lower().startswith(("tr", "turkish")) else "en"
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
         v = os.environ.get(var, "")
-        if v:
+        if v and v not in ("C", "POSIX", "C.UTF-8"):
             return "tr" if v.lower().startswith("tr") else "en"
     try:
         loc = locale.getlocale()[0] or ""
     except ValueError:
         loc = ""
-    if not loc and os.name == "nt":
-        try:
-            import ctypes
-
-            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()  # type: ignore[attr-defined]
-            return "tr" if (lang_id & 0x3FF) == 0x1F else "en"
-        except Exception:  # noqa: BLE001
-            return "en"
     return "tr" if loc.lower().startswith(("tr", "turkish")) else "en"
 
 

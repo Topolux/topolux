@@ -30,6 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from topolux.core import proc as procs
 from topolux.sfm.locate import colmap_home, exe_in
 
 log = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ def unpack(archive: Path, target: Path) -> Path:
 def check_runs(exe: Path) -> str:
     """First line of ``colmap -h``; raises InstallError when the program does not start."""
     try:
-        p = subprocess.run([str(exe), "-h"], capture_output=True, text=True, timeout=60)
+        p = procs.run([str(exe), "-h"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError(f"{exe} does not start: {exc}") from exc
     text = ((p.stdout or "") + (p.stderr or "")).strip()
