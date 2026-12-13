@@ -73,8 +73,12 @@ def image_root(cfg) -> Path:
     """Folder the image names of the reconstruction refer to.
 
     Multispectral projects run SfM on 8-bit copies of the reference band,
-    thermal projects on 8-bit temperature images; the import stage writes them.
+    thermal projects on 8-bit temperature images, projects with HEIC/HEIF or
+    RAW photos on JPEG copies; the import stage writes them.
     """
     if cfg.multispectral.enabled or cfg.thermal.enabled:
         return cfg.workdir / "import" / "sfm_images"
+    conv = cfg.workdir / "import" / "sfm_images"
+    if (conv / ".converted").is_file():  # HEIC/HEIF or RAW images converted by the import stage
+        return conv
     return cfg.image_dir

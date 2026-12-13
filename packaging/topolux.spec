@@ -18,7 +18,8 @@ datas, binaries, hidden = [], [], []
 datas += collect_data_files("topolux", excludes=["**/__pycache__/**"])
 datas += copy_metadata("topolux")  # the stage and plugin entry points live in the metadata
 hidden += collect_submodules("topolux", filter=lambda m: ".splat.engines" not in m)
-for pkg in ("pycolmap", "pyproj"):
+# pi-heif (HEIC photos) has no PyInstaller hook; OpenCV and rawpy have their own
+for pkg in ("pycolmap", "pyproj", "pi_heif"):
     try:
         d, b, h = collect_all(pkg)
     except Exception:  # not installed on this platform
@@ -34,7 +35,8 @@ if sys.platform == "win32":
         datas, binaries = collect_delvewheel_libs_directory("topolux", datas=datas, binaries=binaries)
     except Exception:
         pass
-for pkg in ("pydantic", "jinja2", "numpy", "pillow", "pycolmap", "pyproj"):
+for pkg in ("pydantic", "jinja2", "numpy", "pillow", "pycolmap", "pyproj", "opencv-python-headless", "pi-heif",
+            "rawpy"):
     try:
         datas += copy_metadata(pkg)
     except Exception:

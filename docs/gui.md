@@ -22,9 +22,12 @@ passed to `topolux-gui` starts the wizard.
 
 ![New project wizard](assets/gui-wizard.png)
 
-1. **Photos:** drop or pick the folder. Topolux reads every photo in the
-   background: camera, image size, GPS positions (and RTK fix) and flight
-   height, and warns about photos without GPS or from several cameras.
+1. **Photos:** drop or pick the folder, or drop or pick video files
+   (**Choose video files**). Topolux reads every photo in the background:
+   camera, image size, GPS positions (and RTK fix) and height, and warns
+   about photos without GPS or from several cameras. Phone photos (HEIC,
+   RAW) and videos (MP4, MOV) in the folder are taken as they are; the key
+   frames of the videos are picked when the project runs.
 2. **Location:** the coordinate system of the results. Topolux suggests one
    from the photo positions (UTM, and TUREF TM zones in Türkiye) and lists
    the usual systems of the area; **More coordinate systems** opens the whole
@@ -32,8 +35,13 @@ passed to `topolux-gui` starts the wizard.
    found by themselves, and the coordinate system of the control points is
    recognised by checking which system puts them under the photos; it can be
    changed under **System of the control points**.
-3. **Processing:** quality (Fast, Balanced, High quality) and the outputs to
-   make. Fewer outputs and a lower quality finish sooner.
+3. **Processing:** the kind of project, quality (Fast, Balanced, High
+   quality) and the outputs to make. **Aerial survey** makes surface and
+   terrain models and an orthomosaic; **Close range** (buildings, rooms and
+   objects, see [close range](closerange.md)) makes a full 3D model. Topolux
+   suggests one: close range for videos, phone photos and photos without
+   GPS, aerial for drone cameras. Fewer outputs and a lower quality finish
+   sooner.
 4. **Save:** project name and folder (the photos stay where they are), and
    whether to start right away.
 
@@ -57,7 +65,8 @@ their geoid model, which PROJ downloads when its network access is on
 ![Project page](assets/gui-project.png)
 
 The project page shows what Topolux found (photos, positions, coordinate
-system, control points) and the choices that matter most: quality, outputs,
+system, control points) and the choices that matter most: the kind of
+project, quality, outputs,
 coordinate system and control point files. **All settings** opens every
 option, grouped by section with a search box, and the project file itself as
 text (**Apply** checks and loads it). Changes are saved before a run;
@@ -95,8 +104,9 @@ reset.
 ![Results](assets/gui-results.png)
 
 Photos aligned, reprojection error, control and check point errors, ground
-sample distance and area, the warnings of the run, the error of each point
-and every output file (double-click opens it). **Open full report** opens
+sample distance and area, the warnings of the run, the error of each point,
+the key frames taken from each video (a strip of thumbnails and their
+folder) and every output file (double-click opens it). **Open full report** opens
 the HTML report.
 
 ## COLMAP

@@ -15,7 +15,7 @@ from topolux.georef.helmert import Similarity
 from topolux.io.pointcloud import write_las, write_ply
 from topolux.sfm.colmap import ColmapError, colmap_runner
 from topolux.sfm.colmap_model import write_model_txt
-from topolux.stages._util import image_root, read_json, write_json
+from topolux.stages._util import file_signature, image_root, read_json, write_json
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,12 @@ class DenseStage(BaseStage):
     def enabled(self, cfg) -> bool:
         return cfg.dense.enabled
 
+    def input_signature(self, cfg):
+        if cfg.project.masks is None:
+            return None
+        root = cfg.resolve(cfg.project.masks)
+        return [str(root), file_signature(*sorted(root.rglob("*.png")))] if root.is_dir() else [str(root)]
+
     def run(self, ctx):
         import topolux.dense.engines  # noqa: F401  (registers the built-in engines)
 
@@ -58,14 +64,26 @@ class DenseStage(BaseStage):
         engine = engine() if isinstance(engine, type) else engine
         res = engine.run(inp, cfg.dense)
         xyz = np.asarray(res.xyz, np.float64)
+        rgb = res.rgb
+        removed = 0
+        if cfg.project.masks is not None and len(xyz):
+            from topolux.closerange.masks import filter_points
+
+            ctx.progress(0.95, "removing masked points")
+            keep = filter_points(xyz, recon, cfg.resolve(cfg.project.masks))
+            removed = int((~keep).sum())
+            xyz = xyz[keep]
+            rgb = None if rgb is None else np.asarray(rgb)[keep]
+            log.info("masks removed %d dense points", removed)
         ply = out / "cloud.ply"
-        write_ply(ply, xyz.astype(np.float32), res.rgb, comments=[f"offset {' '.join(map(str, recon.frame.offset))}",
+        write_ply(ply, xyz.astype(np.float32), rgb, comments=[f"offset {' '.join(map(str, recon.frame.offset))}",
                                                                    f"crs {recon.frame.crs}"])
         las = out / "cloud.las"
         off = np.asarray(recon.frame.offset)
-        write_las(las, xyz, res.rgb, offset=off)
+        write_las(las, xyz, rgb, offset=off)
         write_json(out / "frame.json", recon.frame.to_dict())
-        ctx.metrics[self.name] = {"engine": name, "points": int(len(xyz)), **{
+        ctx.metrics[self.name] = {"engine": name, "points": int(len(xyz)),
+                                  **({"masked_points": removed} if cfg.project.masks is not None else {}), **{
             k: v for k, v in res.info.items() if isinstance(v, (int, float, str, bool))}}
         log.info("dense cloud: %d points (%s)", len(xyz), name)
         return {"dense_cloud": ply, "dense_las": las}

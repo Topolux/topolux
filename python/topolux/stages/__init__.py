@@ -11,6 +11,7 @@ from topolux.stages import (  # noqa: F401
     dense,
     dsm,
     dtm,
+    frames,
     georef,
     gnss,
     importer,
@@ -20,6 +21,7 @@ from topolux.stages import (  # noqa: F401
     report,
     sfm,
     splat,
+    targets,
     thermal,
 )
 from topolux.stages._util import file_signature

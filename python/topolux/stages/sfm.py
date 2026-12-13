@@ -10,7 +10,7 @@ from topolux.core.model import ImageSet
 from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import SFM_BACKENDS, STAGES
 from topolux.georef.accuracy import reprojection_errors, summary
-from topolux.stages._util import image_root, write_json
+from topolux.stages._util import file_signature, image_root, write_json
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +23,12 @@ class SfmStage(BaseStage):
     provides = ("sparse", "sfm_info")
     config_sections = ("sfm",)
 
+    def input_signature(self, cfg):
+        if cfg.project.masks is None:
+            return None
+        root = cfg.resolve(cfg.project.masks)
+        return [str(root), file_signature(*sorted(root.rglob("*.png"))) if root.is_dir() else None]
+
     def run(self, ctx):
         cfg = ctx.config
         import topolux.sfm.colmap  # noqa: F401  (registers the built-in engine)
@@ -31,7 +37,18 @@ class SfmStage(BaseStage):
         engine = engine() if isinstance(engine, type) else engine
         images = ImageSet.load(ctx.artifact("images"))
         out = ctx.stage_dir(self.name)
-        res = engine.run(images, image_root(cfg), out / "work", cfg.sfm, ctx.threads)
+        masks = None
+        if cfg.project.masks is not None:
+            from topolux.closerange.masks import prepare_colmap_masks
+
+            masks, n = prepare_colmap_masks(cfg.resolve(cfg.project.masks),
+                                            [im.name for im in images.images.values()], out / "masks")
+            log.info("masks for %d of %d images", n, len(images.images))
+            if n == 0:
+                log.warning("no masks found in %s", cfg.project.masks)
+                masks = None
+        kw = {"masks": masks} if masks is not None else {}
+        res = engine.run(images, image_root(cfg), out / "work", cfg.sfm, ctx.threads, **kw)
         recon = res.recon
         if len(recon.poses) < 2:
             raise PipelineError("SfM registered fewer than 2 images")

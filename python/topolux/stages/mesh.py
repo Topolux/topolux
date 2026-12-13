@@ -23,20 +23,23 @@ log = logging.getLogger(__name__)
 @STAGES.register("mesh")
 class MeshStage(BaseStage):
     name = "mesh"
-    version = "1"
-    requires = ("oriented", "dsm_grid")
-    optional_requires = ("dense_cloud",)
+    version = "2"
+    requires = ("oriented",)
+    optional_requires = ("dsm_grid", "dense_cloud")
     provides = ("mesh", "mesh_ply")
     config_sections = ("mesh",)
 
     def enabled(self, cfg) -> bool:
-        return cfg.mesh.enabled and cfg.dsm.enabled
+        # the DSM mesh needs the DSM; Poisson meshes the dense cloud alone (close-range projects)
+        return cfg.mesh.enabled and (cfg.dsm.enabled or cfg.mesh.backend != "dsm")
 
     def run(self, ctx):
         cfg = ctx.config
         m = cfg.mesh
         recon = Reconstruction.load(ctx.artifact("oriented"))
-        dsm, spec = tiles.open_grid(ctx.artifact("dsm_grid"))
+        dsm = spec = None
+        if ctx.has("dsm_grid"):
+            dsm, spec = tiles.open_grid(ctx.artifact("dsm_grid"))
         out = ctx.stage_dir(self.name)
         cloud = colors = None
         if m.backend != "dsm" and ctx.has("dense_cloud"):
@@ -44,7 +47,8 @@ class MeshStage(BaseStage):
             cloud = np.asarray(xyz, np.float64)
         engine = MESH_BACKENDS.get(m.backend)
         engine = engine() if isinstance(engine, type) else engine
-        inp = MeshInput(dsm, spec, out, cloud, colors, ctx.threads, {"colmap": cfg.sfm.colmap})
+        centers = np.array([recon.poses[i].center for i in recon.registered_ids], np.float64).reshape(-1, 3)
+        inp = MeshInput(dsm, spec, out, cloud, colors, ctx.threads, {"colmap": cfg.sfm.colmap, "centers": centers})
         ctx.progress(0.0, f"meshing ({m.backend})")
         mesh = engine.run(inp, m)
         log.info("mesh: %d vertices, %d faces", mesh.n_vertices, mesh.n_faces)

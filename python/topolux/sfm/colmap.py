@@ -27,7 +27,15 @@ from topolux.core.registry import SFM_BACKENDS
 from topolux.georef import crs as crsmod
 from topolux.sfm.base import SfmResult
 from topolux.sfm.colmap_model import read_model_txt
-from topolux.sfm.pairs import exhaustive_pairs, sequential_pairs, spatial_pairs
+from topolux.sfm.pairs import (
+    descriptors,
+    exhaustive_pairs,
+    group_sequential_pairs,
+    merge_pairs,
+    retrieval_pairs,
+    sequential_pairs,
+    spatial_pairs,
+)
 
 log = logging.getLogger(__name__)
 
@@ -272,6 +280,56 @@ def _prior_enu(images: list[ImageRecord]) -> np.ndarray | None:
     return crsmod.transform(llh, "EPSG:4979", crsmod.local_enu_crs(lat0, lon0, h0))
 
 
+EXHAUSTIVE_MAX = 300  # "auto" pairing matches every pair up to this many images
+
+
+def video_labels(images: list[ImageRecord]) -> list[str]:
+    """Folder of each image when it holds video key frames (``video_*``), else ""."""
+    out = []
+    for im in images:
+        parts = im.name.replace("\\", "/").split("/")
+        out.append(parts[-2] if len(parts) > 1 and parts[-2].startswith("video_") else "")
+    return out
+
+
+def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, threads: int = 1):
+    """Image pairs to match and the pairing actually used."""
+    n = len(ordered)
+    pairing = cfg.pairing
+    labels = video_labels(ordered)
+
+    def retrieval(k):
+        desc = descriptors([Path(image_dir) / im.name for im in ordered], threads)
+        return retrieval_pairs(desc, k, np.array(labels))
+
+    if pairing == "spatial":
+        enu = _prior_enu(ordered)
+        if enu is None:
+            pairing = "exhaustive" if n <= EXHAUSTIVE_MAX else "auto"
+            log.warning("not every image has a position for spatial pairing; using %s matching", pairing)
+        else:
+            return spatial_pairs(enu, cfg.neighbors, cfg.max_pair_distance_m), "spatial"
+    if pairing == "exhaustive":
+        return exhaustive_pairs(n), "exhaustive"
+    if pairing == "sequential":
+        seq = sequential_pairs(n, cfg.sequential_overlap)
+        if cfg.loop_closure and n > cfg.sequential_overlap + 2:
+            return merge_pairs(seq, retrieval(max(3, cfg.retrieval_neighbors // 4))), "sequential+loops"
+        return seq, "sequential"
+    if pairing == "retrieval":
+        return merge_pairs(retrieval(cfg.retrieval_neighbors), group_sequential_pairs(labels, 3)), "retrieval"
+    # auto
+    if n <= EXHAUSTIVE_MAX:
+        return exhaustive_pairs(n), "exhaustive"
+    parts = [retrieval(cfg.retrieval_neighbors), group_sequential_pairs(labels, cfg.sequential_overlap)]
+    with_prior = [k for k, im in enumerate(ordered) if im.prior is not None and max(im.prior.sigma[:2]) <= 1.0]
+    if len(with_prior) > 2:
+        enu = _prior_enu([ordered[k] for k in with_prior])
+        sp = spatial_pairs(enu, cfg.neighbors, cfg.max_pair_distance_m)
+        parts.append(np.asarray(with_prior)[sp])
+    return merge_pairs(*parts), "auto"
+
+
 def remap_to_imageset(model: Reconstruction, names: dict[int, str], images: ImageSet) -> Reconstruction:
     """Re-key a COLMAP model by the image ids of ``images``."""
     by_name = images.by_name()
@@ -300,7 +358,8 @@ class ColmapBackend:
     def __init__(self, runner: ColmapRunner | None = None):
         self.runner = runner
 
-    def run(self, images: ImageSet, image_dir: Path, workdir: Path, cfg: SfmSection, threads: int) -> SfmResult:
+    def run(self, images: ImageSet, image_dir: Path, workdir: Path, cfg: SfmSection, threads: int,
+            masks: Path | None = None) -> SfmResult:
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         r = self.runner or colmap_runner(cfg.colmap, workdir / "colmap.log", auto_download=cfg.auto_download)
@@ -330,6 +389,7 @@ class ColmapBackend:
             r("feature_extractor",
               {"database_path": db, "image_path": image_dir, "image_list_path": lst},
               {("ImageReader.camera_model",): cfg.camera_model,
+               ("ImageReader.mask_path",): masks,
                ("ImageReader.single_camera",): True,
                ("ImageReader.camera_params",): params,
                ("FeatureExtraction.max_image_size", "SiftExtraction.max_image_size"): cfg.max_image_size,
@@ -342,17 +402,7 @@ class ColmapBackend:
         ordered = sorted(images.images.values(), key=lambda i: i.name)
         match_gpu = {("FeatureMatching.use_gpu", "SiftMatching.use_gpu"): use_gpu,
                      ("FeatureMatching.num_threads", "SiftMatching.num_threads"): threads}
-        pairing = cfg.pairing
-        enu = _prior_enu(ordered) if pairing == "spatial" else None
-        if pairing == "spatial" and enu is None:
-            pairing = "exhaustive" if len(ordered) <= 300 else "sequential"
-            log.warning("no position priors for spatial pairing; using %s matching", pairing)
-        if pairing == "spatial":
-            pairs = spatial_pairs(enu, cfg.neighbors, cfg.max_pair_distance_m)
-        elif pairing == "sequential":
-            pairs = sequential_pairs(len(ordered), cfg.sequential_overlap)
-        else:
-            pairs = exhaustive_pairs(len(ordered))
+        pairs, pairing = choose_pairs(ordered, image_dir, cfg, threads)
         pl = workdir / "match_pairs.txt"
         pl.write_text("".join(f"{ordered[i].name} {ordered[j].name}\n" for i, j in pairs))
         r("matches_importer", {"database_path": db, "match_list_path": pl, "match_type": "pairs"}, match_gpu,

@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "1.4.0"
+version = "1.5.0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,6 +27,11 @@ dependencies = [
     "pydantic>=2.5",
     "pillow>=10",
     "jinja2>=3.1",
+    # phone and camera inputs, installed with Topolux so nothing has to be converted by hand:
+    # video decoding (H.264, HEVC) and ArUco targets; HEIC/HEIF photos; RAW and DNG photos
+    "opencv-python-headless>=4.8",
+    "pi-heif>=0.20",
+    "rawpy>=0.21",
     "tomli>=2; python_version < '3.11'",
     # COLMAP as a library, so SfM works without a separate COLMAP program
     "pycolmap>=4.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64')",
@@ -47,8 +52,10 @@ topolux-gui = "topolux.gui:main"
 
 [project.entry-points."topolux.stages"]
 gnss = "topolux.stages.gnss:GnssStage"
+frames = "topolux.stages.frames:FramesStage"
 import = "topolux.stages.importer:ImportStage"
 control = "topolux.stages.control:ControlStage"
+targets = "topolux.stages.targets:TargetsStage"
 sfm = "topolux.stages.sfm:SfmStage"
 georef = "topolux.stages.georef:GeorefStage"
 adjust = "topolux.stages.adjust:AdjustStage"

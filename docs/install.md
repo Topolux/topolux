@@ -33,6 +33,10 @@ packages that bring everything with them, COLMAP included:
 
 The command line is in the same package: `topolux` next to `topolux-gui`.
 
+Phone and camera formats work out of the box: OpenCV reads video (H.264
+and HEVC), pi-heif reads HEIC/HEIF photos and rawpy develops RAW files. All
+three are installed with Topolux.
+
 ## Prebuilt wheels
 
 Wheels for Linux (x86_64), Windows (AMD64) and macOS (Apple silicon) are
@@ -40,7 +44,7 @@ attached to each [release](https://github.com/Topolux/topolux/releases).
 They include the compiled core with OpenMP.
 
 ```
-pip install "topolux-1.4.0-cp312-cp312-win_amd64.whl[geo,gui]"
+pip install "topolux-1.5.0-cp312-cp312-win_amd64.whl[geo,gui]"
 ```
 
 Extras:

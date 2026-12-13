@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.5.0
+
+Close-range and terrestrial photogrammetry: buildings, rooms and objects
+with any camera, indoors or outdoors, from photos or video.
+
+- `[project] mode = "closerange"` switches the defaults to a full 3D
+  Poisson mesh without DSM or orthomosaic, `auto` image pairing and videos
+  read from the image folder. `topolux init --mode closerange` writes a
+  commented starter file.
+- Phone formats with nothing to install: HEIC/HEIF photos and RAW files
+  (DNG, CR2, CR3, NEF, ARW, ...) are converted to JPEG once with their EXIF,
+  XMP and GPS; MP4/MOV videos from iPhone and Android (H.264, HEVC, 10 bit,
+  rotated) give key frames. When one shot is in two formats the JPEG is
+  used; the clip of an iPhone Live Photo is skipped.
+- Key frames from video (`[video]`, the `frames` stage and
+  `topolux frames`): sharp frames picked as the view moves, saved with the
+  camera make, model, focal length, time and GPS of the video.
+- Image pairing `retrieval` (images that look alike) and `auto`; sequential
+  pairing closes loops; frames of one video are matched with their
+  neighbours.
+- Scale and axes without GPS (`[scale]`): scale bars and known distances
+  with outlier rejection and check distances, printed ArUco targets
+  (`targets = "aruco"`, `target_size`), axes from three points or the up
+  direction of the photos, and local control points from a total station.
+- `[georef] positions = "auto"` leaves phone GPS out when it spreads over
+  too little against its noise (around an object, inside a room).
+- Masks (`[project] masks`): no tie points on masked pixels, and dense
+  points on masked pixels are removed.
+- Image groups (`[project] groups`): drone and ground images in one project,
+  with the GPS of a group left out when needed.
+- Poisson meshing without a DSM: normals from local plane fits turned
+  toward the cameras, surface far from the cloud cut away, mesh reduced to
+  `max_faces`. A thin cloud that the trim would remove completely is meshed
+  again without trim.
+- Report: known and check distances, scale, local frame, key frames,
+  converted photos and masked points.
+- Desktop interface: the wizard takes a folder with photos and videos or
+  video files picked one by one, and suggests the kind of project (close
+  range for videos, phone photos and photos without GPS). The project page
+  switches between aerial survey and close range, and the results page shows
+  the key frames taken from each video.
+- New dependencies: opencv-python-headless, pi-heif, rawpy.
+- New page: docs/closerange.md.
+
 ## 1.4.0
 
 A new desktop interface, in English and Turkish.

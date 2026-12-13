@@ -35,7 +35,8 @@ code { font-size:13px; }
   <div class="kpi"><b>{{ sfm.get('registered', 0) }} / {{ sfm.get('images', 0) }}</b><span>images registered</span></div>
   <div class="kpi"><b>{{ sfm.get('points', 0) | num }}</b><span>tie points</span></div>
   <div class="kpi"><b>{{ sfm.get('reprojection_px', {}).get('mean') | num(2) }} px</b><span>mean reprojection error</span></div>
-  <div class="kpi"><b>{{ ((dsm.get('gsd_m') or 0) * 100) | num(2) }} cm</b><span>ground sampling distance</span></div>
+  {% if dsm %}<div class="kpi"><b>{{ ((dsm.get('gsd_m') or 0) * 100) | num(2) }} cm</b><span>ground sampling distance</span></div>{% endif %}
+  {% if not dsm and check_stats %}<div class="kpi"><b>{{ (check_stats.rms * 1000) | num(1) }} mm</b><span>check distance RMS</span></div>{% endif %}
   {% if cp.get('n') %}<div class="kpi"><b>{{ (cp.rmse_xy * 100) | num(1) }} / {{ (cp.rmse_z * 100) | num(1) }} cm</b><span>check point RMSE XY / Z</span></div>{% endif %}
   {% if dsm.get('area_m2') %}<div class="kpi"><b>{{ (dsm.area_m2 / 10000) | num(2) }} ha</b><span>area covered</span></div>{% endif %}
 </div>
@@ -55,9 +56,27 @@ code { font-size:13px; }
 <table>
   {% set g0 = georef.get('georef', {}) %}
   <tr><th>Method</th><td>{{ g0.get('method') ~ ' + bundle adjustment' if georef.get('adjusted') else georef.get('method', 'none') }}</td></tr>
-  <tr><th>Coordinate system</th><td>{{ georef.get('target_crs') or 'arbitrary (not georeferenced)' }}</td></tr>
+  <tr><th>Coordinate system</th><td>{{ georef.get('target_crs') or ('local, in metres' if local_frame.get('scale') else 'arbitrary (not georeferenced)') }}</td></tr>
   <tr><th>Scale of SfM model</th><td>{{ (g0.get('scale') if georef.get('adjusted') else georef.get('scale')) | num(6) }}</td></tr>
 </table>
+
+{% if local_frame %}
+<table>
+  <tr><th>Local frame</th><td>{{ local_frame.method }}{% if local_frame.get('scale') %}, scale {{ local_frame.scale | num(6) }}{% endif %}</td></tr>
+  {% if local_frame.get('axes') %}<tr><th>Axes</th><td>{{ local_frame.axes }}</td></tr>{% endif %}
+</table>
+{% endif %}
+
+{% if distances %}
+<h3>Known distances (scale bars, targets)</h3>
+<table><tr><th>From</th><th>To</th><th>Role</th><th>Known (m)</th><th>Measured (m)</th><th>Error (mm)</th></tr>
+{% for r in distances %}<tr><td>{{ r.a }}</td><td>{{ r.b }}</td><td>{{ 'check' if r.check else ('scale' if r.used else (r.get('dropped') or 'not measured')) }}</td>
+<td>{{ r.known | num(4) }}</td><td>{{ r.measured | num(4) if r.measured is not none else '–' }}</td><td>{{ (r.error * 1000) | num(1) if r.get('error') is not none else '–' }}</td></tr>{% endfor %}
+</table>
+{% for title, st in (('Scale distances', scale_stats), ('Check distances', check_stats)) %}{% if st %}
+<p>{{ title }}: {{ st.count }}, RMS {{ (st.rms * 1000) | num(1) }} mm, largest {{ (st.max_abs * 1000) | num(1) }} mm.</p>
+{% endif %}{% endfor %}
+{% endif %}
 
 {% macro stats_table(title, s) -%}
 {% if s and s.get('n') %}
@@ -107,7 +126,9 @@ code { font-size:13px; }
   <tr><th>Image pairs matched</th><td>{{ sfm.get('pairs') | num }} ({{ sfm.get('pairing', '–') }})</td></tr>
   <tr><th>Mean track length</th><td>{{ sfm.get('mean_track_length') | num(2) }}</td></tr>
   <tr><th>Reprojection error median / p95</th><td>{{ sfm.get('reprojection_px', {}).get('median') | num(2) }} / {{ sfm.get('reprojection_px', {}).get('p95') | num(2) }} px</td></tr>
-  {% if metrics.get('dense') %}<tr><th>Dense points</th><td>{{ metrics.dense.points | num }} ({{ metrics.dense.engine }})</td></tr>{% endif %}
+  {% if metrics.get('frames') %}<tr><th>Video key frames</th><td>{{ metrics.frames.frames }} from {{ metrics.frames.videos }} videos</td></tr>{% endif %}
+  {% if metrics.get('import', {}).get('converted') %}<tr><th>Converted photos</th><td>{{ metrics['import'].converted }} HEIC/HEIF or RAW</td></tr>{% endif %}
+  {% if metrics.get('dense') %}<tr><th>Dense points</th><td>{{ metrics.dense.points | num }} ({{ metrics.dense.engine }}){% if metrics.dense.get('masked_points') %}, {{ metrics.dense.masked_points | num }} removed by masks{% endif %}</td></tr>{% endif %}
   {% if dsm %}<tr><th>DSM</th><td>{{ dsm.cols }} x {{ dsm.rows }} at {{ dsm.resolution_m | num(3) }} m, {{ (dsm.valid_fraction * 100) | num(1) }} % filled, from {{ dsm.source }} cloud</td></tr>{% endif %}
 </table>
 

@@ -344,7 +344,6 @@ TR: dict[str, str] = {
     "System of the control points": "Kontrol noktalarının sistemi",
     "Same as the output system": "Çıktı sistemiyle aynı",
     # survey warnings
-    "No photos (JPG, TIFF or PNG) in this folder.": "Bu klasörde fotoğraf (JPG, TIFF ya da PNG) yok.",
     "Fewer than 5 photos: a 3D model needs overlapping photos of the same area.":
         "5'ten az fotoğraf: 3B model için aynı alanın örtüşen fotoğrafları gerekir.",
     "The photos carry no GPS position. Add ground control points to georeference the results, or the model "
@@ -484,4 +483,39 @@ TR: dict[str, str] = {
     "Threads": "İş parçacığı",
     "Native": "Yerel hızlandırma",
     "Tile size": "Karo boyutu",
+    # close range, phone photos and video
+    "Drop the photo folder or videos here": "Fotoğraf klasörünü ya da videoları buraya bırakın",
+    "or click to choose the folder. Phone photos (HEIC, RAW) and videos (MP4, MOV) work as they are.":
+        "ya da klasörü seçmek için tıklayın. Telefon fotoğrafları (HEIC, RAW) ve videolar (MP4, MOV) olduğu gibi "
+        "kullanılır.",
+    "Choose video files…": "Video dosyalarını seç…",
+    "Videos…": "Videolar…",
+    "Videos": "Videolar",
+    "Videos (*.mp4 *.mov *.m4v *.3gp *.avi *.mkv *.mts *.m2ts *.webm *.insv);;All files (*)":
+        "Videolar (*.mp4 *.mov *.m4v *.3gp *.avi *.mkv *.mts *.m2ts *.webm *.insv);;Tüm dosyalar (*)",
+    "{n} videos": "{n} video",
+    "1 video": "1 video",
+    "Kind of project": "Proje türü",
+    "Kind of project: {m}": "Proje türü: {m}",
+    "Videos: {v}": "Videolar: {v}",
+    "Topolux suggests one from the photos; you can change it later.":
+        "Topolux fotoğraflara bakarak birini önerir; sonra değiştirebilirsiniz.",
+    "Changes the outputs and how the photos are matched and scaled.":
+        "Çıktıları ve fotoğrafların nasıl eşleştirilip ölçeklendirileceğini değiştirir.",
+    "Aerial survey": "Hava ölçmesi",
+    "Drone or aircraft photos looking down: surface and terrain models, orthomosaic, point cloud.":
+        "İHA ya da uçaktan aşağı bakan fotoğraflar: yüzey ve arazi modeli, ortomozaik, nokta bulutu.",
+    "Close range": "Yersel / yakın mesafe",
+    "Buildings, rooms and objects with any camera or a phone video, indoors or outdoors: a full 3D model.":
+        "Herhangi bir kamera ya da telefon videosuyla binalar, odalar ve nesneler, iç ya da dış mekân: tam 3B model.",
+    "No photos or videos in this folder.": "Bu klasörde fotoğraf ya da video yok.",
+    "{n} photos in HEIC or RAW format are converted to JPEG when the project runs.":
+        "HEIC ya da RAW biçimindeki {n} fotoğraf, proje çalışırken JPEG'e dönüştürülür.",
+    "Key frames become the photos when the project runs": "Proje çalışırken anahtar kareler fotoğraf olarak kullanılır",
+    "Video key frames (JSON)": "Video anahtar kareleri (JSON)",
+    "Key frames from video": "Videodan anahtar kareler",
+    "Sharp frames Topolux picked as the camera moved; they are used like photos.":
+        "Kamera ilerledikçe Topolux'un seçtiği net kareler; fotoğraf gibi kullanılır.",
+    "{v}: {n} key frames from {t}": "{v}: {t} uzunluğundaki videodan {n} anahtar kare",
+    "Open frames": "Kareleri aç",
 }

@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 # options each step understands, in COLMAP command-line names
 _OPTIONS = {
     "feature_extractor": ("ImageReader.camera_model", "ImageReader.single_camera", "ImageReader.camera_params",
+                          "ImageReader.mask_path",
                           "FeatureExtraction.max_image_size", "SiftExtraction.max_num_features",
                           "FeatureExtraction.use_gpu", "FeatureExtraction.num_threads"),
     "matches_importer": ("FeatureMatching.use_gpu", "FeatureMatching.num_threads"),
@@ -157,6 +158,8 @@ class PycolmapRunner:
             reader.camera_model = str(opts["ImageReader.camera_model"])
         if opts.get("ImageReader.camera_params"):
             reader.camera_params = str(opts["ImageReader.camera_params"])
+        if opts.get("ImageReader.mask_path"):
+            reader.mask_path = str(opts["ImageReader.mask_path"])
         ext = pc.FeatureExtractionOptions()
         for key, attr in (("FeatureExtraction.max_image_size", "max_image_size"),
                           ("FeatureExtraction.num_threads", "num_threads")):

@@ -111,3 +111,31 @@ def set_output(cfg: Config, section: str, on: bool) -> Config:
     from topolux.gui.fields import with_value
 
     return with_value(cfg, f"{section}.enabled", bool(on))
+
+
+# kinds of project: (mode, title, summary)
+MODES = (
+    ("aerial", "Aerial survey",
+     "Drone or aircraft photos looking down: surface and terrain models, orthomosaic, point cloud."),
+    ("closerange", "Close range",
+     "Buildings, rooms and objects with any camera or a phone video, indoors or outdoors: a full 3D model."),
+)
+
+
+def with_mode(cfg: Config, mode: str) -> Config:
+    """``cfg`` switched to another kind of project, with the defaults of that mode.
+
+    The options a mode changes (see ``CLOSERANGE_DEFAULTS``) go to the new
+    mode's defaults; every other option stays as it is.
+    """
+    from topolux.core.config import CLOSERANGE_DEFAULTS
+
+    data = cfg.model_dump(exclude={"base_dir"})
+    data["project"]["mode"] = mode
+    aerial = Config().model_dump()
+    for sec, values in CLOSERANGE_DEFAULTS.items():
+        for key, value in values.items():
+            data[sec][key] = value if mode == "closerange" else aerial[sec][key]
+    new = Config.model_validate(data)
+    new.base_dir = cfg.base_dir
+    return new

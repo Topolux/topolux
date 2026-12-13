@@ -71,6 +71,7 @@ def test_every_text_has_a_turkish_translation():
                     texts.add(t)
     texts |= {p.title for p in presets.PRESETS.values()} | {p.summary for p in presets.PRESETS.values()}
     texts |= {t for _, t in presets.OUTPUTS}
+    texts |= {t for _, t, _ in presets.MODES} | {d for _, _, d in presets.MODES}
     missing = sorted(t for t in texts if t not in TR)
     assert not missing, missing
     for en, tr_text in TR.items():  # the same {fields} on both sides
@@ -301,3 +302,72 @@ def test_world_outlines():
     # the Bosphorus coast is near Istanbul
     near = np.hypot(pts[:, 0] - 29.0, pts[:, 1] - 41.05) < 0.2
     assert near.any()
+
+
+def test_scan_phone_folder_and_mode(tmp_path):
+    import shutil
+
+    from PIL import Image
+    from topolux.gui import presets, scan
+
+    shutil.copy(Path(__file__).parent / "data" / "phone.heic", tmp_path / "IMG_1.HEIC")
+    (tmp_path / "IMG_1.MOV").write_bytes(b"live photo clip")
+    Image.new("RGB", (40, 30)).save(tmp_path / "IMG_2.JPG")
+    (tmp_path / "IMG_2.DNG").write_bytes(b"raw of the same shot")
+    (tmp_path / "walk.mp4").write_bytes(b"a video")
+    s = scan.scan_folder(tmp_path)
+    assert [p.name for p in s.images] == ["IMG_1.HEIC", "IMG_2.JPG"] and s.converted == 1
+    assert [p.name for p in s.videos] == ["walk.mp4"]
+    assert "Apple iPhone 15 Pro" in s.cameras and scan.suggest_mode(s) == "closerange"
+    drone = scan.SurveyScan(tmp_path, [tmp_path / "a.jpg"], with_gps=1)
+    drone.cameras["DJI FC6310"] = 1
+    assert scan.suggest_mode(drone) == "aerial"
+    cfg = presets.with_mode(Config(), "closerange")
+    assert cfg.mesh.backend == "poisson" and not cfg.dsm.enabled and cfg.video.scan
+    back = presets.with_mode(cfg, "aerial")
+    assert back.dsm.enabled and back.mesh.backend == "dsm" and not back.video.scan
+
+
+def test_wizard_with_videos(qapp, tmp_path):
+    import topolux
+    from topolux.gui.wizard import NewProjectWizard
+
+    vids = []
+    for n in ("a.mp4", "b.mov"):
+        (tmp_path / n).write_bytes(b"not decoded here")
+        vids.append(tmp_path / n)
+    w = NewProjectWizard()
+    w.choose_videos(vids)
+    w.wait_scan()
+    assert w.survey.count == 0 and len(w.survey.videos) == 2 and w.next_btn.isEnabled()
+    assert w.mode == "closerange" and not w.switches["dsm"].isChecked() and w.switches["mesh"].isChecked()
+    w._next()
+    w._next()
+    w._next()
+    assert "Close range" in w.summary_text.text() and "a.mp4" in w.summary_text.text()
+    w.start_box.setChecked(False)
+    w.finish()
+    assert w.project_path == tmp_path / "a" / "topolux.toml"
+    cfg = topolux.Project(w.project_path).config
+    assert cfg.project.mode == "closerange" and [p.name for p in cfg.video.files] == ["a.mp4", "b.mov"]
+    assert (tmp_path / "a" / "images").is_dir() and not cfg.dsm.enabled
+
+
+def test_report_page_video_frames(qapp, tmp_path):
+    from PIL import Image
+    from topolux.gui.report_page import ReportPage
+
+    folder = tmp_path / "images" / "video_walk"
+    folder.mkdir(parents=True)
+    for k in range(9):
+        Image.new("RGB", (64, 36), (k * 20, 0, 0)).save(folder / f"walk_{k * 500:08d}.jpg")
+    rows = [{"video": str(tmp_path / "walk.mp4"), "folder": str(folder), "frames": 9, "duration_s": 12.0}]
+    (tmp_path / "frames.json").write_text(json.dumps(rows))
+    page = ReportPage()
+    page.set_results({"frames": tmp_path / "frames.json"}, tmp_path)
+    assert not page.frames_card.isHidden()
+    thumbs = [w for w in page.frames_card.findChildren(__import__("PySide6.QtWidgets").QtWidgets.QLabel)
+              if w.pixmap() is not None and not w.pixmap().isNull()]
+    assert 1 <= len(thumbs) <= 6
+    page.set_results({}, None)
+    assert page.frames_card.isHidden()

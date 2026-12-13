@@ -52,10 +52,63 @@ def _first_prior(recon: Reconstruction):
     return None
 
 
+MIN_EXTENT_SIGMA = 10.0  # positions are kept when the cameras spread over this many times their noise
+
+
+def positions_usable(recon: Reconstruction, policy: str = "auto") -> tuple[bool, str]:
+    """Whether the camera positions should georeference the model, and why not.
+
+    With ``policy = "auto"`` positions are left out when their spread is small
+    against their noise (phone GPS inside a room or around one object).
+    """
+    pri = [recon.images[i].prior for i in recon.registered_ids if recon.images[i].prior is not None]
+    if policy == "use" or not pri:
+        return True, ""
+    if policy == "ignore":
+        return False, "georef.positions = \"ignore\""
+    sig_h = float(np.median([max(p.sigma[0], p.sigma[1]) for p in pri]))
+    if len(pri) >= 3:
+        llh = np.array([(p.lat, p.lon, p.h) for p in pri])
+        enu = crsmod.transform(llh, "EPSG:4979", crsmod.local_enu_crs(*llh.mean(0)))
+        extent = float(np.linalg.norm(enu[:, :2].max(0) - enu[:, :2].min(0)))
+        if extent < MIN_EXTENT_SIGMA * sig_h:
+            return False, (f"the camera positions spread over {extent:.1f} m with a noise of about {sig_h:.1f} m, "
+                           "too little to orient the model")
+    return True, ""
+
+
+def strip_priors(recon: Reconstruction) -> Reconstruction:
+    """Copy of ``recon`` without camera position priors."""
+    from dataclasses import replace
+
+    out = Reconstruction(cameras=recon.cameras, images={k: replace(v, prior=None) for k, v in recon.images.items()},
+                         poses=recon.poses, observations=recon.observations, point_ids=recon.point_ids,
+                         points=recon.points, colors=recon.colors, errors=recon.errors, frame=recon.frame)
+    return out
+
+
 def georeference(recon: Reconstruction, control: ControlSet | None, target: str | None,
-                 method: str = "auto", ransac_threshold_m: float = 3.0, ransac_iterations: int = 500
-                 ) -> GeorefResult:
+                 method: str = "auto", ransac_threshold_m: float = 3.0, ransac_iterations: int = 500,
+                 positions: str = "auto") -> GeorefResult:
     control = control if control is not None and control.points else None
+    ignored = ""
+    if method in ("auto", "positions", "both"):
+        policy = positions if method == "auto" else ("ignore" if positions == "ignore" else "use")
+        ok, ignored = positions_usable(recon, policy)
+        if not ok:
+            if method != "auto":
+                raise ValueError(f"georef.method = {method!r} needs camera positions, but {ignored}")
+            recon = strip_priors(recon)
+            log.info("camera positions left out: %s", ignored)
+    res = _georeference(recon, control, target, method, ransac_threshold_m, ransac_iterations)
+    if ignored:
+        res.report["positions_ignored"] = ignored
+    return res
+
+
+def _georeference(recon: Reconstruction, control: ControlSet | None, target: str | None,
+                  method: str = "auto", ransac_threshold_m: float = 3.0, ransac_iterations: int = 500
+                  ) -> GeorefResult:
 
     # target CRS
     ref = _first_prior(recon)

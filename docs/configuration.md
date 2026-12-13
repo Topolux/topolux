@@ -12,11 +12,45 @@ them).
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `name` | `"topolux-project"` | Shown in the report. |
+| `mode` | `"aerial"` | `aerial` (drone survey: DSM, DTM, orthomosaic) or `closerange` (terrestrial, rooms, objects: full 3D mesh, local frame). The mode changes the defaults of other sections; see [close range](closerange.md). |
 | `images` | `"images"` | Folder with the photos. |
 | `workdir` | `"topolux_out"` | Output folder. |
-| `image_extensions` | `.jpg .jpeg .tif .tiff .png` | Files taken as images. |
+| `image_extensions` | JPEG, PNG, TIFF, HEIC/HEIF and RAW (DNG, CR2, CR3, NEF, ARW, ...) | Files taken as images. HEIC and RAW are converted to JPEG once, in the work folder. When one shot is in two formats, the JPEG is used. |
 | `recursive` | `false` | Look in sub-folders too. |
 | `image_list` | none | Text file of image names (relative to `images`, one per line); only these are used. `topolux split` writes one per submodel. |
+| `masks` | none | Folder of PNG masks (`<image name>.png` or `<image stem>.png`), black where the image is to be ignored. |
+| `groups` | `[]` | Sub folders with their own settings: `{ folder = "ground", positions = "none" }` leaves the GPS of those images out. |
+
+## `[video]`
+
+Key frames from videos; see [close range](closerange.md#key-frames-from-video).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `files` | `[]` | Videos (MP4, MOV, ...). Their frames go to `<images>/video_<name>/`. |
+| `scan` | `false` (`true` in close-range mode) | Also use the videos found in the image folder. A video next to a photo of the same name (an iPhone Live Photo) is skipped. |
+| `max_fps` | 4.0 | Frames per second examined. |
+| `advance` | 0.2 | A new key frame once the view moved this fraction of the frame width. |
+| `min_sharpness` | 0.6 | Frames sharper than this fraction of the local median are candidates. |
+| `max_frames` | 0 | Per video; 0 = no limit. |
+| `focal_35mm` | from the file | 35 mm equivalent focal length when the video does not say. |
+| `max_size` | 0 | Longest side of the saved frames; 0 = full size. |
+| `jpeg_quality` | 95 | |
+
+## `[scale]`
+
+Scale and axes of a model without usable GPS or control in a CRS; see
+[close range](closerange.md#scale-and-axes).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `observations` | none | CSV of target measurements: `point,image,u,v` in pixels. |
+| `distances` | `[]` | `{ a, b, length, sigma = 0.001, check = false }` in metres. Check distances are reported, not used. |
+| `targets` | `"none"` | `"aruco"` finds printed ArUco markers; marker 7 becomes `T7` and its corners `T7.0` to `T7.3`. |
+| `dictionary` | `"DICT_4X4_50"` | ArUco dictionary. |
+| `target_size` | none | Printed marker side (m); every marker seen then scales the model. |
+| `origin`, `x_axis`, `plane` | none | Three points: origin, a point on +X, a point in the XY plane on the +Y side. |
+| `up` | `"cameras"` | Without axis points: `cameras` takes +Z from the up direction of the photos, `none` keeps the SfM axes. |
 
 ## `[crs]`
 
@@ -71,8 +105,10 @@ for every key.
 | `camera_model` | `"OPENCV"` | COLMAP camera model. |
 | `single_camera` | `false` | One camera for all images. |
 | `max_image_size`, `max_num_features` | 3200, 8192 | Feature extraction. |
-| `pairing` | `"spatial"` | `spatial`, `exhaustive` or `sequential`. |
+| `pairing` | `"spatial"` (`"auto"` in close-range mode) | `spatial`, `exhaustive`, `sequential`, `retrieval` (images that look alike) or `auto` (every pair up to 300 images, otherwise retrieval plus video neighbours plus accurate positions). |
 | `neighbors`, `max_pair_distance_m`, `sequential_overlap` | 20, none, 10 | Pair selection. |
+| `retrieval_neighbors` | 20 | Retrieval: most similar images matched with each image. |
+| `loop_closure` | `true` | Sequential: also match frames that look alike, so a walk back past the start closes the loop. |
 | `use_gpu` | `"auto"` | `auto`, `yes` or `no`. |
 | `extra_args` | | Extra COLMAP options per command. |
 
@@ -82,6 +118,7 @@ for every key.
 |-----|---------|---------|
 | `method` | `"auto"` | `positions`, `gcp`, `both`, `none` or `auto`. |
 | `ransac_threshold_m`, `ransac_iterations` | 3.0, 500 | Robust 7-parameter fit. |
+| `positions` | `"auto"` | Camera positions for georeferencing: `auto` leaves them out when they spread over too little against their noise (phone GPS around an object), `use` or `ignore`. |
 
 ## `[adjust]`
 
@@ -157,8 +194,8 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | |
-| `backend` | `"dsm"` | `"dsm"`: 2.5D mesh of the DSM, fast, no overhangs. `"colmap_poisson"`: screened Poisson surface of the dense cloud with COLMAP. |
-| `max_faces` | 1000000 | The DSM mesh is thinned to stay below this. |
+| `backend` | `"dsm"` (`"poisson"` in close-range mode) | `"dsm"`: 2.5D mesh of the DSM, fast, no overhangs. `"poisson"`: full 3D screened Poisson surface of the dense cloud; works without a DSM. |
+| `max_faces` | 1000000 | The mesh is reduced to stay below this. |
 | `texture` | `"views"` | `"views"` builds a texture atlas from the original images; `"none"` keeps vertex colours only. |
 | `texture_scale` | 0.5 | Images are decoded at this scale for the atlas. |
 | `page_size` | 4096 | Atlas page side in pixels. |
