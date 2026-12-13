@@ -36,22 +36,5 @@ Develops camera RAW files with LibRaw (LGPL 2.1 or CDDL 1.0).
 
 Natural Earth
 The coastlines and country borders drawn in the coordinate system picker
-(python/topolux/gui/assets/world_outlines.npz) come from OpenCV (opencv-python-headless)
-Licensed under the Apache License 2.0 (https://github.com/opencv/opencv).
-Used to read video files and to find printed ArUco markers. Its wheels carry
-an FFmpeg build: LGPL 2.1 or later on Linux and Windows. The macOS wheels
-carry an FFmpeg build configured with GPL components (including libx264 and
-libx265), so the macOS package of Topolux contains GPL-licensed libraries;
-their source is available from https://ffmpeg.org and
-https://github.com/opencv/opencv-python.
-
-pi-heif
-Licensed under the BSD 3-clause license (https://github.com/bigcat88/pillow_heif).
-Reads HEIC/HEIF photos with libheif and libde265 (LGPL 3.0).
-
-rawpy
-Licensed under the MIT license (https://github.com/letmaik/rawpy).
-Develops camera RAW files with LibRaw (LGPL 2.1 or CDDL 1.0).
-
-Natural Earth
+(python/topolux/gui/assets/world_outlines.npz) come from Natural Earth
 1:50m data, which is in the public domain (https://www.naturalearthdata.com).
