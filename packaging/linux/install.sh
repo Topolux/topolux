@@ -37,7 +37,7 @@ esac
 
 HERE="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
 TMP=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
+cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
 trap cleanup EXIT
 
 if [ -x "$HERE/topolux/topolux-gui" ]; then
@@ -89,3 +89,4 @@ esac
 if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && ! "$APP_DIR/topolux-gui" --self-test >/dev/null 2>&1; then
     say "The window could not open here. On Debian or Ubuntu this usually needs: sudo apt install libxcb-cursor0 libegl1"
 fi
+exit 0

@@ -31,7 +31,7 @@ jobs:
           - name: Linux
             os: ubuntu-22.04  # older glibc, so the package runs on more distributions
           - name: macOS
-            os: macos-14      # Apple silicon
+            os: macos-latest  # Apple silicon
     defaults:
       run:
         shell: bash
