@@ -171,7 +171,7 @@ def rectify(recon: Reconstruction, a: int, b: int, scales: dict[int, tuple[float
         Ka, Da = opencv_camera(recon.cameras[recon.images[a].camera_id].brown, *scales[a][:2])
         Kb, Db = opencv_camera(recon.cameras[recon.images[b].camera_id].brown, *scales[b][:2])
         R = pb.R @ pa.R.T
-        T = pb.t - R @ pa.t
+        T = (pb.t - R @ pa.t).reshape(3, 1)  # OpenCV 5 wants a column vector
         size = (scales[a][2], scales[a][3])
         R1, R2, P1, P2, _Q, _r1, _r2 = cv2.stereoRectify(Ka, Da, Kb, Db, size, R, T,
                                                          flags=cv2.CALIB_ZERO_DISPARITY, alpha=-1)
