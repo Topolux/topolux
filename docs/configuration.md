@@ -144,7 +144,7 @@ are weighted by their sigmas; check points are never used.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | |
-| `backend` | `"auto"` | COLMAP PatchMatch with CUDA, else the sparse cloud. |
+| `backend` | `"auto"` | `sgm`, `colmap` or `sparse`. `auto`: SGM on the CPU for nadir surveys; COLMAP PatchMatch for the `quality` preset and other blocks when COLMAP has CUDA, SGM otherwise. |
 | `preset` | `"balanced"` | `fast`, `balanced` or `quality`; sets the keys below that are not given. See [Dense matching speed](dense.md). |
 | `resolution` | none | Wanted point spacing (m); sets the image size from the GSD. |
 | `max_image_size` | preset | Longest side of the matched images in pixels. |
@@ -160,6 +160,8 @@ are weighted by their sigmas; check points are never used.
 | `min_num_pixels` | preset | Fusion: depth maps that must agree on a point. |
 | `workers` | 0 | PatchMatch jobs per GPU; 0 picks from the free GPU memory (at most 3). |
 | `reuse` | `true` | Keep finished depth maps when the settings are the same (resume). |
+| `pairs_per_image` | preset | SGM: stereo partners per image (1, 2, 3). |
+| `min_pairs` | preset | SGM: pairs that must agree on a point (1, 2, 2). |
 
 ## `[dsm]`
 

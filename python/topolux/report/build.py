@@ -64,7 +64,8 @@ def collect(ctx) -> dict:
                                 + ", ".join(acc["control_not_triangulated"]))
     if m.get("dense", {}).get("engine") == "sparse":
         what = "The DSM and orthomosaic use" if cfg.dsm.enabled else "The mesh uses"
-        data["warnings"].append(f"{what} the sparse tie points; install a CUDA build of COLMAP for a dense cloud.")
+        data["warnings"].append(f"{what} the sparse tie points; set backend = \"auto\" or \"sgm\" in [dense] "
+                                "for a dense cloud.")
     lf = acc.get("local_frame") or (acc if str(acc.get("method", "")).startswith("local") else {})
     ignored = acc.get("positions_ignored") or lf.get("positions_ignored")
     if ignored:

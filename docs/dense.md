@@ -1,15 +1,56 @@
 # Dense matching speed
 
-The dense stage turns the oriented images into a dense point cloud with
-COLMAP PatchMatch stereo on an NVIDIA GPU. It is usually the longest step,
-so `[dense] preset` sets how much detail to trade for time.
+The dense stage turns the oriented images into a dense point cloud. It is
+usually the longest step, so `[dense] preset` sets how much detail to trade
+for time.
 
 ```toml
 [dense]
 preset = "balanced"   # "fast", "balanced" or "quality"
+backend = "auto"      # "sgm", "colmap" or "sparse"
 ```
 
-## The presets
+## Two engines
+
+| Engine | Runs on | Made for | Picked by `auto` |
+|---|---|---|---|
+| `sgm` semi-global matching | CPU, all cores | nadir surveys | nadir blocks with `fast` or `balanced`; every block when COLMAP has no CUDA |
+| `colmap` PatchMatch stereo | NVIDIA GPU | oblique, close-range and final products | the `quality` preset and blocks that are not nadir, when COLMAP has CUDA |
+| `sparse` | anywhere | | only when there are no tie points to match from |
+
+A block counts as nadir when it is georeferenced and at least 80 % of the
+images look within 20 degrees of straight down.
+
+### SGM
+
+For each image SGM picks the neighbours it shares the most tie points with
+at a useful angle (best between 8 and 30 degrees), rectifies each pair,
+matches it with OpenCV's semi-global block matching and triangulates the
+disparities. The search range of each pair comes from the tie points both
+images see, so no setting is needed for the flight height or the relief.
+The clouds of all pairs go into a voxel grid in the compiled core; a voxel
+is kept when enough pairs agree on it (the voxels just above and below
+count too), which removes most wrong matches. The voxel size is about two
+matching pixels on the ground, or `resolution` when it is set.
+
+| | `fast` | `balanced` | `quality` |
+|---|---|---|---|
+| Image size | as for PatchMatch below | | |
+| Partners per image (`pairs_per_image`) | 1 | 2 | 3 |
+| Pairs that must agree (`min_pairs`) | 1 | 2 | 2 |
+| Block size | 5 | 5 | 3 |
+
+On a synthetic nadir block of 2400 x 1800 px images, SGM matches and fuses a
+pair in about 0.7 s on four CPU cores, with half of the points within 0.6
+pixels of the true surface. For the 86-image test flight below that should
+come to a few minutes against 44 minutes of PatchMatch on a laptop GPU; this
+estimate is not yet measured on the real images.
+
+SGM needs texture. Water, snow, glass and very smooth or repeating
+surfaces stay empty or noisy; PatchMatch (`backend = "colmap"`) handles them
+somewhat better.
+
+## The PatchMatch presets
 
 | | `fast` | `balanced` (default) | `quality` |
 |---|---|---|---|

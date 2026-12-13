@@ -29,6 +29,7 @@ if(TOPOLUX_BUILD_CORE)
     cpp/bindings/module.cpp
     cpp/ba/ba.cpp
     cpp/cloud/features.cpp
+    cpp/dense/fusion.cpp
     cpp/dsm/morph.cpp
     cpp/dsm/rasterize.cpp
     cpp/mesh/views.cpp

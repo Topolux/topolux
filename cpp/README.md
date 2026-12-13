@@ -10,6 +10,7 @@ through nanobind. Every kernel has a NumPy twin in
   camera parameters, forward-mode automatic differentiation (`jet.hpp`),
   dense Cholesky for small blocks and preconditioned conjugate gradients for
   large ones, Huber loss, camera position and point priors
+- `dense/` voxel fusion of the disparity maps of many stereo pairs (SGM engine)
 - `dsm/` point gridding, hole filling and min/max morphology for the ground
   filter
 - `ortho/` true orthorectification of one image onto the DSM grid: depth

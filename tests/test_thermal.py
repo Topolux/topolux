@@ -96,6 +96,10 @@ source = "file"
 file = "positions.csv"
 [sfm]
 backend = "fake"
+[dense]
+# the synthetic textures are smooth and periodic, which no stereo matcher handles;
+# these tests check the stages after dense matching on the exact tie points
+backend = "sparse"
 [dsm]
 resolution = 0.5
 fill_iterations = 8
