@@ -46,4 +46,5 @@ def colorize_heights(grid: np.ndarray, res: float, max_size: int = 1200) -> np.n
 
 
 def save_png(path, rgba: np.ndarray) -> None:
-    Image.fromarray(np.ascontiguousarray(rgba)).save(path, optimize=True)
+    # ``optimize`` tries every PNG filter and takes several times longer for a few percent
+    Image.fromarray(np.ascontiguousarray(rgba)).save(path)

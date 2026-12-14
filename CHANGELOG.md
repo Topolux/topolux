@@ -1,13 +1,39 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
-- Release files no longer wait for every platform. Each build (the one-click
-  installers, the Python wheels and the PRIDE PPP-AR tools) puts its own files
-  on the GitHub release as soon as they pass their tests, so a platform that is
-  late or cancelled (GitHub sometimes has no macOS machine free) does not hold
-  back the Windows and Linux downloads. The files of a released tag can also be
-  built and attached again by hand, with the tag as the input of the workflow.
+Faster processing after the camera alignment, with the same results.
+
+- Steps that do not need each other's results now run at the same time: the
+  3D mesh, the orthomosaic and the ground filter start together once the
+  surface model is ready, and the point classification starts as soon as the
+  ground filter ends. `[compute] parallel_stages` (3 by default) sets how many
+  run together; 1 restores the old order. The progress view shows each
+  running step as before.
+- SGM dense matching works on three image pairs at the same time and keeps
+  the next images loading in the background. The pairs are still fused in a
+  fixed order, so the point cloud is the same on every run.
+- The preview images in the report and the app are saved without the slow
+  PNG optimisation (about 3.5 s down to 0.4 s for a 3000 x 1700 preview).
+- The texture step skips faces that a photo cannot improve.
+- `topolux run` ends with the time of every step that ran, slowest first, and
+  the total.
+
+On a synthetic nadir block of 50 images (3000 x 2000 px) on a 4-core CPU
+without a GPU, the steps after the camera alignment went from 35.7 s to
+21 s, and dense matching from 9.0 s to 4.3 s, with the same 2,179,452
+points. The camera alignment itself (COLMAP feature extraction and
+matching, 76 s of 117 s here) is unchanged: it already uses every core and
+the GPU when there is one, and making it faster would mean smaller images or
+fewer features, which costs accuracy.
+
+The release files no longer wait for every platform. Each build (the
+one-click installers, the Python wheels and the PRIDE PPP-AR tools) puts its
+own files on the GitHub release as soon as they pass their tests, so a
+platform that is late or cancelled (GitHub sometimes has no macOS machine
+free) does not hold back the Windows and Linux downloads. The files of a
+released tag can also be built and attached again by hand, with the tag as
+the input of the workflow.
 
 ## 1.9.2
 

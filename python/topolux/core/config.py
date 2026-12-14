@@ -384,12 +384,22 @@ class ComputeSection(_Section):
     threads: int = 0  # 0 = all cores
     native: bool = True  # use the compiled core when it is installed
     tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = whole grid at once
+    # steps that do not depend on each other (e.g. mesh, orthomosaic, ground filter) run at the
+    # same time, up to this many; 1 runs one step after the other
+    parallel_stages: int = 3
 
     @field_validator("threads")
     @classmethod
     def _non_negative(cls, v: int) -> int:
         if v < 0:
             raise ValueError("threads must be >= 0")
+        return v
+
+    @field_validator("parallel_stages")
+    @classmethod
+    def _at_least_one(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("parallel_stages must be >= 1")
         return v
 
 

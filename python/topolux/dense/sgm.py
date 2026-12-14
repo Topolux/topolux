@@ -25,8 +25,11 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import threading
 import time
-from collections import Counter, OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict, deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -298,8 +301,9 @@ class SgmDense:
 
     name = "sgm"
 
-    def __init__(self, cache_images: int = 8):
+    def __init__(self, cache_images: int = 12, workers: int = 3):
         self.cache_images = cache_images
+        self.workers = workers  # pairs matched at the same time
 
     def run(self, inp: DenseInput, cfg: DenseSection) -> DenseResult:
         import cv2
@@ -340,35 +344,43 @@ class SgmDense:
 
         cache: OrderedDict = OrderedDict()
         scales: dict[int, tuple[float, float, int, int]] = {}
-
-        def image(i):
-            if i in cache:
-                cache.move_to_end(i)
-                return cache[i]
-            arr, sx, sy = load_image(path_of(i), scale)
-            cache[i] = arr
-            scales[i] = (sx, sy, arr.shape[1], arr.shape[0])
-            while len(cache) > self.cache_images:
-                cache.popitem(last=False)
-            return arr
-
+        lock = threading.Lock()
         stats = Counter()
         seconds = Counter()
-        for n, pair in enumerate(pairs):
-            progress(0.02 + 0.9 * n / len(pairs), f"pair {n + 1} of {len(pairs)}")
+
+        def image(i):
+            with lock:
+                fut = cache.get(i)
+                if fut is None:
+                    fut = cache[i] = Future()
+                    owner = True
+                else:
+                    cache.move_to_end(i)
+                    owner = False
+                while len(cache) > self.cache_images:
+                    cache.popitem(last=False)
+            if owner:
+                try:
+                    arr, sx, sy = load_image(path_of(i), scale)
+                except BaseException as exc:
+                    fut.set_exception(exc)
+                    raise
+                with lock:
+                    scales[i] = (sx, sy, arr.shape[1], arr.shape[0])
+                fut.set_result(arr)
+            return fut.result()
+
+        def match(pair):
+            """Load, rectify and match one pair (in a worker thread); None when it is skipped."""
             t0 = time.perf_counter()
-            ia, ib = image(pair.left), image(pair.right)
-            seconds["load_s"] += time.perf_counter() - t0
-            imgs = {pair.left: ia, pair.right: ib}
-            t0 = time.perf_counter()
-            rect = rectify(recon, pair.left, pair.right, scales)
-            if rect is None:
-                stats["skipped"] += 1
-                continue
-            rng = disparity_range(recon, rect)
+            imgs = {pair.left: image(pair.left), pair.right: image(pair.right)}
+            t1 = time.perf_counter()
+            with lock:
+                sc = {i: scales[i] for i in imgs}
+            rect = rectify(recon, pair.left, pair.right, sc)
+            rng = None if rect is None else disparity_range(recon, rect)
             if rng is None:
-                stats["skipped"] += 1
-                continue
+                return None, {"load_s": t1 - t0}
             m = rect.maps
             left = cv2.remap(imgs[rect.left], m[0], m[1], cv2.INTER_LINEAR)
             right = cv2.remap(imgs[rect.right], m[2], m[3], cv2.INTER_LINEAR)
@@ -378,17 +390,41 @@ class SgmDense:
             gr = cv2.cvtColor(right, cv2.COLOR_RGB2GRAY)
             if rect.vertical:
                 gl, gr = np.ascontiguousarray(gl.T), np.ascontiguousarray(gr.T)
-            seconds["rectify_s"] += time.perf_counter() - t0
-            t0 = time.perf_counter()
+            t2 = time.perf_counter()
             disp = sgbm_disparity(gl, gr, *rng, block=p["block"])
             if rect.vertical:
                 disp = np.ascontiguousarray(disp.T)
             drop_invalid(disp, valid_l, valid_r, rect.vertical)
-            seconds["match_s"] += time.perf_counter() - t0
-            t0 = time.perf_counter()
-            stats["points"] += fusion.add_disparity(disp, left, rect.vertical, *fusion_params(recon, rect))
-            seconds["fuse_s"] += time.perf_counter() - t0
-            stats["pairs"] += 1
+            t3 = time.perf_counter()
+            return (disp, left, rect), {"load_s": t1 - t0, "rectify_s": t2 - t1, "match_s": t3 - t2}
+
+        # Pairs are matched in worker threads (OpenCV and NumPy release the GIL) while this
+        # thread fuses the finished ones, in pair order so the result does not depend on timing.
+        workers = max(1, min(self.workers, inp.threads or os.cpu_count() or 1, len(pairs)))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sgm") as ex:
+            queue: deque = deque()
+            todo = iter(pairs)
+            for pair in todo:
+                queue.append(ex.submit(match, pair))
+                if len(queue) >= 2 * workers:
+                    break
+            n = 0
+            while queue:
+                progress(0.02 + 0.9 * n / len(pairs), f"pair {n + 1} of {len(pairs)}")
+                done_pair, secs = queue.popleft().result()
+                nxt = next(todo, None)
+                if nxt is not None:
+                    queue.append(ex.submit(match, nxt))
+                n += 1
+                seconds.update(secs)
+                if done_pair is None:
+                    stats["skipped"] += 1
+                    continue
+                disp, left, rect = done_pair
+                t0 = time.perf_counter()
+                stats["points"] += fusion.add_disparity(disp, left, rect.vertical, *fusion_params(recon, rect))
+                seconds["fuse_s"] += time.perf_counter() - t0
+                stats["pairs"] += 1
         progress(0.93, "fusing the pairs")
         t0 = time.perf_counter()
         xyz, rgb, _support = fusion.result(support)

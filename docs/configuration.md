@@ -237,3 +237,4 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 | `threads` | 0 | 0 = all cores. |
 | `native` | `true` | Use the compiled C++ core when it is installed. |
 | `tile_size` | 4096 | Raster tile side in cells for DSM and ortho; 0 = whole grid at once. |
+| `parallel_stages` | 3 | Steps that do not depend on each other (for example mesh, orthomosaic and ground filter) run at the same time, up to this many; 1 runs them one after the other. |

@@ -16,3 +16,13 @@ def test_init_status_plugins(tmp_path, capsys):
 def test_run_reports_errors(tmp_path):
     main(["init", str(tmp_path)])
     assert main(["-q", "run", "-c", str(tmp_path)]) == 1  # no image folder
+
+
+def test_format_times_lists_slowest_first():
+    from topolux.cli import format_times
+
+    out = format_times({"dsm": 2.0, "dense": 40.25, "mesh": 9.0}, 45.0).splitlines()
+    assert [ln.split()[0] for ln in out] == ["dense", "mesh", "dsm", "total"]
+    assert out[0].split()[1] == "40.2" or out[0].split()[1] == "40.3"
+    assert out[-1].split()[1] == "45.0"
+    assert "up to date" in format_times({}, 0.1)

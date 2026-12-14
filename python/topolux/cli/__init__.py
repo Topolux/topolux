@@ -6,6 +6,7 @@ import argparse
 import logging
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from topolux import __version__
@@ -69,11 +70,29 @@ def cmd_run(a) -> int:
     if a.no_native:
         cfg.compute.native = False
     force = a.force or ()
-    ctx = project.run(a.stages or None, force, a.until)
+    times: dict[str, float] = {}
+
+    def on_event(ev):
+        if ev.kind == "stage_done" and "seconds" in ev.data:
+            times[ev.stage] = float(ev.data["seconds"])
+
+    t0 = time.perf_counter()
+    ctx = project.run(a.stages or None, force, a.until, on_event=on_event)
+    wall = time.perf_counter() - t0
     for k in ("report", "ortho", "dsm", "dense_las"):
         if k in ctx.artifacts:
             print(f"{k:10s} {ctx.artifacts[k]}")
+    print(format_times(times, wall))
     return 0
+
+
+def format_times(times: dict[str, float], wall: float) -> str:
+    """Time per step that ran, slowest first, and the total; steps may overlap, so they can add up to more."""
+    if not times:
+        return f"total      {wall:.1f} s (all steps up to date)"
+    lines = [f"{n:10s} {s:8.1f} s" for n, s in sorted(times.items(), key=lambda kv: -kv[1])]
+    lines.append(f"{'total':10s} {wall:8.1f} s")
+    return "\n".join(lines)
 
 
 def cmd_bench_dense(a) -> int:
