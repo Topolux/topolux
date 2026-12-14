@@ -3,7 +3,8 @@ name: GNSS tools
 # Builds PRIDE PPP-AR (GPL-3.0, Wuhan University) from its published source
 # into a ready-to-run folder per platform. Topolux downloads it on first use
 # and runs it as a separate program; nothing of it is linked into Topolux.
-# On a v* tag the archives go on the release, next to the source they came from.
+# On a v* tag each platform's archive goes on the release as soon as it passes,
+# next to the source it came from.
 
 on:
   push:
@@ -17,6 +18,11 @@ on:
       - "tools/gnss/**"
       - ".github/workflows/gnss-tools.yml"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Build this release tag again and put its files on the release (for example v1.9.2)"
+        required: false
+        default: ""
 
 env:
   PRIDE_REPO: https://github.com/PrideLab/PRIDE-PPPAR.git
@@ -26,6 +32,8 @@ jobs:
   unix:
     name: PRIDE PPP-AR on ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -40,8 +48,12 @@ jobs:
             platform: macos-arm64
             fc_ldflags: -static-libgfortran -static-libgcc -static-libquadmath
             cc_ldflags: ""
+    env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Compiler (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -97,19 +109,35 @@ jobs:
         with:
           name: pride-${{ matrix.platform }}
           path: pride-pppar-*.tar.gz
+      - name: Attach to the GitHub release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(pride-pppar-*.tar.gz)
+          case "$RELEASE_TAG" in v[0-9]*) ;; *) echo "::error::not a release tag: $RELEASE_TAG"; exit 1 ;; esac
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes "" --verify-tag \
+            || gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null  # another job made it just now
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
   windows:
     name: PRIDE PPP-AR on Windows
     runs-on: windows-latest
+    permissions:
+      contents: write
     defaults:
       run:
         shell: C:\cygwin\bin\bash.exe --noprofile --norc -eo pipefail -o igncr '{0}'
     env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
       CHERE_INVOKING: "1"
     steps:
       - run: git config --global core.autocrlf input
         shell: pwsh
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: cygwin/cygwin-install-action@v4
         with:
           packages: >-
@@ -162,22 +190,15 @@ jobs:
         with:
           name: pride-windows-x86_64
           path: pride-pppar-*.zip
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unix, windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: gnss
-          merge-multiple: true
       - name: Attach to the GitHub release
+        if: env.RELEASE_TAG != ''
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file /dev/null
-          gh release upload "$GITHUB_REF_NAME" gnss/* --repo "$GITHUB_REPOSITORY" --clobber
+          files=(pride-pppar-*.zip)
+          case "$RELEASE_TAG" in v[0-9]*) ;; *) echo "::error::not a release tag: $RELEASE_TAG"; exit 1 ;; esac
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes "" --verify-tag \
+            || gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null  # another job made it just now
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
