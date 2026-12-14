@@ -74,10 +74,14 @@ class DenseStage(BaseStage):
         return cfg.dense.enabled
 
     def input_signature(self, cfg):
+        from topolux.vector.boundary import boundary_signature
+
+        area = boundary_signature(cfg)
         if cfg.project.masks is None:
-            return None
+            return None if area is None else {"boundary": area}
         root = cfg.resolve(cfg.project.masks)
-        return [str(root), file_signature(*sorted(root.rglob("*.png")))] if root.is_dir() else [str(root)]
+        sig = [str(root), file_signature(*sorted(root.rglob("*.png")))] if root.is_dir() else [str(root)]
+        return sig if area is None else {"masks": sig, "boundary": area}
 
     def run(self, ctx):
         import topolux.dense.engines  # noqa: F401  (registers the built-in engines)
@@ -102,6 +106,15 @@ class DenseStage(BaseStage):
             xyz = xyz[keep]
             rgb = None if rgb is None else np.asarray(rgb)[keep]
             log.info("masks removed %d dense points", removed)
+        outside = 0
+        if cfg.project.boundary is not None and len(xyz):
+            from topolux.vector.boundary import project_boundary
+
+            keep = project_boundary(cfg, recon.frame).contains(xyz)
+            outside = int((~keep).sum())
+            xyz = xyz[keep]
+            rgb = None if rgb is None else np.asarray(rgb)[keep]
+            log.info("processing area removed %d dense points", outside)
         ply = out / "cloud.ply"
         write_ply(ply, xyz.astype(np.float32), rgb, comments=[f"offset {' '.join(map(str, recon.frame.offset))}",
                                                                    f"crs {recon.frame.crs}"])
@@ -110,7 +123,8 @@ class DenseStage(BaseStage):
         write_las(las, xyz, rgb, offset=off)
         write_json(out / "frame.json", recon.frame.to_dict())
         ctx.metrics[self.name] = {"engine": name, "points": int(len(xyz)),
-                                  **({"masked_points": removed} if cfg.project.masks is not None else {}), **{
+                                  **({"masked_points": removed} if cfg.project.masks is not None else {}),
+                                  **({"outside_area_points": outside} if cfg.project.boundary is not None else {}), **{
             k: v for k, v in res.info.items() if isinstance(v, (int, float, str, bool))}}
         log.info("dense cloud: %d points (%s)", len(xyz), name)
         return {"dense_cloud": ply, "dense_las": las}

@@ -33,7 +33,8 @@ if(TOPOLUX_BUILD_CORE)
     cpp/dsm/morph.cpp
     cpp/dsm/rasterize.cpp
     cpp/mesh/views.cpp
-    cpp/ortho/ortho.cpp)
+    cpp/ortho/ortho.cpp
+    cpp/vector/contour.cpp)
   if(TOPOLUX_WITH_OPENMP)
     find_package(OpenMP)
     if(OpenMP_CXX_FOUND)

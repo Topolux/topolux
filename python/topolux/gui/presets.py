@@ -49,6 +49,7 @@ OUTPUTS = (
     ("dense", "Dense point cloud"),
     ("dsm", "Surface model (DSM)"),
     ("dtm", "Terrain model (DTM)"),
+    ("contours", "Contour lines"),
     ("ortho", "Orthomosaic"),
     ("mesh", "Textured 3D mesh"),
     ("classify", "Point classes"),

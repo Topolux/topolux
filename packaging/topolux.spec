@@ -19,8 +19,9 @@ datas += collect_data_files("topolux", excludes=["**/__pycache__/**"])
 datas += copy_metadata("topolux")  # the stage and plugin entry points live in the metadata
 datas += [(str(ROOT / "python" / "topolux" / "splat" / "gsplat_train.py"), "topolux/splat")]  # run by the splatting Python
 hidden += collect_submodules("topolux", filter=lambda m: ".splat.engines" not in m)
-# pi-heif (HEIC photos) has no PyInstaller hook; OpenCV and rawpy have their own
-for pkg in ("pycolmap", "pyproj", "pi_heif"):
+# pi-heif (HEIC photos) has no PyInstaller hook and ezdxf (DXF) imports its entity modules late;
+# OpenCV and rawpy have their own hooks
+for pkg in ("pycolmap", "pyproj", "pi_heif", "ezdxf"):
     try:
         d, b, h = collect_all(pkg)
     except Exception:  # not installed on this platform
@@ -37,7 +38,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 for pkg in ("pydantic", "jinja2", "numpy", "pillow", "pycolmap", "pyproj", "opencv-python-headless", "pi-heif",
-            "rawpy"):
+            "rawpy", "ezdxf"):
     try:
         datas += copy_metadata(pkg)
     except Exception:

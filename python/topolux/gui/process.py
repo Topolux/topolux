@@ -31,6 +31,7 @@ STAGE_TITLES = {
     "dense": ("Dense point cloud", "Depth maps and the fused point cloud"),
     "dsm": ("Surface model", "Digital surface model (DSM)"),
     "dtm": ("Terrain model", "Ground filter and digital terrain model (DTM)"),
+    "contours": ("Contour lines", "Contours from the terrain model (GeoPackage, DXF)"),
     "ortho": ("Orthomosaic", "True orthophoto from the photos and the DSM"),
     "mesh": ("3D mesh", "Textured surface mesh"),
     "classify": ("Point classes", "Ground, vegetation, buildings"),

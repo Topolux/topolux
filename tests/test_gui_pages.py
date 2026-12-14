@@ -72,6 +72,11 @@ def test_every_text_has_a_turkish_translation():
     texts |= {p.title for p in presets.PRESETS.values()} | {p.summary for p in presets.PRESETS.values()}
     texts |= {t for _, t in presets.OUTPUTS}
     texts |= {t for _, t, _ in presets.MODES} | {d for _, _, d in presets.MODES}
+    from topolux.gui import fields, process, volume_card
+
+    texts |= set(fields.SECTION_TITLES.values()) | set(fields.LABELS.values())
+    texts |= {t for t, _ in process.STAGE_TITLES.values()} | {d for _, d in process.STAGE_TITLES.values()}
+    texts |= {t for _, t in volume_card.BASES} | set(volume_card.COLUMNS)
     missing = sorted(t for t in texts if t not in TR)
     assert not missing, missing
     for en, tr_text in TR.items():  # the same {fields} on both sides
@@ -410,3 +415,35 @@ def test_positions_card(qapp, sample, tmp_path):
     ov.gnss_mrk.edit.setText("")
     ov.gnss_mrk._typed()
     assert seen[-1].gnss.events == []
+
+
+def test_volume_card(qapp, tmp_path):
+    from topolux.gui.volume_card import VolumeCard
+
+    calls = []
+
+    class FakeProject:
+        config = Config()
+
+        def volume(self, path, **kw):
+            calls.append((path, kw))
+            return [{"polygon": "pile", "area_m2": 120.0, "cut_m3": 55.5, "fill_m3": 1.25, "net_m3": 54.25,
+                     "uncertainty_m3": 2.0, "base_height_m": None}]
+
+    card = VolumeCard()
+    card.set_project(FakeProject(), {"dsm_grid": "x", "dsm": "y"})
+    assert not card.isHidden()
+    assert not card.base.model().item(card.base.findData("dtm")).isEnabled()  # no DTM yet
+    card.calculate()
+    assert not calls and card.status.text()  # no polygon file chosen
+    card.path.setText(str(tmp_path / "piles.gpkg"))
+    card.base.setCurrentIndex(card.base.findData("fixed"))
+    card.height.setValue(12.5)
+    card.calculate()
+    assert calls[-1][1] == {"surface": "dsm", "base": "fixed", "base_z": 12.5}
+    assert card.table.rowCount() == 1 and card.table.item(0, 4).text() == "54.2"
+    card.base.setCurrentIndex(card.base.findData("file"))
+    card.other.setText("old.tif")
+    assert card.options() == {"surface": "dsm", "base": "surface", "base_surface": "old.tif"}
+    card.set_project(None, {})
+    assert card.isHidden()

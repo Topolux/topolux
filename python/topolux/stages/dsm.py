@@ -11,7 +11,7 @@ from topolux.core.pipeline import BaseStage
 from topolux.core.registry import STAGES
 from topolux.io.pointcloud import read_ply
 from topolux.raster import tiles
-from topolux.raster.dsm import build_dsm, default_resolution
+from topolux.raster.dsm import build_dsm, default_resolution, robust_bounds
 from topolux.raster.geotiff import GeoInfo
 from topolux.raster.preview import colorize_heights, save_png
 
@@ -30,7 +30,14 @@ class DsmStage(BaseStage):
     def enabled(self, cfg) -> bool:
         return cfg.dsm.enabled
 
+    def input_signature(self, cfg):
+        from topolux.vector.boundary import boundary_signature
+
+        return boundary_signature(cfg)
+
     def run(self, ctx):
+        from topolux.vector.boundary import project_boundary
+
         cfg = ctx.config.dsm
         recon = Reconstruction.load(ctx.artifact("oriented"))
         source = "sparse"
@@ -42,13 +49,24 @@ class DsmStage(BaseStage):
         res, gsd = default_resolution(recon, xyz)
         if cfg.resolution:
             res = cfg.resolution
+        area = project_boundary(ctx.config, recon.frame)
+        bounds = None
+        if area is not None:
+            xyz = xyz[area.contains(xyz)]
+            if len(xyz) == 0:
+                raise ValueError("no points inside the processing area ([project] boundary)")
+            # the area's box, cut to where the points are
+            a, b = area.bounds, robust_bounds(xyz)
+            bounds = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
         out = ctx.stage_dir(self.name)
         grid_path = out / "dsm_grid.npy"
         tile = ctx.config.compute.tile_size
-        dsm = build_dsm(xyz, res, cfg.reducer, cfg.fill_iterations, gsd=gsd, tile=tile,
+        dsm = build_dsm(xyz, res, cfg.reducer, cfg.fill_iterations, bounds=bounds, gsd=gsd, tile=tile,
                         out=lambda spec: tiles.create_grid(grid_path, spec))
         off = recon.frame.offset
         spec = dsm.spec
+        if area is not None:
+            area.mask_grid(dsm.grid, spec)
         dsm.grid.flush()
         tif = out / "dsm.tif"
         tiles.write_height_geotiff(tif, dsm.grid, GeoInfo(spec.x_left + off[0], spec.y_top + off[1], spec.res,

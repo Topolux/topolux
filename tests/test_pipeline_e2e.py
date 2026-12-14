@@ -177,3 +177,25 @@ def test_textured_mesh(survey):
     err = np.abs(col - texture(c[f, 0], c[f, 1])).mean(1)
     assert np.median(err) < 25
     assert "Mesh (dsm)" in ctx.artifacts["report"].read_text()
+
+
+def test_contours_and_volume(survey, tmp_path):
+    from topolux.vector import read_vector
+
+    root, scene, project, ctx = survey
+    lines = read_vector(ctx.artifacts["contours"])[0]
+    assert lines.crs == CRS and len(lines.features) > 5
+    assert ctx.artifacts["contours_dxf"].exists()
+    # a square in the middle of the survey against a level base 2 m below the lowest ground
+    x0, x1, y0, y1 = 6.0, 22.0, 6.0, 22.0
+    poly = tmp_path / "square.geojson"
+    ring = [[E0 + x0, N0 + y0], [E0 + x1, N0 + y0], [E0 + x1, N0 + y1], [E0 + x0, N0 + y1], [E0 + x0, N0 + y0]]
+    poly.write_text(json.dumps({"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": CRS}},
+                                "features": [{"type": "Feature", "properties": {"name": "sq"},
+                                              "geometry": {"type": "Polygon", "coordinates": [ring]}}]}))
+    xs, ys = np.meshgrid(np.linspace(x0, x1, 801)[:-1] + 0.01, np.linspace(y0, y1, 801)[:-1] + 0.01)
+    base = float(terrain(xs, ys).min()) - 2.0
+    exact = float((terrain(xs, ys) - base).mean()) * (x1 - x0) * (y1 - y0)
+    (v,) = project.volume(poly, "dtm", "fixed", base_z=base)
+    assert v["polygon"] == "sq" and v["area_m2"] == pytest.approx(256.0)
+    assert abs(v["net_m3"] - exact) / exact < 0.02

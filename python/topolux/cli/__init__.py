@@ -123,6 +123,36 @@ def cmd_status(a) -> int:
     return 0
 
 
+def cmd_volume(a) -> int:
+    import json
+
+    from topolux.api import Project
+
+    def path_or_name(v):
+        return v if v is None or str(v).lower() in ("dsm", "dtm") else Path(v).resolve()
+
+    base = a.base
+    if a.base_z is not None and base == "triangulated":
+        base = "fixed"
+    if a.base_surface is not None and base == "triangulated":
+        base = "surface"
+    rows = Project(_config_path(a.config)).volume(
+        Path(a.polygons).resolve(), path_or_name(a.surface), base, base_z=a.base_z,
+        base_surface=path_or_name(a.base_surface), use_polygon_z=a.polygon_z, sigma=a.sigma)
+    if a.out:
+        Path(a.out).write_text(json.dumps(rows, indent=1))
+    for r in rows:
+        level = f" at {r['base_height_m']:.3f} m" if r["base_height_m"] is not None else ""
+        print(f"{r['polygon']}: base {r['base']}{level}")
+        print(f"  area      {r['area_m2']:12.2f} m2")
+        print(f"  cut       {r['cut_m3']:12.2f} m3")
+        print(f"  fill      {r['fill_m3']:12.2f} m3")
+        print(f"  net       {r['net_m3']:12.2f} m3  (+/- {r['uncertainty_m3']:.2f} m3)")
+        if r["void_area_m2"] > 0:
+            print(f"  no data   {r['void_area_m2']:12.2f} m2 filled from the edges")
+    return 0
+
+
 def cmd_plugins(a) -> int:
     import topolux.dense.engines  # noqa: F401
     import topolux.io.control  # noqa: F401
@@ -480,6 +510,20 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="show which stages are done")
     s.add_argument("-c", "--config", default=".")
     s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("volume", help="cut and fill volume inside polygons (stockpiles, pits)")
+    s.add_argument("polygons", help="polygon file: GeoPackage, GeoJSON, KML/KMZ or DXF")
+    s.add_argument("-c", "--config", default=".")
+    s.add_argument("--surface", default="dsm", help="dsm, dtm or a height GeoTIFF (default dsm)")
+    s.add_argument("--base", default="triangulated", choices=["triangulated", "lowest", "mean", "fixed", "surface"],
+                   help="base: surface through the polygon vertices (default), lowest or mean boundary height, "
+                        "a fixed height, or a second surface")
+    s.add_argument("--base-z", type=float, help="height of the base plane (base fixed)")
+    s.add_argument("--base-surface", help="second surface for base surface: dsm, dtm or a GeoTIFF of another date")
+    s.add_argument("--polygon-z", action="store_true", help="take the base heights from the polygon file")
+    s.add_argument("--sigma", type=float, help="height accuracy of the surface in m (default: its cell size)")
+    s.add_argument("--out", help="also write the results to this JSON file")
+    s.set_defaults(func=cmd_volume)
 
     s = sub.add_parser("split", help="cut a large project into submodels")
     s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")

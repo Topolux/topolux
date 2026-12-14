@@ -46,6 +46,9 @@ class ProjectSection(_Section):
     # folder of masks: <image name>.png or <image stem>.png, black where the image is to be ignored
     masks: Path | None = None
     groups: list[ImageGroup] = Field(default_factory=list)  # sub folders with their own settings
+    # processing area: polygon file (GeoPackage, GeoJSON, KML/KMZ or DXF); the point cloud,
+    # DSM, DTM, orthomosaic and contours are cut to it. DXF is read in the project's system.
+    boundary: Path | None = None
 
 
 class CrsSection(_Section):
@@ -314,6 +317,17 @@ class DtmSection(_Section):
     elevation_scaling: float = 1.25
 
 
+class ContoursSection(_Section):
+    # Contour lines (GeoPackage and DXF) from the terrain model.
+    enabled: bool = True
+    source: Literal["dtm", "dsm"] = "dtm"  # dtm falls back to the DSM when there is no terrain model
+    interval: float = 0.0  # height step (m); 0 = round step from the height range (at most 40 lines)
+    major_every: int = 5  # every n-th line is a major (index) contour
+    resolution: float = 0.0  # cell size the lines are traced on (m); 0 = DSM cell or interval, whichever is larger
+    smooth: int = 0  # corner-cutting passes for rounder lines; moves them slightly off the surface
+    min_length: float = 0.0  # drop lines shorter than this (m); 0 = five cells
+
+
 class ClassifySection(_Section):
     # Point cloud classes (ASPRS): ground, low/medium/high vegetation, building, noise.
     enabled: bool = True
@@ -408,6 +422,7 @@ CLOSERANGE_DEFAULTS: dict[str, dict] = {
     "video": {"scan": True},
     "dsm": {"enabled": False},
     "dtm": {"enabled": False},
+    "contours": {"enabled": False},
     "classify": {"enabled": False},
     "ortho": {"enabled": False},
     "mesh": {"backend": "poisson"},
@@ -430,6 +445,7 @@ class Config(_Section):
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
     dtm: DtmSection = Field(default_factory=DtmSection)
+    contours: ContoursSection = Field(default_factory=ContoursSection)
     classify: ClassifySection = Field(default_factory=ClassifySection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     mesh: MeshSection = Field(default_factory=MeshSection)
@@ -480,8 +496,14 @@ class Config(_Section):
         return self.resolve(self.project.images)
 
     def section(self, name: str) -> dict:
-        """JSON-ready dump of one section (used for stage fingerprints)."""
-        return getattr(self, name).model_dump(mode="json")
+        """JSON-ready dump of one section (used for stage fingerprints).
+
+        ``project.boundary`` is left out: the stages it affects add the polygon
+        file itself to their input signature, so drawing an area does not redo
+        the image alignment.
+        """
+        exclude = {"boundary"} if name == "project" else None
+        return getattr(self, name).model_dump(mode="json", exclude=exclude)
 
 
 def load_config(path: str | Path) -> Config:
@@ -544,6 +566,9 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "",
         "[dtm]",
         "window = 18.0   # widest building or tree crown to remove (m)",
+        "",
+        "[contours]",
+        "interval = 0   # contour step (m); 0 = chosen from the height range",
         "",
         "[ortho]",
         "true_ortho = true",

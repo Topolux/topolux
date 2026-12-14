@@ -27,6 +27,7 @@ accuracy report, from the command line, Python or a desktop window.
 | `dense`   | Semi-global matching (SGM) on the CPU for nadir surveys, COLMAP PatchMatch stereo on the GPU for oblique and close-range blocks and the `quality` preset. Writes PLY and LAS. |
 | `dsm`     | Gridded surface heights with hole filling, as a tiled, compressed GeoTIFF. |
 | `dtm`     | Ground filter (SMRF) and terrain model under buildings and trees; ground-classified LAS. |
+| `contours` | Contour lines from the terrain model as GeoPackage and DXF, with major and minor lines. |
 | `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
 | `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
 | `report`  | Self-contained HTML report and a JSON summary. |
@@ -46,7 +47,7 @@ report. Stages, SfM engines, dense engines and file readers are plugins, so a
 new engine plugs in through a Python entry point.
 
 Bundle adjustment, the DSM rasterizer, hole filling, the ground filter's
-morphology, orthorectification and mesh visibility run in a C++ core with OpenMP. A NumPy
+morphology, orthorectification, mesh visibility, contour tracing and polygon masks run in a C++ core with OpenMP. A NumPy
 version of each kernel is the fallback and the test reference.
 
 Rasters are made tile by tile (`[compute] tile_size`, 4096 cells by default),
@@ -81,7 +82,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.10.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.11.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -135,8 +136,20 @@ topolux run -c statue
 See [close range](docs/closerange.md) for scale bars, coded targets, masks
 and mixing drone and ground images.
 
+Cut and fill volume of stockpiles or pits drawn in QGIS, Google Earth or a
+CAD program, and a processing area that cuts every product to a polygon
+(`[project] boundary`):
+
+```
+topolux volume piles.gpkg -c survey                 # base through the polygon corners
+topolux volume pit.kml --base-surface old_dsm.tif   # change between two dates
+```
+
+See [terrain products](docs/terrain.md).
+
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
-`dtm/cloud_classified.las`, `ortho/orthomosaic.tif`, `dense/cloud.las`,
+`dtm/cloud_classified.las`, `contours/contours.gpkg` and `.dxf`,
+`ortho/orthomosaic.tif`, `dense/cloud.las`,
 `mesh/mesh.obj` and `report/report.html`. See
 [getting started](docs/getting-started.md) and all options in
 [docs/configuration.md](docs/configuration.md).
@@ -211,6 +224,13 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    close-range and terrestrial mode (any camera, phone photos and video,
    scale bars and coded targets, full 3D mesh).
 6. **1.6:** own fast dense matching (SGM) for nadir flights, on the CPU.
+7. **1.7 to 1.10:** ground control point marking and accuracy report, RTK/PPK
+   camera positions, PRIDE PPP-AR installed with Topolux, faster processing.
+8. **1.11 to 1.20:** the remaining survey tools: contour lines, volumes and
+   processing area (1.11), image pre-check, a PDF quality report, measuring and
+   vector digitizing in the map, rolling shutter correction, oblique and
+   multi-camera rigs, large data with CUDA SGM and COPC, glTF and 3D Tiles,
+   and orthomosaic seamline editing.
 
 ## Repository layout
 

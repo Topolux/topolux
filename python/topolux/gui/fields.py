@@ -50,12 +50,14 @@ SECTION_TITLES = {
     "control": "Ground control",
     "sfm": "Structure from motion", "georef": "Georeferencing", "adjust": "Bundle adjustment",
     "dense": "Dense matching", "dsm": "Surface model (DSM)", "dtm": "Terrain model (DTM)",
+    "contours": "Contour lines",
     "ortho": "Orthomosaic", "mesh": "Mesh", "report": "Report", "compute": "Compute",
 }
 ABBREVIATIONS = {"crs": "CRS", "obs": "observations", "gnss": "GNSS",
                  "gcp": "GCP", "gpu": "GPU", "dsm": "DSM", "dtm": "DTM", "m": "(m)", "px": "(px)",
                  "s": "(s)", "sfm": "SfM", "ransac": "RANSAC", "tol": "tolerance"}
 LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Output folder",
+          ("project", "boundary"): "Processing area",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
 
 

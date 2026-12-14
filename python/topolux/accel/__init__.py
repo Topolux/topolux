@@ -172,3 +172,39 @@ class _NativeFusion:
     def result(self, min_support: int):
         xyz, rgb, support = self._f.result(int(min_support))
         return np.asarray(xyz).reshape(-1, 3), np.asarray(rgb).reshape(-1, 3), np.asarray(support).reshape(-1)
+
+
+def contour_lines(grid, levels):
+    """Contour lines of a float grid (NaN = no data) at ``levels``.
+
+    Returns ``(level_index, closed, offsets, xy)``: line ``i`` has the points
+    ``xy[offsets[i]:offsets[i + 1]]`` in grid units (x = column, y = row of the
+    nodes) and keeps higher ground on its right (x right, y down).
+    """
+    grid = np.ascontiguousarray(grid, dtype=np.float32)
+    levels = np.ascontiguousarray(levels, dtype=np.float64).ravel()
+    if _use_native:
+        return _core.contour_lines(grid, levels)
+    return _numpy.contour_lines(grid, levels)
+
+
+def _rings(xy, ring_offsets):
+    return (np.ascontiguousarray(xy, dtype=np.float64).reshape(-1, 2),
+            np.ascontiguousarray(ring_offsets, dtype=np.int64).ravel())
+
+
+def polygon_mask(xy, ring_offsets, x_left, y_top, res, nrows, ncols):
+    """uint8 mask of the cells whose centres lie inside the rings (even-odd rule)."""
+    xy, ro = _rings(xy, ring_offsets)
+    if _use_native:
+        return _core.polygon_mask(xy, ro, float(x_left), float(y_top), float(res), int(nrows), int(ncols))
+    return _numpy.polygon_mask(xy, ro, x_left, y_top, res, int(nrows), int(ncols))
+
+
+def points_in_polygon(points, xy, ring_offsets):
+    """uint8 flag per (x, y) point: inside the rings (even-odd rule)."""
+    pts = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 2)
+    xy, ro = _rings(xy, ring_offsets)
+    if _use_native:
+        return _core.points_in_polygon(pts, xy, ro)
+    return _numpy.points_in_polygon(pts, xy, ro)

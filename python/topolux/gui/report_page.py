@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from topolux.gui import data, icons, theme
 from topolux.gui.i18n import duration, number, tr
+from topolux.gui.volume_card import VolumeCard
 from topolux.gui.widgets import Card, StatCard, button, label
 
 # artifact -> (title, icon); anything else is listed under its own key
@@ -43,6 +44,8 @@ OUTPUT_TITLES = {
     "georef": ("Georeferenced camera model", "camera"),
     "sparse": ("Camera model from SfM", "camera"),
     "frames": ("Video key frames (JSON)", "image"),
+    "contours": ("Contour lines (GeoPackage)", "layers"),
+    "contours_dxf": ("Contour lines (DXF)", "layers"),
 }
 THUMBS = 6  # key frames shown per video
 HIDDEN = {"images", "sfm_info", "dsm_grid", "dtm_grid"}
@@ -147,6 +150,8 @@ class ReportPage(QWidget):
         self.frames_box.setSpacing(10)
         self.frames_card.add(self.frames_box)
         lay.addWidget(self.frames_card)
+        self.volume = VolumeCard()
+        lay.addWidget(self.volume)
         out = Card(tr("Files"), tr("Double-click a file to open it"))
         self.outputs = QListWidget()
         self.outputs.setIconSize(QSize(18, 18))
@@ -159,8 +164,9 @@ class ReportPage(QWidget):
         lay.addStretch(1)
         self.set_results({}, None)
 
-    def set_results(self, outputs: dict, workdir: Path | None):
+    def set_results(self, outputs: dict, workdir: Path | None, project=None):
         self.workdir = workdir
+        self.volume.set_project(project, outputs)
         self.report_path = outputs.get("report")
         self.html_btn.setEnabled(self.report_path is not None)
         self.folder_btn.setEnabled(workdir is not None)
