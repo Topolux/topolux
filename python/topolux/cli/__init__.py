@@ -139,10 +139,9 @@ def cmd_doctor(a) -> int:
             print(f"{mod:10s} missing ({why})")
     if not _doctor_colmap(a.colmap):
         ok = False
-    for exe, what in (("pdp3", "PRIDE PPP-AR, for gnss.solver = \"pride_pppar\""),
-                      ("rnx2rtkp", "RTKLIB, for gnss.solver = \"rtklib\"")):
-        found = shutil.which(exe)
-        print(f"{exe:10s} {found or 'not found'} (optional; {what})")
+    _doctor_pride()
+    found = shutil.which("rnx2rtkp")
+    print(f"{'rnx2rtkp':10s} {found or 'not found'} (optional; RTKLIB, for gnss.solver = \"rtklib\")")
     from topolux.splat.engines import available
 
     can, why = available()
@@ -189,7 +188,30 @@ def _doctor_colmap(configured: str) -> bool:
     return True
 
 
+def _doctor_pride() -> None:
+    from topolux.gnss import install
+
+    cmd = install.find_pride()
+    pad = " " * 11
+    if cmd is None:
+        print("pdp3       not found (PRIDE PPP-AR, for raw GNSS data; installs itself on first use)")
+        if not install.can_download():
+            print(f"{pad}{install.manual_hint()}")
+        return
+    where = {"topolux": "downloaded by Topolux", "path": "on the PATH"}.get(cmd.source, cmd.source)
+    try:
+        head = install.check_runs(cmd)
+    except install.InstallError as exc:
+        print(f"pdp3       {cmd.prefix[-1]} ({where}) does not run: {exc}")
+        return
+    rec = install.installed_record() if cmd.source == "topolux" else None
+    version = f"PRIDE PPP-AR {rec['version']}, " if rec else ""
+    print(f"pdp3       {cmd.prefix[-1]} ({where}): {version}{head}")
+
+
 def cmd_setup(a) -> int:
+    if a.what == "pride":
+        return _setup_pride(a)
     from topolux.sfm import install, locate
 
     if a.remove:
@@ -210,6 +232,28 @@ def cmd_setup(a) -> int:
     cuda = {"yes": True, "no": False}.get(a.cuda)
     rec = install.install_colmap(cuda=cuda, version=a.version, progress=_ProgressBar("COLMAP"), force=a.force)
     print(f"COLMAP {rec['version']} ({'CUDA' if rec['variant'] == 'cuda' else 'no CUDA'}) is ready: {rec['exe']}")
+    return 0
+
+
+def _setup_pride(a) -> int:
+    from topolux.gnss import install
+
+    if a.remove:
+        print("removed the PRIDE PPP-AR that Topolux downloaded" if install.remove_pride() else "nothing to remove")
+        return 0
+    cmd = install.find_pride()
+    if cmd is not None and not a.force:
+        print(f"PRIDE PPP-AR is ready: {cmd.prefix[-1]}; use --force to download Topolux's build anyway")
+        return 0
+    if not install.can_download():
+        print(f"Topolux has no PRIDE PPP-AR build for this computer; {install.manual_hint()}.")
+        return 1
+    try:
+        rec = install.install_pride(progress=_ProgressBar("PRIDE PPP-AR"), force=a.force)
+    except install.InstallError as exc:
+        print(f"PRIDE PPP-AR could not be installed: {exc}", file=sys.stderr)
+        return 1
+    print(f"PRIDE PPP-AR {rec['version']} is ready: {rec['folder']}")
     return 0
 
 
@@ -443,13 +487,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--colmap", default="colmap", help="COLMAP program or folder to check (default: search)")
     s.set_defaults(func=cmd_doctor)
 
-    s = sub.add_parser("setup", help="download the official COLMAP build (Windows) or show how to get it")
-    s.add_argument("what", nargs="?", default="colmap", choices=["colmap"])
+    s = sub.add_parser("setup", help="download COLMAP (Windows) or PRIDE PPP-AR, or show how to get them")
+    s.add_argument("what", nargs="?", default="colmap", choices=["colmap", "pride"])
     s.add_argument("--cuda", choices=["auto", "yes", "no"], default="auto",
                    help="CUDA build: auto picks it when an NVIDIA GPU is present")
     s.add_argument("--version", help="COLMAP release, for example 4.2.1 (default: the newest)")
     s.add_argument("--force", action="store_true", help="download even when a COLMAP is already found")
-    s.add_argument("--remove", action="store_true", help="delete the COLMAP that Topolux downloaded")
+    s.add_argument("--remove", action="store_true", help="delete the copy that Topolux downloaded")
     s.add_argument("--colmap", default="colmap", help=argparse.SUPPRESS)
     s.set_defaults(func=cmd_setup)
     return p

@@ -17,14 +17,17 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
+from topolux.core.events import report_progress
 from topolux.core.registry import GNSS_SOLVERS
 from topolux.georef.crs import ecef_to_geodetic
 from topolux.gnss import GnssJob, SolverCaps
-from topolux.gnss.process import GnssError, RunFn, find_executable, run_process
+from topolux.gnss.process import GnssError, RunFn, run_process
 from topolux.gnss.trajectory import GPS_UTC_LEAP_S, Trajectory
 
 log = logging.getLogger(__name__)
@@ -56,6 +59,19 @@ def read_kin(path: Path, leap_s: float = GPS_UTC_LEAP_S) -> tuple[np.ndarray, np
     return np.array(times), np.array(xyz).reshape(-1, 3), np.array(nsat, int)
 
 
+def _arg_path(p) -> str:
+    """A path as pdp3 takes it; on Windows pdp3 runs under bash, which wants forward slashes."""
+    return str(p).replace("\\", "/") if sys.platform == "win32" else str(p)
+
+
+def _report_download(done: int, total: int | None) -> None:
+    mb = done / 1e6
+    if total:
+        report_progress(done / total, f"Downloading PRIDE PPP-AR: {mb:.0f} of {total / 1e6:.0f} MB")
+    else:
+        report_progress(None, f"Downloading PRIDE PPP-AR: {mb:.0f} MB")
+
+
 @GNSS_SOLVERS.register("pride_pppar")
 class PridePppAr:
     """``pdp3`` in kinematic mode; one trajectory per rover RINEX file."""
@@ -73,11 +89,11 @@ class PridePppAr:
         args = [self.executable, "-m", "K"]
         cfg = job.options.get("config")
         if cfg:
-            args += ["-cfg", str(cfg)]
+            args += ["-cfg", _arg_path(cfg)]
         if job.options.get("float_only"):
             args.append("-f")
         args += [str(a) for a in job.options.get("extra_args", [])]
-        return args + [str(obs)]
+        return args + [_arg_path(obs)]
 
     def solve(self, job: GnssJob) -> Trajectory:
         if job.mode != "kinematic":
@@ -93,11 +109,22 @@ class PridePppAr:
             dst = data / Path(src).name
             if not dst.exists():
                 shutil.copy2(src, dst)
-        args = self.command(job, obs)
         if self._run is None:
-            args[0] = find_executable(args[0], "install PRIDE PPP-AR (pdp3) or set gnss.executable")
-            code = run_process(args, work, job.output_dir / "pride.log")
+            from topolux.gnss import install
+
+            try:
+                found = install.ensure_pride(self.executable, progress=_report_download)
+            except install.InstallError as exc:
+                raise GnssError(f"PRIDE PPP-AR could not be installed: {exc}") from exc
+            if found is None:
+                raise GnssError(f"pdp3 not found; {install.manual_hint()} or set gnss.executable")
+            if found.config is not None and not job.options.get("config"):
+                job = replace(job, options={**job.options, "config": found.config})
+            args = self.command(job, obs)
+            args[:1] = found.prefix
+            code = run_process(args, work, job.output_dir / "pride.log", env=found.env())
         else:
+            args = self.command(job, obs)
             code = self._run(args, work)
         if code != 0:
             raise GnssError(f"pdp3 failed (exit {code}); see {job.output_dir / 'pride.log'}")
