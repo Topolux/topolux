@@ -10,17 +10,17 @@ on:
     branches: ["**"]
     tags: ["v*"]
     paths:
-      - "packaging/gnss/**"
+      - "tools/gnss/**"
       - ".github/workflows/gnss-tools.yml"
   pull_request:
     paths:
-      - "packaging/gnss/**"
+      - "tools/gnss/**"
       - ".github/workflows/gnss-tools.yml"
   workflow_dispatch:
 
 env:
   PRIDE_REPO: https://github.com/PrideLab/PRIDE-PPPAR.git
-  PRIDE_REF: v3.2.13
+  PRIDE_REF: ""  # a tag or commit; empty: the default branch
 
 jobs:
   build:
@@ -46,16 +46,23 @@ jobs:
           gfortran --version
       - name: Source
         run: |
-          git clone --depth 1 --branch "$PRIDE_REF" "$PRIDE_REPO" pride-src
+          git clone "$PRIDE_REPO" pride-src
+          git -C pride-src tag --sort=-creatordate | head -10
+          git -C pride-src log --oneline -3
+          if [ -n "$PRIDE_REF" ]; then git -C pride-src checkout -q "$PRIDE_REF"; fi
+          v=$(grep -o "ver\. *[0-9][0-9.]*" pride-src/README.md | head -1 | grep -o "[0-9][0-9.]*[0-9]")
+          echo "PRIDE_VERSION=$v" >> "$GITHUB_ENV"
+          sed -n 1,40p pride-src/install.sh
+          grep -rn "python\|wget\|curl\|gdate\|date -" pride-src/scripts/pdp3.sh | head -60
           ls -la pride-src pride-src/src pride-src/scripts
           sed -n 1,80p pride-src/src/Makefile || true
           ls pride-src/src | head -50
           grep -n "python\|wget\|curl\|date " pride-src/scripts/pdp3.sh | head -60
       - name: Build
-        run: bash packaging/gnss/build_pride.sh pride-src "pride-pppar-${PRIDE_REF#v}-${{ matrix.platform }}"
+        run: bash tools/gnss/build_pride.sh pride-src "pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
       - name: Try
         run: |
-          d="pride-pppar-${PRIDE_REF#v}-${{ matrix.platform }}"
+          d="pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
           ls -la "$d" "$d/bin"
           "$d/bin/pdp3" -h || "$d/bin/pdp3" --help || true
           for b in lsq spp tedit redig arsig; do test -x "$d/bin/$b" && echo "ok $b"; done
