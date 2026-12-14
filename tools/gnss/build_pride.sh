@@ -2,13 +2,22 @@
 # Build PRIDE PPP-AR from a source checkout into a self-contained folder
 # and pack it: bin/ (programs and pdp3), table/, config_template, the
 # licence and a note on where the source is.
-#   build_pride.sh SOURCE_DIR NAME   ->  NAME.tar.gz
+#   build_pride.sh SOURCE_DIR NAME   ->  NAME.tar.gz (NAME/ is kept)
+# PRIDE_LDFLAGS, if set, is added to every link (e.g. -static).
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$1" && pwd)
 name=$2
 out="$PWD/$name"
 rm -rf "$out"
 mkdir -p "$out/bin"
+if [ -n "${PRIDE_LDFLAGS:-}" ]; then
+  PRIDE_REAL_FC=$(command -v gfortran)
+  export PRIDE_REAL_FC PRIDE_LDFLAGS
+  wrap=$(mktemp -d)
+  ln -s "$here/fc-wrap.sh" "$wrap/gfortran"
+  export PATH="$wrap:$PATH"
+fi
 make -C "$src/src" clean >/dev/null 2>&1 || true
 make -C "$src/src"
 make -C "$src/src" install || true
@@ -27,5 +36,7 @@ The source of this build is that commit; Topolux runs these programs as a
 separate process and does not link them.
 TXT
 chmod 755 "$out"/bin/*
-tar -czf "$name.tar.gz" "$name"
-echo "built $name.tar.gz"
+if [ "${PRIDE_NO_PACK:-}" != 1 ]; then
+  tar -czf "$name.tar.gz" "$name"
+  echo "built $name.tar.gz"
+fi

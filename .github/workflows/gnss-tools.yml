@@ -23,7 +23,7 @@ env:
   PRIDE_REF: ""  # a tag or commit; empty: the default branch
 
 jobs:
-  build:
+  unix:
     name: PRIDE PPP-AR on ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -33,9 +33,11 @@ jobs:
           - name: Linux
             os: ubuntu-22.04
             platform: linux-x86_64
+            ldflags: -static
           - name: macOS
             os: macos-latest
             platform: macos-arm64
+            ldflags: -static-libgfortran -static-libgcc -static-libquadmath
     steps:
       - uses: actions/checkout@v4
       - name: Compiler (macOS)
@@ -46,28 +48,103 @@ jobs:
           gfortran --version
       - name: Source
         run: |
-          git clone "$PRIDE_REPO" pride-src
-          git -C pride-src tag --sort=-creatordate | head -10
-          git -C pride-src log --oneline -3
+          git clone -q "$PRIDE_REPO" pride-src
           if [ -n "$PRIDE_REF" ]; then git -C pride-src checkout -q "$PRIDE_REF"; fi
+          git -C pride-src rev-parse HEAD
           v=$(grep -o "ver\. *[0-9][0-9.]*" pride-src/README.md | head -1 | grep -o "[0-9][0-9.]*[0-9]")
           echo "PRIDE_VERSION=$v" >> "$GITHUB_ENV"
-          sed -n 1,40p pride-src/install.sh
-          grep -rn "python\|wget\|curl\|gdate\|date -" pride-src/scripts/pdp3.sh | head -60
-          ls -la pride-src pride-src/src pride-src/scripts
-          sed -n 1,80p pride-src/src/Makefile || true
-          ls pride-src/src | head -50
-          grep -n "python\|wget\|curl\|date " pride-src/scripts/pdp3.sh | head -60
+          ls pride-src
+          find pride-src -maxdepth 4 -iname "*example*" | head
+          find pride-src -maxdepth 5 -type f -iname "*.[0-9][0-9]o" | head
+          grep -n "uname\|Darwin\|MINGW\|CYGWIN\|MSYS" pride-src/scripts/pdp3.sh | head -20
       - name: Build
+        env:
+          PRIDE_LDFLAGS: ${{ matrix.ldflags }}
         run: bash tools/gnss/build_pride.sh pride-src "pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
-      - name: Try
+      - name: Check
         run: |
           d="pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
-          ls -la "$d" "$d/bin"
-          "$d/bin/pdp3" -h || "$d/bin/pdp3" --help || true
-          for b in lsq spp tedit redig arsig; do test -x "$d/bin/$b" && echo "ok $b"; done
-          if [ "$RUNNER_OS" = macOS ]; then otool -L "$d/bin/lsq"; else ldd "$d/bin/lsq"; fi
+          ls "$d/bin"
+          for b in lsq spp tedit redig arsig; do test -x "$d/bin/$b"; done
+          "$d/bin/pdp3" -H | head -5
+          if [ "$RUNNER_OS" = macOS ]; then
+            for b in "$d"/bin/*; do
+              file "$b" | grep -q Mach-O || continue
+              if otool -L "$b" | tail -n +2 | grep -v "/usr/lib/\|/System/"; then
+                echo "::error::$b needs libraries outside the system"; exit 1
+              fi
+            done
+          else
+            for b in "$d"/bin/*; do
+              file "$b" | grep -q ELF || continue
+              file "$b" | grep -q "statically linked" || { file "$b"; echo "::error::$b is not static"; exit 1; }
+            done
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: pride-${{ matrix.platform }}
           path: pride-pppar-*.tar.gz
+
+  windows:
+    name: PRIDE PPP-AR on Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: >-
+            git make gcc gcc-fortran zip file
+            bash coreutils gawk sed grep findutils gzip curl wget which tar bc diffutils ca-certificates
+      - name: Source
+        run: |
+          git clone -q "$PRIDE_REPO" pride-src
+          if [ -n "$PRIDE_REF" ]; then git -C pride-src checkout -q "$PRIDE_REF"; fi
+          v=$(grep -o "ver\. *[0-9][0-9.]*" pride-src/README.md | head -1 | grep -o "[0-9][0-9.]*[0-9]")
+          echo "PRIDE_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          d="pride-pppar-${PRIDE_VERSION}-windows-x86_64"
+          PRIDE_NO_PACK=1 bash tools/gnss/build_pride.sh pride-src "$d"
+          bash tools/gnss/bundle_msys.sh "$d"
+          ls "$d" "$d/bin"
+          zip -qr "$d.zip" "$d"
+          ls -la "$d.zip"
+          echo "PRIDE_DIR=$d" >> "$GITHUB_ENV"
+      - name: Check without MSYS2
+        shell: pwsh
+        run: |
+          $d = Join-Path $PWD $env:PRIDE_DIR
+          $env:PATH = "$d\bin;$d\usr\bin;C:\Windows\System32"
+          $bash = "$d\usr\bin\bash.exe"
+          foreach ($b in "lsq","spp","tedit","redig","arsig") { if (-not (Test-Path "$d\bin\$b.exe")) { throw "missing $b" } }
+          & $bash -c "date -d 2020-01-01 +%j; awk --version | head -1; curl --version | head -1; which lsq"
+          if ($LASTEXITCODE -ne 0) { throw "tools failed" }
+          & $bash ($d.Replace('\','/') + "/bin/pdp3") -H | Select-Object -First 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pride-windows-x86_64
+          path: pride-pppar-*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [unix, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: gnss
+          merge-multiple: true
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file /dev/null
+          gh release upload "$GITHUB_REF_NAME" gnss/* --repo "$GITHUB_REPOSITORY" --clobber
