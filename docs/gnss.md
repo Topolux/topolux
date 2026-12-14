@@ -24,12 +24,40 @@ events = ["images/DJI_202401011200_Timestamp.MRK"]
 | `python` | a Python function, `function = "pkg.module:solve"` | yours | anything |
 
 Both programs run as separate processes, so no GPL code is linked into
-Topolux; install them yourself and check with `topolux doctor`. Their
-output goes to `gnss/pride.log` or `gnss/rtklib.log` in the output folder.
+Topolux. Their output goes to `gnss/pride.log` or `gnss/rtklib.log` in the
+output folder.
+
+**PRIDE PPP-AR installs itself.** Topolux builds PRIDE PPP-AR unchanged
+from its published source for Linux (x86-64), macOS (Apple silicon) and
+Windows (x86-64) and attaches the builds to each Topolux release, with the
+source commit they came from (`SOURCE.txt`) and the GPL licence. The first
+project that processes raw GNSS data downloads the build for the computer
+(about 20 to 40 MB) into the Topolux data folder and writes a configuration
+file whose table folder points into it; no compiler, bash or Fortran
+runtime has to be installed. The Windows build carries the few Cygwin
+programs that `pdp3` (a bash script) needs. A `pdp3` on the `PATH`, or the
+program or folder in `executable`, is used instead when there is one. Ahead
+of time, or to check it:
+
+```
+topolux setup pride              # download Topolux's PRIDE PPP-AR build
+topolux setup pride --remove     # delete it
+topolux doctor                   # the pdp3 line says which one is used
+```
+
+`TOPOLUX_NO_DOWNLOAD=1` stops the download. On other computers build PRIDE
+PPP-AR from its source and put `pdp3` on the `PATH`. RTKLIB is not
+downloaded; install `rnx2rtkp` yourself.
+
+In the desktop interface, choose **Computed from raw GNSS data** under
+**Camera positions** on the project page and pick the receiver's RINEX
+observation file, optionally a navigation file, and the flight's exposure
+file (DJI `*_Timestamp.MRK`).
 
 - **PRIDE PPP-AR** runs `pdp3 -m K` (kinematic). It downloads the precise
   products it needs unless `config` names a configuration file that points
-  to local ones. The broadcast ephemeris files in `nav` are copied next to
+  to local ones; without `config`, the downloaded build's own configuration
+  is passed. The broadcast ephemeris files in `nav` are copied next to
   the observations, where `pdp3` looks for them. Topolux reads the
   `kin_YYYYDOY_SITE` result.
 - **RTKLIB** runs `rnx2rtkp -p 2` (relative), `-p 7` (PPP) or `-p 0` (single),

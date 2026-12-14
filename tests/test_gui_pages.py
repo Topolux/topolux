@@ -398,3 +398,15 @@ def test_positions_card(qapp, sample, tmp_path):
     assert seen[-1].positions.lever_arm == [0.05, -0.1, 0.2]
     ov.est_time.setChecked(True)
     assert seen[-1].positions.estimate_time_offset
+    assert not ov.gnss_obs.isVisibleTo(ov)
+    (tmp_path / "rove0010.24o").write_text("obs")
+    ov.gnss_obs.edit.setText("rove0010.24o")
+    ov.gnss_obs._typed()  # a receiver file switches the source to raw GNSS data
+    page.set_config(seen[-1])
+    assert seen[-1].positions.source == "gnss" and ov.gnss_obs.isVisibleTo(ov) and not ov.pos_file.isVisibleTo(ov)
+    ov.gnss_mrk.edit.setText("flight_Timestamp.MRK")
+    ov.gnss_mrk._typed()
+    assert [p.name for p in seen[-1].gnss.events] == ["flight_Timestamp.MRK"]
+    ov.gnss_mrk.edit.setText("")
+    ov.gnss_mrk._typed()
+    assert seen[-1].gnss.events == []

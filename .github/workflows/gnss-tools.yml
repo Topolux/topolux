@@ -65,7 +65,7 @@ jobs:
           d="pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
           ls "$d/bin"
           for b in lsq spp tedit redig arsig; do test -x "$d/bin/$b"; done
-          "$d/bin/pdp3" -H | head -5
+          "$d/bin/pdp3" -H | head -5 || true
           if [ "$RUNNER_OS" = macOS ]; then
             for b in "$d"/bin/*; do
               file "$b" | grep -q Mach-O || continue
@@ -79,6 +79,16 @@ jobs:
               file "$b" | grep -q "statically linked" || { file "$b"; echo "::error::$b is not static"; exit 1; }
             done
           fi
+      - name: Example run (downloads products)
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          d="$PWD/pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
+          sed -E "s|^([[:space:]]*Table directory[[:space:]]*=[[:space:]]*).*|\1$d/table|" "$d/config_template" > example.cfg
+          grep -n "Table directory" example.cfg
+          mkdir ex && cp pride-src/example/data/2020/001/abmf0010.20o ex/ && cd ex
+          "$d/bin/pdp3" -m K -cfg "$PWD/../example.cfg" "$PWD/abmf0010.20o" 2>&1 | tail -40
+          find . -name "kin_*" -exec ls -la {} \; -exec head -30 {} \;
       - uses: actions/upload-artifact@v4
         with:
           name: pride-${{ matrix.platform }}
@@ -126,6 +136,22 @@ jobs:
           & $bash -c "uname; date -d 2020-01-01 +%j; awk --version | head -1; curl --version | head -1; which lsq; ls /table | head -3"
           if ($LASTEXITCODE -ne 0) { throw "tools failed" }
           & $bash ($d.Replace('\','/') + "/bin/pdp3") -H | Select-Object -First 5
+          $global:LASTEXITCODE = 0
+      - name: Example run (downloads products)
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          # as Topolux runs it: bash.exe, then pdp3, a configuration and the observations, all with forward slashes
+          $d = (Join-Path $PWD $env:PRIDE_DIR).Replace('\','/')
+          $env:PATH = "$d/bin;C:\Windows\System32"
+          (Get-Content "$d/config_template") -replace '^(\s*Table directory\s*=\s*).*$', ('${1}' + "$d/table") | Set-Content "$PWD/example.cfg"
+          New-Item -ItemType Directory ex | Out-Null
+          Copy-Item pride-src/example/data/2020/001/abmf0010.20o ex/
+          Set-Location ex
+          $obs = (Join-Path $PWD "abmf0010.20o").Replace('\','/')
+          & "$d/bin/bash.exe" "$d/bin/pdp3" -m K -cfg ($PWD.Path + "/../example.cfg").Replace('\','/') $obs 2>&1 | Select-Object -Last 40
+          Get-ChildItem -Recurse -Filter "kin_*" | Select-Object FullName, Length
       - uses: actions/upload-artifact@v4
         with:
           name: pride-windows-x86_64

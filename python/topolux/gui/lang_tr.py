@@ -595,4 +595,20 @@ TR: dict[str, str] = {
     'Find the antenna offset': 'Anten kaçıklığını bul',
     'Enter three numbers: x, y, z in metres': 'Üç sayı girin: metre cinsinden x, y, z',
     "Positions file": "Konum dosyası",
+    "Receiver observations": "Alıcı gözlemleri",
+    "RINEX observation file of the aircraft's GNSS receiver": "Hava aracındaki GNSS alıcısının RINEX gözlem dosyası",
+    "RINEX observations (*.obs *.??o *.rnx *.crx *.??d);;All files (*)":
+        "RINEX gözlemleri (*.obs *.??o *.rnx *.crx *.??d);;Tüm dosyalar (*)",
+    "Navigation file": "Navigasyon dosyası",
+    "RINEX navigation file (optional; downloaded when empty)":
+        "RINEX navigasyon dosyası (isteğe bağlı; boşsa indirilir)",
+    "RINEX navigation (*.nav *.??n *.??p *.??g *.rnx);;All files (*)":
+        "RINEX navigasyon (*.nav *.??n *.??p *.??g *.rnx);;Tüm dosyalar (*)",
+    "Photo times": "Çekim zamanları",
+    "Exposure file of the flight, e.g. DJI *_Timestamp.MRK": "Uçuşun çekim dosyası, örneğin DJI *_Timestamp.MRK",
+    "Exposure files (*.MRK *.mrk);;All files (*)": "Çekim dosyaları (*.MRK *.mrk);;Tüm dosyalar (*)",
+    "Topolux computes the antenna track with PRIDE PPP-AR (precise point positioning, no base station needed) "
+    "and installs it the first time.":
+        "Topolux anten yörüngesini PRIDE PPP-AR ile hesaplar (hassas nokta konumlama, baz istasyonu gerekmez) "
+        "ve ilk kullanımda onu kendisi kurar.",
 }
