@@ -87,6 +87,7 @@ jobs:
           sed -E "s|^([[:space:]]*Table directory[[:space:]]*=[[:space:]]*).*|\1$d/table|" "$d/config_template" > example.cfg
           grep -n "Table directory" example.cfg
           mkdir ex && cp pride-src/example/data/2020/001/abmf0010.20o ex/ && cd ex
+          export PATH="$d/bin:$PATH"
           "$d/bin/pdp3" -m K -cfg "$PWD/../example.cfg" "$PWD/abmf0010.20o" 2>&1 | tail -40
           find . -name "kin_*" -exec ls -la {} \; -exec head -30 {} \;
       - uses: actions/upload-artifact@v4
@@ -152,6 +153,13 @@ jobs:
           $obs = (Join-Path $PWD "abmf0010.20o").Replace('\','/')
           & "$d/bin/bash.exe" "$d/bin/pdp3" -m K -cfg ($PWD.Path + "/../example.cfg").Replace('\','/') $obs 2>&1 | Select-Object -Last 40
           Get-ChildItem -Recurse -Filter "kin_*" | Select-Object FullName, Length
+          Get-ChildItem -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+      - name: Look at the lsq input
+        if: always()
+        run: |
+          sed -n 370,420p pride-src/src/lsq/get_lsq_args.f90
+          cd ex && for f in $(find . -type f | head -40); do echo "== $f"; file "$f"; done
+          for f in $(find . -type f -name "config*" -o -type f -name "rhd_*" | head -5); do echo "== $f"; head -60 "$f"; done
       - uses: actions/upload-artifact@v4
         with:
           name: pride-windows-x86_64
