@@ -29,7 +29,8 @@ def find_executable(exe: str, hint: str) -> str:
     return path
 
 
-def run_process(args: Sequence[str], cwd: Path, log_path: Path | None = None) -> int:
+def run_process(args: Sequence[str], cwd: Path, log_path: Path | None = None,
+                env: dict[str, str] | None = None) -> int:
     """Run ``args`` in ``cwd``; output goes to ``log_path``. Returns the exit code."""
     cwd.mkdir(parents=True, exist_ok=True)
     log_fh = open(log_path, "a") if log_path else subprocess.DEVNULL
@@ -37,7 +38,8 @@ def run_process(args: Sequence[str], cwd: Path, log_path: Path | None = None) ->
         if log_path:
             log_fh.write("\n$ " + " ".join(map(str, args)) + "\n")
             log_fh.flush()
-        proc = procs.popen(list(map(str, args)), cwd=cwd, stdout=log_fh, stderr=subprocess.STDOUT)
+        proc = procs.popen(list(map(str, args)), cwd=cwd, stdout=log_fh, stderr=subprocess.STDOUT,
+                            env=env)
         try:
             while True:
                 try:

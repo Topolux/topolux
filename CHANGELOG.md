@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.9.0
+
+PRIDE PPP-AR installs itself: raw GNSS data of the aircraft is processed
+without setting anything up.
+
+- Topolux builds PRIDE PPP-AR 3.2.14 (GPL-3.0, Wuhan University) unchanged
+  from its published source for Linux (x86-64), macOS (Apple silicon) and
+  Windows (x86-64) and attaches the builds to each release, with the source
+  commit and the licence. The programs are linked statically (Linux) or
+  carry their runtime (macOS); the Windows build carries the Cygwin
+  programs that `pdp3` needs. CI processes a day of an IGS station with
+  each build.
+- The first project that processes raw GNSS data downloads the build for
+  the computer into the Topolux data folder and writes its configuration
+  (table folder); PRIDE PPP-AR still runs as a separate program. A `pdp3`
+  on the `PATH` or in `gnss.executable` (a program or a folder) is used
+  instead. `TOPOLUX_NO_DOWNLOAD=1` stops the download.
+- `topolux setup pride` downloads it ahead of time (`--remove` deletes it);
+  `topolux doctor` shows which `pdp3` is used.
+- Project page: **Computed from raw GNSS data** under **Camera positions**
+  shows fields for the receiver's RINEX observations, a navigation file and
+  the flight's exposure file (DJI `*_Timestamp.MRK`); picking a receiver
+  file switches to it.
+- Python: `topolux.gnss.install` (`find_pride`, `ensure_pride`,
+  `install_pride`); `run_process` takes an environment.
+
 ## 1.8.0
 
 RTK/PPK camera positions with an antenna offset and a timing offset.

@@ -1,0 +1,183 @@
+name: GNSS tools
+
+# Builds PRIDE PPP-AR (GPL-3.0, Wuhan University) from its published source
+# into a ready-to-run folder per platform. Topolux downloads it on first use
+# and runs it as a separate program; nothing of it is linked into Topolux.
+# On a v* tag the archives go on the release, next to the source they came from.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths:
+      - "tools/gnss/**"
+      - ".github/workflows/gnss-tools.yml"
+  pull_request:
+    paths:
+      - "tools/gnss/**"
+      - ".github/workflows/gnss-tools.yml"
+  workflow_dispatch:
+
+env:
+  PRIDE_REPO: https://github.com/PrideLab/PRIDE-PPPAR.git
+  PRIDE_REF: 1fb91411fbdc8cb7b6a6f2479746431cef4c3d44  # PRIDE PPP-AR 3.2.14 (2026-04)
+
+jobs:
+  unix:
+    name: PRIDE PPP-AR on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+            platform: linux-x86_64
+            fc_ldflags: -static
+            cc_ldflags: -static
+          - name: macOS
+            os: macos-latest
+            platform: macos-arm64
+            fc_ldflags: -static-libgfortran -static-libgcc -static-libquadmath
+            cc_ldflags: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install gcc
+          ln -sf "$(ls $(brew --prefix)/bin/gfortran-* | head -1)" /usr/local/bin/gfortran || true
+          gfortran --version
+      - name: Source
+        run: |
+          git clone -q "$PRIDE_REPO" pride-src
+          if [ -n "$PRIDE_REF" ]; then git -C pride-src checkout -q "$PRIDE_REF"; fi
+          git -C pride-src rev-parse HEAD
+          v=$(grep -o "ver\. *[0-9][0-9.]*" pride-src/README.md | head -1 | grep -o "[0-9][0-9.]*[0-9]")
+          echo "PRIDE_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          PRIDE_LDFLAGS_gfortran: ${{ matrix.fc_ldflags }}
+          PRIDE_LDFLAGS_gcc: ${{ matrix.cc_ldflags }}
+        run: bash tools/gnss/build_pride.sh pride-src "pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
+      - name: Check
+        run: |
+          d="pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
+          ls "$d/bin"
+          for b in lsq spp tedit redig arsig; do test -x "$d/bin/$b"; done
+          "$d/bin/pdp3" -H | head -5 || true
+          if [ "$RUNNER_OS" = macOS ]; then
+            for b in "$d"/bin/*; do
+              file "$b" | grep -q Mach-O || continue
+              if otool -L "$b" | tail -n +2 | grep -v "/usr/lib/\|/System/"; then
+                echo "::error::$b needs libraries outside the system"; exit 1
+              fi
+            done
+          else
+            for b in "$d"/bin/*; do
+              file "$b" | grep -q ELF || continue
+              file "$b" | grep -q "statically linked" || { file "$b"; echo "::error::$b is not static"; exit 1; }
+            done
+          fi
+      - name: Example run (downloads products)
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          d="$PWD/pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
+          sed -E "s|^([[:space:]]*Table directory[[:space:]]*=[[:space:]]*).*|\1$d/table|" "$d/config_template" > example.cfg
+          grep -n "Table directory" example.cfg
+          mkdir ex && cp pride-src/example/data/2020/001/abmf0010.20o ex/ && cd ex
+          export PATH="$d/bin:$PATH"
+          "$d/bin/pdp3" -m K -cfg "$PWD/../example.cfg" "$PWD/abmf0010.20o" 2>&1 | tail -40
+          k=$(find . -name "kin_*" | head -1)
+          ls -la "$k"
+          awk '/END OF HEADER/{f=1; next} f && n < 5 {print; n++}' "$k"
+          test "$(awk '/END OF HEADER/{f=1; next} f' "$k" | wc -l)" -gt 1000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pride-${{ matrix.platform }}
+          path: pride-pppar-*.tar.gz
+
+  windows:
+    name: PRIDE PPP-AR on Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: C:\cygwin\bin\bash.exe --noprofile --norc -eo pipefail -o igncr '{0}'
+    env:
+      CHERE_INVOKING: "1"
+    steps:
+      - run: git config --global core.autocrlf input
+        shell: pwsh
+      - uses: actions/checkout@v4
+      - uses: cygwin/cygwin-install-action@v4
+        with:
+          packages: >-
+            git make gcc-core gcc-fortran zip file
+            bash coreutils gawk sed grep findutils gzip curl wget which tar bc diffutils ca-certificates
+      - name: Source
+        run: |
+          git clone -q "$PRIDE_REPO" pride-src
+          if [ -n "$PRIDE_REF" ]; then git -C pride-src checkout -q "$PRIDE_REF"; fi
+          v=$(grep -o "ver\. *[0-9][0-9.]*" pride-src/README.md | head -1 | grep -o "[0-9][0-9.]*[0-9]")
+          echo "PRIDE_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          d="pride-pppar-${PRIDE_VERSION}-windows-x86_64"
+          PRIDE_NO_PACK=1 bash tools/gnss/build_pride.sh pride-src "$d"
+          bash tools/gnss/bundle_windows.sh "$d"
+          ls "$d" "$d/bin" | head -80
+          zip -qr "$d.zip" "$d"
+          ls -la "$d.zip"
+          echo "PRIDE_DIR=$d" >> "$GITHUB_ENV"
+      - name: Check without Cygwin
+        shell: pwsh
+        run: |
+          $d = Join-Path $PWD $env:PRIDE_DIR
+          $env:PATH = "$d\bin;C:\Windows\System32"
+          $bash = "$d\bin\bash.exe"
+          foreach ($b in "lsq","spp","tedit","redig","arsig") { if (-not (Test-Path "$d\bin\$b.exe")) { throw "missing $b" } }
+          & $bash -c "uname; date -d 2020-01-01 +%j; awk --version | head -1; curl --version | head -1; which lsq; ls /table | head -3"
+          if ($LASTEXITCODE -ne 0) { throw "tools failed" }
+          & $bash ($d.Replace('\','/') + "/bin/pdp3") -H | Select-Object -First 5
+          $global:LASTEXITCODE = 0
+      - name: Example run (downloads products)
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          # as Topolux runs it: bash.exe, then pdp3, a configuration and the observations, all with forward slashes
+          $d = (Join-Path $PWD $env:PRIDE_DIR).Replace('\','/')
+          $env:PATH = "$d/bin;C:\Windows\System32"
+          $cfg = (Get-Content "$d/config_template") -replace '^(\s*Table directory\s*=\s*).*$', ('${1}' + "$d/table")
+          [IO.File]::WriteAllText("$PWD/example.cfg", ($cfg -join "`n") + "`n")  # LF, as Topolux writes it
+          New-Item -ItemType Directory ex | Out-Null
+          Copy-Item pride-src/example/data/2020/001/abmf0010.20o ex/
+          Set-Location ex
+          $obs = (Join-Path $PWD "abmf0010.20o").Replace('\','/')
+          & "$d/bin/bash.exe" "$d/bin/pdp3" -m K -cfg ($PWD.Path + "/../example.cfg").Replace('\','/') $obs 2>&1 | Select-Object -Last 40
+          Get-ChildItem -Recurse -Filter "kin_*" | Select-Object FullName, Length
+          Get-ChildItem -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pride-windows-x86_64
+          path: pride-pppar-*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [unix, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: gnss
+          merge-multiple: true
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file /dev/null
+          gh release upload "$GITHUB_REF_NAME" gnss/* --repo "$GITHUB_REPOSITORY" --clobber

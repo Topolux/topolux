@@ -44,7 +44,7 @@ attached to each [release](https://github.com/Topolux/topolux/releases).
 They include the compiled core with OpenMP.
 
 ```
-pip install "topolux-1.8.0-cp312-cp312-win_amd64.whl[geo,gui]"
+pip install "topolux-1.9.0-cp312-cp312-win_amd64.whl[geo,gui]"
 ```
 
 Extras:
@@ -103,6 +103,11 @@ Set `[sfm] auto_download = false`, or the environment variable
 with CUDA from the distribution or conda-forge (`apt install colmap`,
 `conda install -c conda-forge colmap`), or use the Docker image; on macOS,
 `brew install colmap`.
+
+**PRIDE PPP-AR** (GNSS processing of the aircraft's raw receiver data,
+[GNSS processing](gnss.md)) downloads itself the same way the first time a
+project needs it, on Linux, macOS (Apple silicon) and Windows:
+`topolux setup pride` does it ahead of time.
 
 Dense matching (PatchMatch stereo) needs a COLMAP build with CUDA and an
 NVIDIA GPU. Without one the DSM is made from the tie points, which is fine

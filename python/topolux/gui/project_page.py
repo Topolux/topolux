@@ -274,16 +274,38 @@ class OverviewView(QWidget):
         self.pos_crs = CrsPicker(title=tr("System of the positions"))
         self.pos_crs.picked.connect(lambda v: self.edited.emit("positions.crs", v or GEOGRAPHIC_3D))
         pf.addWidget(self.pos_crs, 2, 1)
+        # raw GNSS data of the aircraft (positions.source = "gnss")
+        self.gnss_obs_label = label(tr("Receiver observations"))
+        pf.addWidget(self.gnss_obs_label, 3, 0)
+        self.gnss_obs = PathRow(tr("RINEX observation file of the aircraft's GNSS receiver"),
+                                tr("RINEX observations (*.obs *.??o *.rnx *.crx *.??d);;All files (*)"))
+        self.gnss_obs.edited.connect(lambda v: self.edited.emit("gnss.rover_obs", v))
+        pf.addWidget(self.gnss_obs, 3, 1)
+        self.gnss_nav_label = label(tr("Navigation file"))
+        pf.addWidget(self.gnss_nav_label, 4, 0)
+        self.gnss_nav = PathRow(tr("RINEX navigation file (optional; downloaded when empty)"),
+                                tr("RINEX navigation (*.nav *.??n *.??p *.??g *.rnx);;All files (*)"))
+        self.gnss_nav.edited.connect(lambda v: self.edited.emit("gnss.nav", [v] if v else []))
+        pf.addWidget(self.gnss_nav, 4, 1)
+        self.gnss_mrk_label = label(tr("Photo times"))
+        pf.addWidget(self.gnss_mrk_label, 5, 0)
+        self.gnss_mrk = PathRow(tr("Exposure file of the flight, e.g. DJI *_Timestamp.MRK"),
+                                tr("Exposure files (*.MRK *.mrk);;All files (*)"))
+        self.gnss_mrk.edited.connect(lambda v: self.edited.emit("gnss.events", [v] if v else []))
+        pf.addWidget(self.gnss_mrk, 5, 1)
+        self.gnss_hint = label(tr("Topolux computes the antenna track with PRIDE PPP-AR (precise point positioning, "
+                                  "no base station needed) and installs it the first time."), "muted", wrap=True)
+        pf.addWidget(self.gnss_hint, 6, 1)
         self.lever_label = label(tr("Antenna offset (m)"))
-        pf.addWidget(self.lever_label, 3, 0)
+        pf.addWidget(self.lever_label, 7, 0)
         self.lever = QLineEdit()
         self.lever.setPlaceholderText(tr("x, y, z from the camera to the antenna; empty when the positions "
                                          "refer to the camera"))
         self.lever.editingFinished.connect(self._lever_typed)
-        pf.addWidget(self.lever, 3, 1)
+        pf.addWidget(self.lever, 7, 1)
         self.lever_hint = label(tr("In the camera frame: x to the right of the image, y down the image, z along "
                                    "the view. DJI RTK photos need no offset."), "muted", wrap=True)
-        pf.addWidget(self.lever_hint, 4, 1)
+        pf.addWidget(self.lever_hint, 8, 1)
         sw = QHBoxLayout()
         self.est_time = Switch(tr("Find the timing offset"))
         self.est_time.toggled.connect(lambda on: self.edited.emit("positions.estimate_time_offset", on))
@@ -292,7 +314,7 @@ class OverviewView(QWidget):
         self.est_lever.toggled.connect(lambda on: self.edited.emit("positions.estimate_lever_arm", on))
         sw.addWidget(self.est_lever)
         sw.addStretch(1)
-        pf.addLayout(sw, 5, 1)
+        pf.addLayout(sw, 9, 1)
         pf.setColumnStretch(1, 1)
         pc.add(pf)
         lay.addWidget(pc)
@@ -314,6 +336,14 @@ class OverviewView(QWidget):
         for w in (self.pos_file, self.pos_file_label, self.pos_crs, self.pos_crs_label):
             w.setVisible(is_file)
         self.pos_file.set(pos.file, cfg.base_dir)
+        is_gnss = pos.source == "gnss"
+        for w in (self.gnss_obs, self.gnss_obs_label, self.gnss_nav, self.gnss_nav_label, self.gnss_mrk,
+                  self.gnss_mrk_label, self.gnss_hint):
+            w.setVisible(is_gnss)
+        g = cfg.gnss
+        self.gnss_obs.set(g.rover_obs, cfg.base_dir)
+        self.gnss_nav.set(g.nav[0] if g.nav else None, cfg.base_dir)
+        self.gnss_mrk.set(g.events[0] if g.events else None, cfg.base_dir)
         items = [(GEOGRAPHIC_3D, tr("Latitude, longitude, ellipsoidal height (WGS 84)"))]
         items += [(c, crs_describe(c)) for c, _ in crs_items(lat, lon) if c and c != GEOGRAPHIC_3D]
         self.pos_crs.fill(items, pos.crs, lat, lon)
@@ -529,6 +559,8 @@ class ProjectPage(QStackedWidget):
             new = F.with_value(self.cfg, key, value)
             if key == "positions.file" and value is not None and new.positions.source != "file":
                 new = F.with_value(new, "positions.source", "file")  # a chosen file is meant to be used
+            if key == "gnss.rover_obs" and value is not None and new.positions.source != "gnss":
+                new = F.with_value(new, "positions.source", "gnss")
         except ValueError as exc:
             self.overview.notes.setText(str(exc))
             self.overview.notes.show()
