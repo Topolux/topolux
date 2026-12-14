@@ -39,6 +39,23 @@ def ssim(torch, x, y, window: int = 11, sigma: float = 1.5):
     return s.mean()
 
 
+def load_cuda_code():
+    """Load gsplat's prebuilt CUDA code before training, so that a broken install shows up here.
+
+    gsplat falls back to compiling its CUDA code on the spot when the prebuilt module is missing,
+    which needs the CUDA toolkit and a C++ compiler that a user does not have.
+    """
+    try:
+        import gsplat.csrc  # noqa: F401  (the prebuilt module)
+        from gsplat.cuda import _backend
+    except ImportError as exc:
+        raise TrainError(f"gsplat's prebuilt CUDA code does not load ({exc}); "
+                         "to install it again: topolux setup splat --force") from exc
+    if _backend._C is None or _backend._C.__name__ != "gsplat.csrc":
+        raise TrainError("gsplat did not take its prebuilt CUDA code; to install it again: topolux setup splat --force")
+    return _backend._C
+
+
 def train(images, masks, Ks, viewmats, init: dict, opt: dict, progress=None) -> dict:  # pragma: no cover - CUDA
     """Train the Gaussians ``init`` on the views; returns the trained Gaussians as NumPy arrays."""
     try:
@@ -47,6 +64,7 @@ def train(images, masks, Ks, viewmats, init: dict, opt: dict, progress=None) -> 
         from gsplat.strategy import DefaultStrategy
     except ImportError as exc:
         raise TrainError(f"PyTorch and gsplat cannot be loaded: {exc}") from exc
+    load_cuda_code()
     device = str(opt.get("device", "cuda"))
     if device.startswith("cuda") and not torch.cuda.is_available():
         raise TrainError("gsplat needs a CUDA GPU, and PyTorch finds none (is the NVIDIA driver installed?)")
@@ -161,6 +179,7 @@ def main(argv=None) -> int:  # pragma: no cover - runs in the splatting Python
         import gsplat
         import torch
 
+        load_cuda_code()
         print(f"@ok torch {torch.__version__} cuda {torch.version.cuda} gsplat {gsplat.__version__}", flush=True)
         return 0
     if len(argv) != 2:

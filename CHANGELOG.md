@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.9.2
+
+A missing module for Gaussian splatting, and Python wheels for Windows again.
+
+- Splatting stopped at its first step with "No module named 'packaging'":
+  gsplat's CUDA loader needs the `packaging` module but does not ask for it.
+  Topolux now installs it, and an existing splatting Python from 1.9.1 gets it
+  added on its next use (a small download, not the 3 GB again).
+- The install check and the trainer now load gsplat's prebuilt CUDA code
+  itself, so a broken install is reported at once with the way to fix it
+  (`topolux setup splat --force`) instead of failing during training.
+- The Windows wheels were not published since 1.4.0: making the sample
+  images crashed or hung Python 3.10 (numpy 2.2), because its OpenBLAS fails
+  when several threads multiply matrices at once. The sample renderer no
+  longer multiplies matrices in its threads, and the Windows wheels for
+  Python 3.10 to 3.13 pass their tests again. The one-click installers were
+  not affected.
+
 ## 1.9.1
 
 Video frames with spaces in their names, and Gaussian splatting with nothing

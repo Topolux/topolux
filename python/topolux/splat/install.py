@@ -53,7 +53,8 @@ GSPLAT = "1.5.3"
 TORCH_INDEX = f"https://download.pytorch.org/whl/{CUDA}"
 GSPLAT_INDEX = f"https://docs.gsplat.studio/whl/pt24{CUDA}"
 PYPI = "https://pypi.org/simple"
-PACKAGES = (f"torch=={TORCH}+{CUDA}", f"gsplat=={GSPLAT}+pt24{CUDA}", "numpy")
+# packaging is imported by gsplat's CUDA loader but missing from its requirements
+PACKAGES = (f"torch=={TORCH}+{CUDA}", f"gsplat=={GSPLAT}+pt24{CUDA}", "numpy", "packaging")
 RUNTIME = f"py{PY_VERSION}-torch{TORCH}{CUDA}-gsplat{GSPLAT}"
 # CUDA 12.x programs run on drivers from these versions on (NVIDIA's minor version compatibility)
 MIN_DRIVER = {"windows-x86_64": (527, 41), "linux-x86_64": (525, 60, 13)}
@@ -315,20 +316,16 @@ def pip_install(python: Path, progress: Progress | None = None, status: Status |
 def check_runtime(python: Path, run=None) -> str:
     """Load PyTorch and gsplat in the splatting Python; returns their versions."""
     run = run or procs.run
-    code = ("import importlib.util as u, torch, gsplat; "
-            "print(torch.__version__, torch.version.cuda, gsplat.__version__, "
-            "u.find_spec('gsplat.csrc') is not None)")
     try:
-        p = run([str(python), "-I", "-c", code], capture_output=True, text=True, timeout=600)
+        p = run([str(python), "-I", str(trainer_script()), "--check"], capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError(f"the splatting Python does not start: {exc}") from exc
-    out = (p.stdout or "").strip().splitlines()
+    out = [ln for ln in (p.stdout or "").splitlines() if ln.startswith("@ok ")]
     if p.returncode != 0 or not out:
-        raise InstallError("PyTorch or gsplat does not load:\n" + ((p.stderr or "")[-1500:] or "(no output)"))
-    parts = out[-1].split()
-    if len(parts) < 4 or parts[3] != "True":
-        raise InstallError("gsplat was installed without its prebuilt CUDA code: " + out[-1])
-    return f"PyTorch {parts[0]} (CUDA {parts[1]}), gsplat {parts[2]}"
+        err = "\n".join(x for x in ((p.stdout or "").strip(), (p.stderr or "").strip()) if x)
+        raise InstallError("PyTorch or gsplat does not load:\n" + (err[-1500:] or "(no output)"))
+    parts = out[-1].split()  # @ok torch <v> cuda <v> gsplat <v>
+    return f"PyTorch {parts[2]} (CUDA {parts[4]}), gsplat {parts[6]}"
 
 
 def install_runtime(progress: Progress | None = None, status: Status | None = None, force: bool = False,
@@ -342,8 +339,9 @@ def install_runtime(progress: Progress | None = None, status: Status | None = No
     home.mkdir(parents=True, exist_ok=True)
     target = home / RUNTIME
     say = status or (lambda msg: None)
-    if not force and installed_record() is not None:
-        return installed_record()  # type: ignore[return-value]
+    rec = installed_record()
+    if not force and rec is not None:
+        return rec if up_to_date(rec) else repair_runtime(rec, progress, status, verify, pip)
     free = shutil.disk_usage(home).free / 1e9
     if free < NEEDED_GB:
         raise InstallError(f"Gaussian splatting needs about {NEEDED_GB} GB free in {home} for PyTorch and gsplat; "
@@ -375,7 +373,7 @@ def install_runtime(progress: Progress | None = None, status: Status | None = No
     say("checking PyTorch and gsplat")
     head = check_runtime(py) if verify else ""
     record = {"runtime": RUNTIME, "folder": str(target), "python": str(py), "python_version": PY_VERSION,
-              "torch": TORCH, "cuda": CUDA, "gsplat": GSPLAT, "gpu": gpu, "check": head,
+              "torch": TORCH, "cuda": CUDA, "gsplat": GSPLAT, "packages": list(PACKAGES), "gpu": gpu, "check": head,
               "installed": time.strftime("%Y-%m-%dT%H:%M:%S")}
     (home / "installed.json").write_text(json.dumps(record, indent=2))
     for old in home.iterdir():  # earlier runtimes of older Topolux versions
@@ -385,6 +383,26 @@ def install_runtime(progress: Progress | None = None, status: Status | None = No
     return record
 
 
+def up_to_date(rec: dict) -> bool:
+    """Whether an install record lists every package this Topolux puts into the splatting Python."""
+    return rec.get("packages") == list(PACKAGES)
+
+
+def repair_runtime(rec: dict, progress: Progress | None = None, status: Status | None = None, verify: bool = True,
+                   pip=None) -> dict:
+    """Add what an earlier Topolux left out to an installed splatting Python (a small download)."""
+    py = python_in(Path(rec["folder"]))
+    assert py is not None
+    say = status or (lambda msg: None)
+    say("adding missing packages to the splatting Python")
+    (pip or pip_install)(py, progress=progress, status=say, log_path=splat_home() / "install.log")
+    say("checking PyTorch and gsplat")
+    rec = {**rec, "packages": list(PACKAGES), "check": check_runtime(py) if verify else rec.get("check", "")}
+    (splat_home() / "installed.json").write_text(json.dumps(rec, indent=2))
+    log.info("Gaussian splatting is ready: %s", rec["check"] or rec["folder"])
+    return rec
+
+
 def should_download() -> bool:
     return os.environ.get("TOPOLUX_NO_DOWNLOAD", "").strip() in ("", "0")
 
@@ -392,7 +410,7 @@ def should_download() -> bool:
 def ensure_runtime(progress: Progress | None = None, status: Status | None = None) -> Runtime:
     """:func:`find_runtime`, installing it first when it is missing and downloads are allowed."""
     rt = find_runtime()
-    if rt is not None:
+    if rt is not None and up_to_date(rt.record):
         return rt
     if not should_download():
         raise InstallError("PyTorch and gsplat are not installed, and TOPOLUX_NO_DOWNLOAD stops their download; "

@@ -193,7 +193,10 @@ def render(scene: Scene, grid: HeightGrid, R, C, brown, w, h, step: float = 0.4)
     """Ray march against the height grid, then refine by bisection."""
     uu, vv = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
     xn = pixel_to_normalized(np.stack([uu.ravel(), vv.ravel()], 1), brown)
-    d = np.concatenate([xn, np.ones((len(xn), 1))], 1) @ R  # world directions, d_z < 0
+    # world directions (rows of [x, y, 1] times R), d_z < 0. Written out rather than with @: the
+    # images render in parallel threads, and OpenBLAS in numpy 2.2 for Python 3.10 on Windows
+    # crashes when several threads multiply matrices at once.
+    d = xn[:, :1] * R[0] + xn[:, 1:2] * R[1] + R[2]
     d /= -d[:, 2:3]  # unit drop in z per unit t
     t_lo = np.full(len(d), C[2] - grid.zmax - 0.01)
     t_hi = np.full(len(d), C[2] - grid.zmin + 0.01)
