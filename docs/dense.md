@@ -31,7 +31,10 @@ images see, so no setting is needed for the flight height or the relief.
 The clouds of all pairs go into a voxel grid in the compiled core; a voxel
 is kept when enough pairs agree on it (the voxels just above and below
 count too), which removes most wrong matches. The voxel size is about two
-matching pixels on the ground, or `resolution` when it is set.
+matching pixels on the ground, or `resolution` when it is set. Three pairs
+are matched at the same time (OpenCV and the image loading release Python's
+lock), and the results are fused in a fixed order, so a run gives the same
+cloud every time.
 
 | | `fast` | `balanced` | `quality` |
 |---|---|---|---|

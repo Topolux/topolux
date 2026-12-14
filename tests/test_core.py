@@ -1,3 +1,6 @@
+import threading
+import time
+
 import numpy as np
 import pytest
 from topolux.core.camera import distort, from_brown, project, to_brown, undistort_normalized
@@ -151,3 +154,91 @@ def test_pipeline_cache(tmp_path):
 def test_pipeline_missing_input(tmp_path):
     with pytest.raises(PipelineError, match="needs"):
         Pipeline(Config(base_dir=tmp_path), [_B])
+
+
+class _Slow(BaseStage):
+    """Waits until ``peers`` stages run at the same time (or a timeout), then records the peak."""
+
+    requires = ("x",)
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+    peers = 2
+
+    def run(self, ctx):
+        cls = _Slow
+        with cls.lock:
+            cls.active += 1
+            cls.peak = max(cls.peak, cls.active)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with cls.lock:
+                if cls.active >= cls.peers:
+                    break
+            time.sleep(0.01)
+        ctx.progress(0.5, "half")
+        time.sleep(0.05)
+        with cls.lock:
+            cls.active -= 1
+        p = ctx.stage_dir(self.name) / "out.txt"
+        p.write_text(ctx.artifact("x").read_text())
+        return {self.provides[0]: p}
+
+
+class _C(_Slow):
+    name, provides = "c", ("c_out",)
+
+
+class _D(_Slow):
+    name, provides = "d", ("d_out",)
+
+
+class _E(BaseStage):
+    name, requires, provides = "e", ("c_out", "d_out"), ("e_out",)
+
+    def run(self, ctx):
+        p = ctx.stage_dir("e") / "e.txt"
+        p.write_text(ctx.artifact("c_out").read_text() + ctx.artifact("d_out").read_text())
+        return {"e_out": p}
+
+
+class _Broken(BaseStage):
+    name, requires, provides = "broken", ("x",), ("z",)
+
+    def run(self, ctx):
+        raise ValueError("boom")
+
+
+@pytest.mark.parametrize("parallel", [1, 3])
+def test_independent_stages_run_side_by_side(tmp_path, parallel):
+    cfg = Config(base_dir=tmp_path)
+    cfg.compute.parallel_stages = parallel
+    _Slow.active = _Slow.peak = 0
+    events = []
+    ctx = Pipeline(cfg, [_A, _C, _D, _E]).run(on_event=events.append)
+    assert _Slow.peak == min(parallel, 2)
+    assert ctx.artifacts["e_out"].read_text() == "xx"
+    starts = [e.stage for e in events if e.kind == "stage_start"]
+    assert starts[0] == "a" and starts[-1] == "e"
+    progress = [e for e in events if e.kind == "stage_progress"]
+    assert {e.stage for e in progress} == {"c", "d"}  # each worker reports under its own stage
+    done = [e.fraction for e in events if e.kind == "stage_done"]
+    assert done == sorted(done) and done[-1] == 1.0
+    # the second run finds everything up to date
+    events.clear()
+    Pipeline(cfg, [_A, _C, _D, _E]).run(on_event=events.append)
+    assert [e.message for e in events if e.kind == "stage_skip"] == ["up to date"] * 4
+
+
+def test_failed_stage_lets_the_others_finish(tmp_path):
+    cfg = Config(base_dir=tmp_path)
+    _Slow.active = _Slow.peak = 0
+    _Slow.peers = 1
+    try:
+        with pytest.raises(ValueError, match="boom"):
+            Pipeline(cfg, [_A, _C, _Broken, _D, _E]).run()
+    finally:
+        _Slow.peers = 2
+    stages = Pipeline(cfg, [_A, _C, _Broken, _D, _E]).load_manifest()["stages"]
+    assert "a" in stages and "broken" not in stages and "e" not in stages
+    assert "c" in stages and "d" in stages  # started before the failure or independent of it

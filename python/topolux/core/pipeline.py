@@ -18,7 +18,8 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass, field
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -267,61 +268,125 @@ class Pipeline:
         return ctx
 
     def _run_stages(self, ctx: Context, names, force, manifest, fps) -> None:
+        """Run ``names`` in dependency order.
+
+        Stages whose inputs are ready run side by side, up to
+        ``compute.parallel_stages`` at once (for example mesh, orthomosaic and
+        ground filter after the DSM). The decisions to skip or run, the
+        manifest and the artifacts are all handled here, in the calling
+        thread; worker threads only run :meth:`Stage.run`.
+        """
         done = manifest["stages"]
         total = len(names)
-        for k, n in enumerate(names):
-            stage = self.stages[n]
-            reqs = tuple(stage.requires) + tuple(getattr(stage, "optional_requires", ()))
-            input_fps = {a: fps[a] for a in reqs if a in fps}
-            fp = self.fingerprint(stage, input_fps)
-            prev = done.get(n)
-            outputs_ok = prev is not None and all(Path(p).exists() for p in prev.get("artifacts", {}).values())
-            if not stage.enabled(self.config):
-                log.info("[%s] disabled", n)
-                done.pop(n, None)
-                ctx.emit("stage_skip", n, k / total, "disabled")
-                continue
-            if n not in force and prev and prev.get("fingerprint") == fp and outputs_ok:
-                log.info("[%s] up to date, skipped", n)
-                arts = {a: Path(v) for a, v in prev["artifacts"].items()}
-                ctx.metrics[n] = prev.get("metrics", {})
-                ctx.emit("stage_skip", n, k / total, "up to date")
-            else:
-                ctx.check_cancelled()
-                log.info("[%s] running", n)
-                ctx.stage = n
-                ctx.emit("stage_start", n, k / total)
-                t0 = time.perf_counter()
-                hook = set_progress_hook(ctx.progress)
-                try:
-                    arts = stage.run(ctx) or {}
-                except Cancelled as exc:
-                    done.pop(n, None)
-                    self._save_manifest(manifest)
-                    exc.stage = n
-                    raise
-                except Exception as exc:
-                    done.pop(n, None)
-                    self._save_manifest(manifest)
-                    ctx.emit("stage_error", n, None, str(exc), error=type(exc).__name__)
-                    raise
-                finally:
-                    ctx.stage = None
-                    reset_progress_hook(hook)
-                dt = time.perf_counter() - t0
-                missing = set(stage.provides) - set(arts)
-                if missing:
-                    raise PipelineError(f"stage {n} did not produce {sorted(missing)}")
-                done[n] = {
-                    "fingerprint": fp,
-                    "artifacts": {k: str(v) for k, v in arts.items()},
-                    "seconds": round(dt, 3),
-                    "metrics": ctx.metrics.get(n, {}),
-                    "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                }
-                self._save_manifest(manifest)
-                log.info("[%s] done in %.2f s", n, dt)
-                ctx.emit("stage_done", n, (k + 1) / total, f"{dt:.1f} s", seconds=dt, metrics=ctx.metrics.get(n, {}))
+        workers = max(1, int(getattr(self.config.compute, "parallel_stages", 1) or 1))
+        deps = {n: [d for d in self._deps(self.stages[n]) if d in names] for n in names}
+        left = list(names)  # not started, in order
+        finished: set[str] = set()
+        running: dict = {}  # future -> (name, fingerprint, start time)
+        errors: list[BaseException] = []
+
+        def ready(n):
+            return all(d in finished for d in deps[n])
+
+        def record(n, arts, fp):
             ctx.artifacts.update(arts)
             for a in arts:
                 fps[a] = fp
+            finished.add(n)
+
+        def start_ready(ex):
+            """Settle every ready stage that needs no work and start the others; True if any moved."""
+            moved = False
+            for n in list(left):
+                if errors or len(running) >= workers:
+                    break
+                if not ready(n):
+                    continue
+                left.remove(n)
+                moved = True
+                stage = self.stages[n]
+                reqs = tuple(stage.requires) + tuple(getattr(stage, "optional_requires", ()))
+                input_fps = {a: fps[a] for a in reqs if a in fps}
+                fp = self.fingerprint(stage, input_fps)
+                prev = done.get(n)
+                outputs_ok = prev is not None and all(Path(q).exists() for q in prev.get("artifacts", {}).values())
+                k = len(finished)
+                if not stage.enabled(self.config):
+                    log.info("[%s] disabled", n)
+                    done.pop(n, None)
+                    ctx.emit("stage_skip", n, k / total, "disabled")
+                    record(n, {}, fp)
+                    continue
+                if n not in force and prev and prev.get("fingerprint") == fp and outputs_ok:
+                    log.info("[%s] up to date, skipped", n)
+                    ctx.metrics[n] = prev.get("metrics", {})
+                    ctx.emit("stage_skip", n, k / total, "up to date")
+                    record(n, {a: Path(v) for a, v in prev["artifacts"].items()}, fp)
+                    continue
+                try:
+                    ctx.check_cancelled()
+                except Cancelled as exc:
+                    exc.stage = n
+                    errors.append(exc)
+                    break
+                log.info("[%s] running", n)
+                ctx.emit("stage_start", n, k / total)
+                sub = replace(ctx, stage=n, _last_progress=0.0)
+                running[ex.submit(self._run_one, stage, sub)] = (n, fp, time.perf_counter())
+            return moved
+
+        def collect(fut):
+            n, fp, t0 = running.pop(fut)
+            stage = self.stages[n]
+            try:
+                arts = fut.result() or {}
+            except Cancelled as exc:
+                done.pop(n, None)
+                self._save_manifest(manifest)
+                exc.stage = n
+                errors.append(exc)
+                return
+            except Exception as exc:  # noqa: BLE001 - re-raised after the running stages stop
+                done.pop(n, None)
+                self._save_manifest(manifest)
+                ctx.emit("stage_error", n, None, str(exc), error=type(exc).__name__)
+                errors.append(exc)
+                return
+            dt = time.perf_counter() - t0
+            missing = set(stage.provides) - set(arts)
+            if missing:
+                errors.append(PipelineError(f"stage {n} did not produce {sorted(missing)}"))
+                return
+            done[n] = {
+                "fingerprint": fp,
+                "artifacts": {k: str(v) for k, v in arts.items()},
+                "seconds": round(dt, 3),
+                "metrics": ctx.metrics.get(n, {}),
+                "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            self._save_manifest(manifest)
+            log.info("[%s] done in %.2f s", n, dt)
+            record(n, arts, fp)
+            ctx.emit("stage_done", n, len(finished) / total, f"{dt:.1f} s", seconds=dt,
+                     metrics=ctx.metrics.get(n, {}))
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="stage") as ex:
+            while True:
+                while start_ready(ex):
+                    pass
+                if not running:
+                    break
+                finished_now, _ = wait(list(running), return_when=FIRST_COMPLETED)
+                for fut in finished_now:
+                    collect(fut)
+        if errors:
+            raise errors[0]
+
+    @staticmethod
+    def _run_one(stage, ctx: Context) -> dict:
+        """Run one stage in a worker thread, with its progress reports going to ``ctx``."""
+        hook = set_progress_hook(ctx.progress)
+        try:
+            return stage.run(ctx)
+        finally:
+            reset_progress_hook(hook)

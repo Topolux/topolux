@@ -51,7 +51,9 @@ def select_views(mesh: Mesh, recon: Reconstruction, buffer_scale: float = 2.0, d
         pose = recon.poses[i]
         s, uv = accel.face_views(mesh.vertices, mesh.faces, cam.brown, pose.R, pose.t, cam.width, cam.height,
                                  buffer_scale, depth_tol, edge_margin)
-        hit = np.nonzero(s > 0)[0]
+        # only faces where this view beats the current K-th best can change; an equal score would sort
+        # after the existing one (stable) and be cut, so this keeps the result identical
+        hit = np.nonzero((s > 0) & (s > scores[:, -1]))[0]
         if len(hit) == 0:
             continue
         # insert into the sorted top-K lists
