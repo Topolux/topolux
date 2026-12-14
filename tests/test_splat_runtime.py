@@ -284,7 +284,8 @@ def test_cli_setup_and_doctor(tmp_path, monkeypatch, capsys):
         (folder / "bin").mkdir(parents=True)
         (folder / "bin" / "python3").write_text("")
         rec = {"runtime": install.RUNTIME, "folder": str(folder.parent), "torch": install.TORCH, "cuda": "cu124",
-               "gsplat": install.GSPLAT, "gpu": "RTX 4050", "check": "PyTorch 2.4.1+cu124 (CUDA 12.4), gsplat 1.5.3"}
+               "gsplat": install.GSPLAT, "packages": list(install.PACKAGES),
+               "gpu": "RTX 4050", "check": "PyTorch 2.4.1+cu124 (CUDA 12.4), gsplat 1.5.3"}
         (tmp_path / "home" / "splat" / "installed.json").write_text(json.dumps(rec))
         return rec
 
@@ -297,3 +298,39 @@ def test_cli_setup_and_doctor(tmp_path, monkeypatch, capsys):
     assert "gsplat     PyTorch 2.4.1 (CUDA cu124), gsplat 1.5.3 in" in capsys.readouterr().out
     assert cli_main(["setup", "splat", "--remove"]) == 0
     assert "removed" in capsys.readouterr().out and install.find_runtime() is None
+
+
+@POSIX
+def test_older_install_is_repaired(tmp_path, monkeypatch):
+    """An install without the packages a newer Topolux adds gets them in place, without a new download."""
+    monkeypatch.setenv("TOPOLUX_SPLAT_SKIP_GPU_CHECK", "1")
+    payload = _tar({"python/bin/python3.10": "#!/bin/sh\n"}, {"python/bin/python3": "python3.10"})
+    install.install_runtime(opener=FakeWeb(payload), verify=False, pip=lambda py, **kw: None)
+    f = tmp_path / "home" / "splat" / "installed.json"
+    rec = json.loads(f.read_text())
+    assert rec["packages"] == list(install.PACKAGES) and "packaging" in rec["packages"]
+    del rec["packages"]  # as 1.9.1 wrote it
+    f.write_text(json.dumps(rec))
+    assert not install.up_to_date(install.find_runtime().record)
+    calls = []
+    rec2 = install.install_runtime(opener=FakeWeb(b"no download expected"), verify=False,
+                                   pip=lambda py, **kw: calls.append(py))
+    assert calls == [install.find_runtime().python] and install.up_to_date(rec2)
+    assert json.loads(f.read_text())["packages"] == list(install.PACKAGES)
+
+
+def test_check_runtime_runs_the_trainer_check(tmp_path):
+    seen = {}
+
+    def run(args, **kw):
+        seen["args"] = args
+        return subprocess.CompletedProcess(args, 0, "@ok torch 2.4.1+cu124 cuda 12.4 gsplat 1.5.3\n", "")
+
+    assert install.check_runtime(tmp_path / "python", run=run) == "PyTorch 2.4.1+cu124 (CUDA 12.4), gsplat 1.5.3"
+    assert seen["args"][-1] == "--check" and seen["args"][-2].endswith("gsplat_train.py")
+
+    def broken(args, **kw):
+        return subprocess.CompletedProcess(args, 1, "", "ModuleNotFoundError: No module named 'packaging'\n")
+
+    with pytest.raises(InstallError, match="No module named 'packaging'"):
+        install.check_runtime(tmp_path / "python", run=broken)

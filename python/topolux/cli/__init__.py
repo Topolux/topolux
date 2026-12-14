@@ -271,7 +271,7 @@ def _setup_splat(a) -> int:
         print("PyTorch and gsplat are installed in this Python; use --force to install Topolux's own copy anyway")
         return 0
     rt = install.find_runtime()
-    if rt is not None and not a.force:
+    if rt is not None and install.up_to_date(rt.record) and not a.force:
         print(f"Gaussian splatting is ready: {rt.describe()} in {rt.record['folder']}")
         return 0
     bar = _ProgressBar("download")
