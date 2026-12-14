@@ -32,7 +32,7 @@ from its published source for Linux (x86-64), macOS (Apple silicon) and
 Windows (x86-64) and attaches the builds to each Topolux release, with the
 source commit they came from (`SOURCE.txt`) and the GPL licence. The first
 project that processes raw GNSS data downloads the build for the computer
-(about 20 to 40 MB) into the Topolux data folder and writes a configuration
+(25 to 50 MB) into the Topolux data folder and writes a configuration
 file whose table folder points into it; no compiler, bash or Fortran
 runtime has to be installed. The Windows build carries the few Cygwin
 programs that `pdp3` (a bash script) needs. A `pdp3` on the `PATH`, or the

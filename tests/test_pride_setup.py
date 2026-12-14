@@ -172,3 +172,17 @@ def test_config_has_unix_line_ends(tmp_path):
     (tmp_path / "config_template").write_bytes(TEMPLATE.replace("\n", "\r\n").encode())
     out = install.write_config(tmp_path)
     assert b"\r" not in out.read_bytes() and f"= {tmp_path.as_posix()}/table".encode() in out.read_bytes()
+
+
+def test_read_real_kin_lines(tmp_path):
+    from topolux.gnss.pride import read_kin
+
+    body = ("58849      0.00    2919785.7811 -5383744.9416  1774604.8548   16.26230677118  298.47246451243"
+            "      -25.5825     26 09 04 07 00 06 00   1.04\n"
+            "58849     30.00    2919785.7819 -5383744.9469  1774604.8565   16.26230677305  298.47246449545"
+            "      -25.5772     26 09 04 07 00 06 00   1.04\n")
+    k = tmp_path / "kin_2020001_abmf"
+    k.write_text("abmf    STATION\n                         END OF HEADER\n" + body)
+    t, xyz, nsat = read_kin(k)
+    assert len(t) == 2 and t[1] - t[0] == 30.0 and list(nsat) == [26, 26]
+    assert np.allclose(xyz[0], [2919785.7811, -5383744.9416, 1774604.8548])
