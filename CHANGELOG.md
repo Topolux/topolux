@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.7.0
+
+Marking ground control and check points in the desktop interface.
+
+- New **Points** page: import surveyed points (CSV, TXT or `gcp_list.txt`)
+  with their coordinate system, which Topolux guesses from the photo
+  positions; set each point as control or check point; click the target in
+  the photos to mark it. The next photo opens by itself, zoomed on the
+  point.
+- Expected positions of each point in every photo: before processing from
+  the photo GPS, height and gimbal angles; after **Find the points in the
+  photos** (the steps up to georeferencing) from the aligned model, which
+  the marked points correct for the offset of the photo GPS; once a point is
+  marked twice, from the point triangulated from its marks.
+- Marks are saved at once to `control_points.csv` and `control_marks.csv`
+  beside the project file; the original points file is kept as it was.
+- Accuracy: the page shows the horizontal and vertical error of each point
+  and the RMSE of the control and check points after a run, and saves them
+  as CSV. The HTML report adds the horizontal error of each point and
+  writes `accuracy.csv` beside itself.
+- Python: `topolux.georef.marking.MarkingSession` (the same marking without
+  the interface) and `topolux.georef.accuracy.write_accuracy_csv`.
+- The synthetic sample now writes DJI-style gimbal angles and relative
+  height in its photos.
+
 ## 1.6.0
 
 Fast dense matching for nadir surveys, without a GPU.

@@ -81,7 +81,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.6.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.7.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -180,7 +180,9 @@ G1,412345.120,4541234.560,61.230,gcp
 C1,412400.000,4541300.000,60.100,cp
 ```
 
-Image measurements in pixels: `point,image,u,v`.
+Image measurements in pixels: `point,image,u,v`. In the desktop window the
+**Points** page measures them by clicking the targets in the photos, with
+the expected position of each point shown in every photo.
 
 ### Tests
 

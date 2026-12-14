@@ -67,10 +67,50 @@ their geoid model, which PROJ downloads when its network access is on
 The project page shows what Topolux found (photos, positions, coordinate
 system, control points) and the choices that matter most: the kind of
 project, quality, outputs,
-coordinate system and control point files. **All settings** opens every
+coordinate system and control point files (marking them in the photos is on
+the **Points** page). **All settings** opens every
 option, grouped by section with a search box, and the project file itself as
 text (**Apply** checks and loads it). Changes are saved before a run;
 **Save** (Ctrl+S) saves them at once.
+
+## Control points
+
+![Control points](assets/gui-control.jpg)
+
+The control points page is where ground control points (GCPs) and check
+points are measured in the photos.
+
+1. **Import points…** reads the surveyed points from a CSV or TXT file
+   (`name, X, Y, Z` and optionally `sx, sy, sz, role`, or an ODM
+   `gcp_list.txt`). Topolux guesses the coordinate system of the file from
+   the photo positions and asks you to confirm it.
+2. Pick a point in the table. The photo list shows the photos it is marked
+   in (✓) and the photos that should show it, best first. A dashed circle
+   marks where the point is expected and the photo opens zoomed on it.
+3. Click the centre of the target to mark it; the next photo opens by
+   itself. Drag to move, scroll to zoom, right click (or Delete) removes the
+   mark, N and P go to the next and previous photo, F shows the whole photo.
+4. Set the **Role** of each point: **Control** points fix the model,
+   **Check** points are left out of the adjustment and measure its accuracy.
+
+Where the expected positions come from:
+
+- before any processing, from the GPS position, height and gimbal angles of
+  each photo (drone photos looking down); expect tens of pixels of error;
+- after **Find the points in the photos**, which runs the steps up to
+  georeferencing, from the aligned model. Points marked in two photos
+  measure the offset of a model placed with the photo GPS, and a first mark
+  of a point moves it onto the right line of sight, so the predictions get
+  closer with every mark;
+- once a point is marked in two aligned photos, from the point
+  triangulated from those marks (a fraction of a pixel).
+
+Every change is saved at once to `control_points.csv` and
+`control_marks.csv` beside `topolux.toml`, and the project points to them
+(the original points file is not changed). After a run the table shows the
+horizontal and vertical error of each point and the RMSE of the control and
+check points; **Save accuracy table…** writes them as CSV. The HTML report
+has the same tables and an `accuracy.csv` beside it.
 
 ## Process
 

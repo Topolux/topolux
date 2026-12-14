@@ -121,8 +121,14 @@ def _num(v, digits: int = 3) -> str:
 
 
 def write_report(ctx, out_dir: Path) -> Path:
+    from topolux.georef.accuracy import write_accuracy_csv
+
     data = collect(ctx)
     out_dir = Path(out_dir)
+    data["accuracy_csv"] = None
+    if data["georef"].get("gcp_residuals") or data["georef"].get("cp_residuals"):
+        write_accuracy_csv(out_dir / "accuracy.csv", data["georef"])
+        data["accuracy_csv"] = "accuracy.csv"
     plain = {k: v for k, v in data.items() if k not in ("top_view_svg", "ortho_preview", "dsm_preview", "dtm_preview")}
     (out_dir / "report.json").write_text(json.dumps(plain, indent=1, default=str))
     html = out_dir / "report.html"

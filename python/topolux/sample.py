@@ -259,6 +259,17 @@ def exif_bytes(lat: float, lon: float, h: float, focal_px: float, index: int) ->
     return exif.tobytes()
 
 
+def xmp_bytes(yaw_deg: float, relative_altitude: float) -> bytes:
+    """DJI-style XMP with the gimbal angles of a nadir photo."""
+    return (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
+        f'drone-dji:GimbalYawDegree="{yaw_deg:+.2f}" drone-dji:GimbalPitchDegree="-90.00" '
+        f'drone-dji:GimbalRollDegree="+0.00" drone-dji:RelativeAltitude="{relative_altitude:+.2f}"/>'
+        "</rdf:RDF></x:xmpmeta>"
+    ).encode()
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -298,7 +309,7 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     grid = HeightGrid(scene, min(0.1, spec.gsd))
     brown = np.array([spec.focal_px, spec.focal_px, spec.width / 2 + 3.2, spec.height / 2 - 2.1, spec.k1,
                       0.008, 0.0004, -0.0003, 0, 0, 0, 0])
-    names, centers, poses = [], [], []
+    names, centers, poses, yaws = [], [], [], []
     k = 0
     for i, x in enumerate(xs):
         line = ys if i % 2 == 0 else ys[::-1]  # serpentine flight
@@ -313,6 +324,7 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
             u, _, vt = np.linalg.svd(Rt @ R)
             R = u @ vt
             names.append(f"DJI_{k:04d}.JPG")
+            yaws.append(-np.degrees(yaw))  # DJI heading of the image top: clockwise from north
             centers.append(C)
             poses.append(R)
     gnss = np.array(spec.gnss_bias) + rng.normal(0, 1, (len(centers), 3)) * [
@@ -326,7 +338,8 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
         img, _ = render(scene, grid, poses[n], centers[n], brown, spec.width, spec.height)
         lat, lon, h = llh[n]
         Image.fromarray(img).save(root / "images" / names[n], quality=spec.jpeg_quality,
-                                  exif=exif_bytes(lat, lon, h, spec.focal_px, n))
+                                  exif=exif_bytes(lat, lon, h, spec.focal_px, n),
+                                  xmp=xmp_bytes(yaws[n], spec.flight_height))
 
     from concurrent.futures import ThreadPoolExecutor
 
