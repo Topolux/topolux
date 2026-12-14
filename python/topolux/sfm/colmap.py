@@ -12,10 +12,12 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -405,9 +407,16 @@ class ColmapBackend:
                      ("FeatureMatching.num_threads", "SiftMatching.num_threads"): threads}
         pairs, pairing = choose_pairs(ordered, image_dir, cfg, threads)
         pl = workdir / "match_pairs.txt"
-        pl.write_text("".join(f"{ordered[i].name} {ordered[j].name}\n" for i, j in pairs))
-        r("matches_importer", {"database_path": db, "match_list_path": pl, "match_type": "pairs"}, match_gpu,
-          x.get("matches_importer"), span=(0.3, 0.6))
+        # the pair list separates names by spaces, so names with spaces get a stand-in while matching
+        alias = alias_spaced_names(db)
+        nm = [alias.get(im.name, im.name) for im in ordered]
+        pl.write_text("".join(f"{nm[i]} {nm[j]}\n" for i, j in pairs))
+        try:
+            r("matches_importer", {"database_path": db, "match_list_path": pl, "match_type": "pairs"}, match_gpu,
+              x.get("matches_importer"), span=(0.3, 0.6))
+        finally:
+            restore_names(db, alias)
+        check_matches(db, len(ordered))
 
         # 3. mapping
         sparse = workdir / "sparse"
@@ -429,6 +438,58 @@ class ColmapBackend:
         recon = remap_to_imageset(model, names, images)
         return SfmResult(recon, {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,
                                  "mapper": mapper, "gpu": use_gpu, "colmap": str(r.exe)})
+
+
+def alias_spaced_names(db: Path) -> dict[str, str]:
+    """Rename images whose name holds white space in the COLMAP database; returns {real name: stand-in}.
+
+    COLMAP reads the image pairs of ``matches_importer`` as space separated
+    names, so ``IMG 1.jpg`` would be read as ``IMG``. The stand-ins hold no
+    space and stay in the database only while matching (:func:`restore_names`).
+    """
+    if not Path(db).is_file():
+        return {}
+    with closing(sqlite3.connect(db)) as con:
+        try:
+            rows = con.execute("SELECT image_id, name FROM images").fetchall()
+        except sqlite3.Error:
+            return {}
+        taken = {n for _, n in rows}
+        alias: dict[str, str] = {}
+        for iid, name in rows:
+            if not re.search(r"\s", name):
+                continue
+            stand_in = f"topolux_image_{iid}{Path(name).suffix.replace(' ', '')}"
+            while stand_in in taken:
+                stand_in = "_" + stand_in
+            taken.add(stand_in)
+            alias[name] = stand_in
+        with con:
+            con.executemany("UPDATE images SET name = ? WHERE name = ?", [(a, n) for n, a in alias.items()])
+    return alias
+
+
+def restore_names(db: Path, alias: dict[str, str]) -> None:
+    """Undo :func:`alias_spaced_names`."""
+    if not alias:
+        return
+    with closing(sqlite3.connect(db)) as con, con:
+        con.executemany("UPDATE images SET name = ? WHERE name = ?", list(alias.items()))
+
+
+def check_matches(db: Path, n_images: int) -> None:
+    """Stop with a clear message when no image pair has verified matches."""
+    if not Path(db).is_file() or n_images < 2:
+        return
+    with closing(sqlite3.connect(db)) as con:
+        try:
+            (n,) = con.execute("SELECT COUNT(*) FROM two_view_geometries WHERE rows > 0").fetchone()
+        except sqlite3.Error:
+            return
+    if n == 0:
+        raise ColmapError(f"no two of the {n_images} images could be matched; the images need to overlap "
+                          "(about two thirds), be sharp and show texture. The COLMAP log has the details.")
+    log.info("%d image pairs have verified matches", n)
 
 
 def _largest_model(sparse: Path) -> Path:

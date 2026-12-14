@@ -75,3 +75,73 @@ def test_backend_calls(tmp_path, gpus):
     assert "--SiftExtraction.use_gpu" not in fe and "--ImageReader.camera_params" in fe
     assert res.info["pairing"] == "spatial" and res.info["mapper"] == "global_mapper"
     assert len(res.recon.poses) == 4
+
+
+def _texture_crops(folder, names, size=(320, 240), step=40, seed=0):
+    from PIL import Image
+
+    rng = np.random.default_rng(seed)
+    big = np.zeros((size[1], size[0] + step * len(names), 3))
+    for s in (4, 8, 16, 32):  # noise at several scales gives SIFT corners at several scales
+        small = rng.random((big.shape[0] // s + 1, big.shape[1] // s + 1, 3))
+        big += np.kron(small, np.ones((s, s, 1)))[:big.shape[0], :big.shape[1]]
+    big = (255 * (big - big.min()) / np.ptp(big)).astype(np.uint8)
+    folder.mkdir(parents=True, exist_ok=True)
+    for k, n in enumerate(names):
+        Image.fromarray(big[:, k * step:k * step + size[0]]).save(folder / n, quality=95)
+
+
+def test_names_with_spaces_are_matched(tmp_path):
+    """COLMAP reads pair lists as space separated names; names with spaces get stand-ins while matching."""
+    import sqlite3
+
+    pytest.importorskip("pycolmap")
+    from topolux.sfm.colmap import ColmapError
+    from topolux.sfm.pycolmap_runner import PycolmapRunner
+
+    names = [f"WhatsApp Image 2026-12-14 at 17.19.{k:02d}.jpg" for k in range(4)]
+    _texture_crops(tmp_path / "img", names)
+
+    class StopBeforeMapping(PycolmapRunner):
+        def __call__(self, cmd, *a, **kw):
+            if cmd in ("mapper", "global_mapper"):
+                raise KeyboardInterrupt
+            return super().__call__(cmd, *a, **kw)
+
+    iset = ImageSet({1: Camera(1, "PINHOLE", 320, 240, [300, 300, 160, 120])},
+                    {k + 1: ImageRecord(k + 1, n, n, 1, 320, 240) for k, n in enumerate(names)})
+    with pytest.raises(KeyboardInterrupt):
+        ColmapBackend(StopBeforeMapping()).run(iset, tmp_path / "img", tmp_path / "w",
+                                               SfmSection(pairing="exhaustive"), threads=2)
+    con = sqlite3.connect(tmp_path / "w" / "database.db")
+    assert sorted(n for (n,) in con.execute("SELECT name FROM images")) == sorted(names)  # names restored
+    (verified,) = con.execute("SELECT COUNT(*) FROM two_view_geometries WHERE rows > 0").fetchone()
+    con.close()
+    assert verified >= 3
+    assert " " not in (tmp_path / "w" / "match_pairs.txt").read_text().split("\n")[0].split(" ", 1)[0]
+
+    # images that share nothing stop with a clear message instead of an empty model
+    flat = [f"blank {k}.jpg" for k in range(3)]
+    from PIL import Image
+
+    for n in flat:
+        Image.new("RGB", (320, 240), (90, 90, 90)).save(tmp_path / "img" / n)
+    iset2 = ImageSet({1: Camera(1, "PINHOLE", 320, 240, [300, 300, 160, 120])},
+                     {k + 1: ImageRecord(k + 1, n, n, 1, 320, 240) for k, n in enumerate(flat)})
+    with pytest.raises(ColmapError, match="could be matched"):
+        ColmapBackend(StopBeforeMapping()).run(iset2, tmp_path / "img", tmp_path / "w2",
+                                               SfmSection(pairing="exhaustive"), threads=2)
+
+
+def test_model_names_keep_spaces(tmp_path):
+    scene = make_scene(tmp_path / "s", 2, 1)
+    FakeSfm.scene = scene
+    iset = ImageSet({}, {i + 1: ImageRecord(i + 1, n, n, 1, 320, 240) for i, n in enumerate(scene.names)})
+    write_model_txt(FakeSfm().run(iset, None, None, None, 1).recon, tmp_path / "txt")
+    f = tmp_path / "txt" / "images.txt"
+    text = f.read_text()
+    for n in scene.names:
+        text = text.replace(f" {n}\n", f" a  b {n}\n")
+    f.write_text(text)
+    _, names = read_model_txt(tmp_path / "txt")
+    assert sorted(names.values()) == sorted(f"a  b {n}" for n in scene.names)

@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.9.1
+
+Video frames with spaces in their names, and Gaussian splatting with nothing
+to install.
+
+- Frames taken from a video are named after the video with spaces and other
+  special characters replaced (`WhatsApp Video 2026-12-14 at 17.19.17.mp4`
+  gives `video_WhatsApp_Video_2026-12-14_at_17.19.17`). Before, COLMAP read
+  the pair list up to the first space, found no matches and stopped with
+  "empty pose graph".
+- Photos whose names have spaces are matched too: their names are swapped for
+  stand-ins while COLMAP imports the pairs, then restored.
+- When no two images match, the run stops with a clear message (the images
+  need to overlap, be sharp and show texture) instead of a COLMAP error later.
+- Gaussian splatting installs itself: on Windows and Linux (x86-64) the first
+  project with splatting turned on downloads a Python of its own with
+  PyTorch 2.4.1 (CUDA 12.4) and gsplat 1.5.3 into the Topolux data folder
+  (about 3 GB) and trains there as a separate program, with progress and
+  cancel as before. It checks for an NVIDIA GPU and a new enough driver first
+  and says what is missing. PyTorch and gsplat in Topolux's own Python are
+  still used when present.
+- `topolux setup splat` downloads it ahead of time (`--remove` deletes it);
+  `topolux doctor` shows which PyTorch and gsplat are used.
+- A GPU that runs out of memory gives a message that names the settings to
+  lower.
+
 ## 1.9.0
 
 PRIDE PPP-AR installs itself: raw GNSS data of the aircraft is processed

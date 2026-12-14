@@ -3,7 +3,7 @@
 The top-level package stays light; heavy modules load on first use.
 """
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 
 __all__ = ["Project", "run", "__version__"]
 
