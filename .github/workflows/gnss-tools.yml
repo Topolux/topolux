@@ -20,7 +20,7 @@ on:
 
 env:
   PRIDE_REPO: https://github.com/PrideLab/PRIDE-PPPAR.git
-  PRIDE_REF: ""  # a tag or commit; empty: the default branch
+  PRIDE_REF: 1fb91411fbdc8cb7b6a6f2479746431cef4c3d44  # PRIDE PPP-AR 3.2.14 (2026-04)
 
 jobs:
   unix:
@@ -33,11 +33,13 @@ jobs:
           - name: Linux
             os: ubuntu-22.04
             platform: linux-x86_64
-            ldflags: -static
+            fc_ldflags: -static
+            cc_ldflags: -static
           - name: macOS
             os: macos-latest
             platform: macos-arm64
-            ldflags: -static-libgfortran -static-libgcc -static-libquadmath
+            fc_ldflags: -static-libgfortran -static-libgcc -static-libquadmath
+            cc_ldflags: ""
     steps:
       - uses: actions/checkout@v4
       - name: Compiler (macOS)
@@ -53,13 +55,10 @@ jobs:
           git -C pride-src rev-parse HEAD
           v=$(grep -o "ver\. *[0-9][0-9.]*" pride-src/README.md | head -1 | grep -o "[0-9][0-9.]*[0-9]")
           echo "PRIDE_VERSION=$v" >> "$GITHUB_ENV"
-          ls pride-src
-          find pride-src -maxdepth 4 -iname "*example*" | head
-          find pride-src -maxdepth 5 -type f -iname "*.[0-9][0-9]o" | head
-          grep -n "uname\|Darwin\|MINGW\|CYGWIN\|MSYS" pride-src/scripts/pdp3.sh | head -20
       - name: Build
         env:
-          PRIDE_LDFLAGS: ${{ matrix.ldflags }}
+          PRIDE_LDFLAGS_gfortran: ${{ matrix.fc_ldflags }}
+          PRIDE_LDFLAGS_gcc: ${{ matrix.cc_ldflags }}
         run: bash tools/gnss/build_pride.sh pride-src "pride-pppar-${PRIDE_VERSION}-${{ matrix.platform }}"
       - name: Check
         run: |
@@ -90,15 +89,17 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        shell: msys2 {0}
+        shell: C:\cygwin\bin\bash.exe --noprofile --norc -eo pipefail -o igncr '{0}'
+    env:
+      CHERE_INVOKING: "1"
     steps:
+      - run: git config --global core.autocrlf input
+        shell: pwsh
       - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
+      - uses: cygwin/cygwin-install-action@v4
         with:
-          msystem: MSYS
-          update: true
-          install: >-
-            git make gcc gcc-fortran zip file
+          packages: >-
+            git make gcc-core gcc-fortran zip file
             bash coreutils gawk sed grep findutils gzip curl wget which tar bc diffutils ca-certificates
       - name: Source
         run: |
@@ -110,19 +111,19 @@ jobs:
         run: |
           d="pride-pppar-${PRIDE_VERSION}-windows-x86_64"
           PRIDE_NO_PACK=1 bash tools/gnss/build_pride.sh pride-src "$d"
-          bash tools/gnss/bundle_msys.sh "$d"
-          ls "$d" "$d/bin"
+          bash tools/gnss/bundle_windows.sh "$d"
+          ls "$d" "$d/bin" | head -80
           zip -qr "$d.zip" "$d"
           ls -la "$d.zip"
           echo "PRIDE_DIR=$d" >> "$GITHUB_ENV"
-      - name: Check without MSYS2
+      - name: Check without Cygwin
         shell: pwsh
         run: |
           $d = Join-Path $PWD $env:PRIDE_DIR
-          $env:PATH = "$d\bin;$d\usr\bin;C:\Windows\System32"
-          $bash = "$d\usr\bin\bash.exe"
+          $env:PATH = "$d\bin;C:\Windows\System32"
+          $bash = "$d\bin\bash.exe"
           foreach ($b in "lsq","spp","tedit","redig","arsig") { if (-not (Test-Path "$d\bin\$b.exe")) { throw "missing $b" } }
-          & $bash -c "date -d 2020-01-01 +%j; awk --version | head -1; curl --version | head -1; which lsq"
+          & $bash -c "uname; date -d 2020-01-01 +%j; awk --version | head -1; curl --version | head -1; which lsq; ls /table | head -3"
           if ($LASTEXITCODE -ne 0) { throw "tools failed" }
           & $bash ($d.Replace('\','/') + "/bin/pdp3") -H | Select-Object -First 5
       - uses: actions/upload-artifact@v4

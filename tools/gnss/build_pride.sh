@@ -3,7 +3,8 @@
 # and pack it: bin/ (programs and pdp3), table/, config_template, the
 # licence and a note on where the source is.
 #   build_pride.sh SOURCE_DIR NAME   ->  NAME.tar.gz (NAME/ is kept)
-# PRIDE_LDFLAGS, if set, is added to every link (e.g. -static).
+# PRIDE_LDFLAGS_gfortran and PRIDE_LDFLAGS_gcc, if set, are added to every
+# link by that compiler (e.g. -static).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$1" && pwd)
@@ -11,13 +12,16 @@ name=$2
 out="$PWD/$name"
 rm -rf "$out"
 mkdir -p "$out/bin"
-if [ -n "${PRIDE_LDFLAGS:-}" ]; then
-  PRIDE_REAL_FC=$(command -v gfortran)
-  export PRIDE_REAL_FC PRIDE_LDFLAGS
-  wrap=$(mktemp -d)
-  ln -s "$here/fc-wrap.sh" "$wrap/gfortran"
-  export PATH="$wrap:$PATH"
-fi
+wrap=$(mktemp -d)
+for cc in gfortran gcc; do
+  flags_var="PRIDE_LDFLAGS_$cc"
+  if [ -n "${!flags_var:-}" ]; then
+    export "PRIDE_REAL_$cc=$(command -v $cc)" "$flags_var"
+    cp "$here/fc-wrap.sh" "$wrap/$cc"
+    chmod +x "$wrap/$cc"
+  fi
+done
+export PATH="$wrap:$PATH"
 make -C "$src/src" clean >/dev/null 2>&1 || true
 make -C "$src/src"
 make -C "$src/src" install || true
