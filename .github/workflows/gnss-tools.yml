@@ -1,0 +1,66 @@
+name: GNSS tools
+
+# Builds PRIDE PPP-AR (GPL-3.0, Wuhan University) from its published source
+# into a ready-to-run folder per platform. Topolux downloads it on first use
+# and runs it as a separate program; nothing of it is linked into Topolux.
+# On a v* tag the archives go on the release, next to the source they came from.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths:
+      - "packaging/gnss/**"
+      - ".github/workflows/gnss-tools.yml"
+  pull_request:
+    paths:
+      - "packaging/gnss/**"
+      - ".github/workflows/gnss-tools.yml"
+  workflow_dispatch:
+
+env:
+  PRIDE_REPO: https://github.com/PrideLab/PRIDE-PPPAR.git
+  PRIDE_REF: v3.2.13
+
+jobs:
+  build:
+    name: PRIDE PPP-AR on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+            platform: linux-x86_64
+          - name: macOS
+            os: macos-latest
+            platform: macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install gcc
+          ln -sf "$(ls $(brew --prefix)/bin/gfortran-* | head -1)" /usr/local/bin/gfortran || true
+          gfortran --version
+      - name: Source
+        run: |
+          git clone --depth 1 --branch "$PRIDE_REF" "$PRIDE_REPO" pride-src
+          ls -la pride-src pride-src/src pride-src/scripts
+          sed -n 1,80p pride-src/src/Makefile || true
+          ls pride-src/src | head -50
+          grep -n "python\|wget\|curl\|date " pride-src/scripts/pdp3.sh | head -60
+      - name: Build
+        run: bash packaging/gnss/build_pride.sh pride-src "pride-pppar-${PRIDE_REF#v}-${{ matrix.platform }}"
+      - name: Try
+        run: |
+          d="pride-pppar-${PRIDE_REF#v}-${{ matrix.platform }}"
+          ls -la "$d" "$d/bin"
+          "$d/bin/pdp3" -h || "$d/bin/pdp3" --help || true
+          for b in lsq spp tedit redig arsig; do test -x "$d/bin/$b" && echo "ok $b"; done
+          if [ "$RUNNER_OS" = macOS ]; then otool -L "$d/bin/lsq"; else ldd "$d/bin/lsq"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pride-${{ matrix.platform }}
+          path: pride-pppar-*.tar.gz
