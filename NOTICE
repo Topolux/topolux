@@ -34,6 +34,10 @@ rawpy
 Licensed under the MIT license (https://github.com/letmaik/rawpy).
 Develops camera RAW files with LibRaw (LGPL 2.1 or CDDL 1.0).
 
+ezdxf
+Licensed under the MIT license (https://github.com/mozman/ezdxf).
+Reads and writes DXF files (contour lines, boundary polygons).
+
 Natural Earth
 The coastlines and country borders drawn in the coordinate system picker
 (python/topolux/gui/assets/world_outlines.npz) come from Natural Earth

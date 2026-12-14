@@ -592,7 +592,7 @@ class MainWindow(QMainWindow):
                 outs = {}
         self.map.set_outputs(outs, wd)
         self.viewer.set_outputs(outs, active=self.current_page() == "view3d")
-        self.results.set_results(outs, wd)
+        self.results.set_results(outs, wd, self.project)
         self._update_actions()
 
     @property

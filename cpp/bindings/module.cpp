@@ -21,6 +21,7 @@
 #include "../dsm/rasterize.hpp"
 #include "../mesh/views.hpp"
 #include "../ortho/ortho.hpp"
+#include "../vector/contour.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -329,6 +330,59 @@ static nb::tuple py_fusion_result(const topolux::VoxelFusion& f, int min_support
                         to_numpy<int32_t, 1>(std::move(support)));
 }
 
+static nb::tuple py_contour_lines(CArray<const float, nb::ndim<2>> grid, CArray<const double, nb::ndim<1>> levels) {
+  std::vector<int32_t> level;
+  std::vector<uint8_t> closed;
+  std::vector<int64_t> offsets;
+  std::vector<double> xy;
+  {
+    nb::gil_scoped_release release;
+    topolux::contour_lines(grid.data(), (int64_t)grid.shape(0), (int64_t)grid.shape(1), levels.data(),
+                           (int64_t)levels.shape(0), level, closed, offsets, xy);
+  }
+  return nb::make_tuple(to_numpy<int32_t, 1>(std::move(level)), to_numpy<uint8_t, 1>(std::move(closed)),
+                        to_numpy<int64_t, 1>(std::move(offsets)), to_numpy<double, 2>(std::move(xy)));
+}
+
+static void check_rings(const CArray<const double, nb::shape<-1, 2>>& xy,
+                        const CArray<const int64_t, nb::ndim<1>>& ro) {
+  if (ro.shape(0) < 1) throw std::invalid_argument("ring_offsets needs at least one entry");
+  const int64_t* o = ro.data();
+  for (size_t k = 0; k + 1 < ro.shape(0); ++k)
+    if (o[k] < 0 || o[k + 1] < o[k] || o[k + 1] > (int64_t)xy.shape(0))
+      throw std::invalid_argument("ring_offsets out of range");
+}
+
+static nb::object py_polygon_mask(CArray<const double, nb::shape<-1, 2>> xy, CArray<const int64_t, nb::ndim<1>> ro,
+                                  double x_left, double y_top, double res, int64_t nrows, int64_t ncols) {
+  if (res <= 0 || nrows < 0 || ncols < 0) throw std::invalid_argument("invalid grid");
+  check_rings(xy, ro);
+  const size_t cells = static_cast<size_t>(nrows * ncols);
+  uint8_t* out = new uint8_t[cells > 0 ? cells : 1];
+  {
+    nb::gil_scoped_release release;
+    topolux::polygon_mask(xy.data(), ro.data(), (int64_t)ro.shape(0) - 1, x_left, y_top, res, nrows, ncols, out);
+  }
+  nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
+  size_t shape[2] = {static_cast<size_t>(nrows), static_cast<size_t>(ncols)};
+  return nb::cast(nb::ndarray<nb::numpy, uint8_t, nb::ndim<2>>(out, 2, shape, owner));
+}
+
+static nb::object py_points_in_polygon(CArray<const double, nb::shape<-1, 2>> pts,
+                                       CArray<const double, nb::shape<-1, 2>> xy,
+                                       CArray<const int64_t, nb::ndim<1>> ro) {
+  check_rings(xy, ro);
+  const size_t n = pts.shape(0);
+  uint8_t* out = new uint8_t[n > 0 ? n : 1];
+  {
+    nb::gil_scoped_release release;
+    topolux::points_in_polygon(pts.data(), (int64_t)n, xy.data(), ro.data(), (int64_t)ro.shape(0) - 1, out);
+  }
+  nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
+  size_t shape[1] = {n};
+  return nb::cast(nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>>(out, 1, shape, owner));
+}
+
 NB_MODULE(_core, m) {
   m.doc() = "Topolux compiled core";
   m.def("rasterize", &py_rasterize, "xyz"_a, "x_left"_a, "y_top"_a, "res"_a, "nrows"_a, "ncols"_a,
@@ -359,6 +413,10 @@ NB_MODULE(_core, m) {
       .def("result", &py_fusion_result, "min_support"_a)
       .def_prop_ro("voxels", &topolux::VoxelFusion::voxels)
       .def_prop_ro("pairs", &topolux::VoxelFusion::pairs);
+  m.def("contour_lines", &py_contour_lines, "grid"_a, "levels"_a);
+  m.def("polygon_mask", &py_polygon_mask, "xy"_a, "ring_offsets"_a, "x_left"_a, "y_top"_a, "res"_a, "nrows"_a,
+        "ncols"_a);
+  m.def("points_in_polygon", &py_points_in_polygon, "points"_a, "xy"_a, "ring_offsets"_a);
   m.def("set_num_threads", &py_set_num_threads, "n"_a);
   m.def("has_openmp", &py_has_openmp);
 }

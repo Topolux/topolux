@@ -413,3 +413,139 @@ class VoxelFusion:
         xyz = sx[keep] / cnt[keep, None]
         rgb = np.clip(np.floor(sc[keep] / cnt[keep, None] + 0.5), 0, 255).astype(np.uint8)
         return xyz, rgb, support[keep].astype(np.int32)
+
+
+# --------------------------------------------------------------------------
+# contour lines and polygons (same rules as cpp/vector/contour.cpp)
+
+
+def _contour_point(g, ncols, key, level):
+    node = key >> 1
+    r, c = divmod(node, ncols)
+    v0 = float(g.flat[node])
+    if key & 1 == 0:
+        v1 = float(g.flat[node + 1])
+        return c + (level - v0) / (v1 - v0), float(r)
+    v1 = float(g.flat[node + ncols])
+    return float(c), r + (level - v0) / (v1 - v0)
+
+
+def _contour_segments(g, level):
+    nrows, ncols = g.shape
+    v = np.stack([g[:-1, :-1], g[:-1, 1:], g[1:, 1:], g[1:, :-1]], axis=-1).astype(np.float32)
+    ok = ~np.isnan(v).any(axis=-1)
+    up = v >= level
+    idx = (up * (1 << np.arange(4))).sum(axis=-1)
+    rows, cols = np.nonzero(ok & (idx != 0) & (idx != 15))
+    segs = []
+    for r, c in zip(rows.tolist(), cols.tolist()):
+        n0 = r * ncols + c
+        u = up[r, c]
+        key = (2 * n0, 2 * (n0 + 1) + 1, 2 * (n0 + ncols), 2 * n0 + 1)
+
+        def add(e1, e2, u=u, key=key):
+            segs.append((key[e1], key[e2]) if u[e1] else (key[e2], key[e1]))
+
+        i = int(idx[r, c])
+        if i in (5, 10):
+            centre = 0.25 * float(np.float64(v[r, c]).sum())
+            if (i == 5) == (centre >= level):
+                add(0, 1)
+                add(2, 3)
+            else:
+                add(3, 0)
+                add(1, 2)
+            continue
+        e = [k for k in range(4) if u[k] != u[(k + 1) & 3]]
+        add(e[0], e[1])
+    return segs
+
+
+def contour_lines(grid, levels):
+    g = np.ascontiguousarray(grid, dtype=np.float32)
+    ncols = g.shape[1]
+    line_level, line_closed, offsets, pts = [], [], [0], []
+    for k, level in enumerate(np.asarray(levels, np.float64).tolist()):
+        segs = _contour_segments(g, level)
+        start_of = {}
+        for i, (a, _b) in enumerate(segs):
+            start_of.setdefault(a, i)
+        ends = {b for _a, b in segs}
+        seen = [False] * len(segs)
+
+        def walk(i, closed, k=k, level=level, segs=segs, start_of=start_of, seen=seen):
+            line = []
+
+            def push(p):
+                if not line or abs(line[-1][0] - p[0]) >= 1e-12 or abs(line[-1][1] - p[1]) >= 1e-12:
+                    line.append(p)
+
+            first = last = i
+            while i is not None and not seen[i]:
+                seen[i] = True
+                push(_contour_point(g, ncols, segs[i][0], level))
+                last = i
+                i = start_of.get(segs[i][1])
+            push(_contour_point(g, ncols, segs[first][0] if closed else segs[last][1], level))
+            if len(line) < 2:
+                return
+            line_level.append(k)
+            line_closed.append(1 if closed else 0)
+            pts.extend(line)
+            offsets.append(len(pts))
+
+        for i in range(len(segs)):
+            if not seen[i] and segs[i][0] not in ends:
+                walk(i, False)
+        for i in range(len(segs)):
+            if not seen[i]:
+                walk(i, True)
+    xy = np.asarray(pts, np.float64).reshape(-1, 2)
+    return (np.asarray(line_level, np.int32), np.asarray(line_closed, np.uint8), np.asarray(offsets, np.int64), xy)
+
+
+def _ring_edges(xy, ring_offsets):
+    xy = np.asarray(xy, np.float64).reshape(-1, 2)
+    ro = np.asarray(ring_offsets, np.int64)
+    a, b = [], []
+    for k in range(len(ro) - 1):
+        idx = np.arange(ro[k], ro[k + 1])
+        if len(idx):
+            a.append(xy[idx])
+            b.append(xy[np.roll(idx, -1)])
+    if not a:
+        return np.zeros((0, 2)), np.zeros((0, 2))
+    return np.concatenate(a), np.concatenate(b)
+
+
+def polygon_mask(xy, ring_offsets, x_left, y_top, res, nrows, ncols):
+    p, q = _ring_edges(xy, ring_offsets)
+    mask = np.zeros((nrows, ncols), np.uint8)
+    for r in range(nrows):
+        y = y_top - (r + 0.5) * res
+        hit = (p[:, 1] > y) != (q[:, 1] > y)
+        if not hit.any():
+            continue
+        x1, y1, x2, y2 = p[hit, 0], p[hit, 1], q[hit, 0], q[hit, 1]
+        xs = np.sort(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+        for a, b in zip(xs[0::2], xs[1::2]):
+            c0 = max(0, int(np.ceil((a - x_left) / res - 0.5)))
+            c1 = min(ncols, int(np.ceil((b - x_left) / res - 0.5)))
+            if c1 > c0:
+                mask[r, c0:c1] = 1
+    return mask
+
+
+def points_in_polygon(points, xy, ring_offsets):
+    pts = np.asarray(points, np.float64).reshape(-1, 2)
+    p, q = _ring_edges(xy, ring_offsets)
+    inside = np.zeros(len(pts), bool)
+    x, y = pts[:, 0], pts[:, 1]
+    for (x1, y1), (x2, y2) in zip(p.tolist(), q.tolist()):
+        hit = (y1 > y) != (y2 > y)
+        if not hit.any():
+            continue
+        xi = x1 + (y[hit] - y1) * (x2 - x1) / (y2 - y1)
+        sub = np.nonzero(hit)[0]
+        inside[sub[x[hit] < xi]] ^= True
+    return inside.astype(np.uint8)

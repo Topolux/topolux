@@ -95,6 +95,58 @@ class Project:
     def status(self) -> list[dict]:
         return self.pipeline.status()
 
+    def volume(self, polygons, surface: str | Path = "dsm", base: str = "triangulated", *,
+               base_z: float | None = None, base_surface: str | Path | None = None,
+               use_polygon_z: bool = False, sigma: float | None = None) -> list[dict]:
+        """Cut and fill volumes inside each polygon of a vector file.
+
+        ``polygons`` is a GeoPackage, GeoJSON, KML/KMZ or DXF file (DXF in the
+        project's coordinate system). ``surface`` and ``base_surface`` are
+        ``"dsm"``, ``"dtm"`` or a height GeoTIFF, e.g. the DSM of another date.
+        See :func:`topolux.raster.volume.polygon_volume` for the bases.
+        """
+        from topolux.raster.volume import polygon_volume
+        from topolux.vector.read import read_polygons, to_stored
+
+        recon, frame = self._frame()
+        meas = self._surface(surface, recon)
+        ref = self._surface(base_surface, recon) if base_surface is not None else None
+        if base == "surface" and ref is None:
+            raise ValueError("base 'surface' needs base_surface (dsm, dtm or a GeoTIFF)")
+        feats, crs = read_polygons(polygons)
+        feats = to_stored(feats, crs, frame)
+        if sigma is None:  # height accuracy of a photogrammetric surface: about one ground sampling distance
+            sigma = self.pipeline.load_manifest().get("stages", {}).get("dsm", {}).get("metrics", {}).get("gsd_m")
+        out = []
+        for i, f in enumerate(feats, 1):
+            r = {"polygon": f.props.get("name") or f.props.get("Name") or f"polygon {i}"}
+            r.update(polygon_volume(meas, f, base, base_z=base_z, base_surface=ref,
+                                    use_polygon_z=use_polygon_z, sigma=sigma))
+            out.append(r)
+        return out
+
+    def _frame(self):
+        from types import SimpleNamespace
+
+        from topolux.core.model import Reconstruction
+
+        oriented = self.outputs().get("oriented")
+        if oriented is None:
+            raise RuntimeError("the project has no oriented images yet; run it first")
+        recon = Reconstruction.load(oriented)
+        return recon, SimpleNamespace(crs=recon.frame.crs, offset=(0.0, 0.0, 0.0))
+
+    def _surface(self, which, recon):
+        from topolux.raster.volume import HeightSurface
+
+        if str(which).lower() in ("dsm", "dtm"):
+            key = f"{str(which).lower()}_grid"
+            grid = self.outputs().get(key)
+            if grid is None:
+                raise RuntimeError(f"the project has no {str(which).upper()} yet")
+            return HeightSurface.from_grid(grid, recon.frame.offset, str(which).upper())
+        return HeightSurface.from_geotiff(self.config.resolve(Path(which)))
+
 
 def run(config: str | Path, **kwargs) -> Context:
     """Run a project file; keyword arguments go to :meth:`Project.run`."""

@@ -44,7 +44,7 @@ attached to each [release](https://github.com/Topolux/topolux/releases).
 They include the compiled core with OpenMP.
 
 ```
-pip install "topolux-1.10.0-cp312-cp312-win_amd64.whl[geo,gui]"
+pip install "topolux-1.11.0-cp312-cp312-win_amd64.whl[geo,gui]"
 ```
 
 Extras:

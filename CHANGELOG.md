@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.11.0
+
+Contour lines, cut and fill volumes, and a processing area. First step of the
+new roadmap toward the remaining survey tools.
+
+- **Contour lines.** A new `contours` step traces them on the terrain model
+  (or the DSM) and writes `contours/contours.gpkg` (3D lines with
+  `elevation` and `type`) and `contours/contours.dxf` (layers
+  `CONTOUR_MAJOR` and `CONTOUR_MINOR`), plus a preview. The interval is
+  picked from the height range (0.5, 1, 2, 5 m, ...) unless
+  `[contours] interval` sets it, every fifth line is a major line, and the
+  lines are traced on block means as large as the interval so they follow
+  the ground and not every stone. Smoothing is available and off by default,
+  since it moves the lines off the surface.
+- **Volumes.** `topolux volume piles.gpkg` gives cut, fill, net volume, area
+  and an error bound for each polygon of a GeoPackage, GeoJSON, KML/KMZ or
+  DXF file. The base is a surface through the polygon's corners (default),
+  the lowest or mean height on the boundary, a fixed height, or a second
+  surface, such as the DSM of an earlier flight, for the change between two
+  dates. Also as `Project.volume()` in Python and as a Volume card on the
+  Results page of the desktop window.
+- **Processing area.** `[project] boundary` names a polygon file; the dense
+  cloud, DSM, DTM, orthomosaic, mesh and contour lines are cut to it. All
+  photos are still aligned together, and drawing or changing the area does
+  not redo the alignment.
+- GeoPackage files are written and read with Python's own SQLite, with no
+  GDAL needed. DXF goes through ezdxf (MIT), which is installed with
+  Topolux; nothing has to be set up by hand.
+- Contour tracing (marching squares), the polygon cell mask and the
+  point-in-polygon test run in the C++ core, with NumPy versions that the
+  tests compare against.
+
+Checked on synthetic surfaces with known answers: a cone on sloping ground
+and a pyramid give volumes within 0.01 % of the exact value, the change
+between two cones within 0.001 %, and contour lines on an inclined plane lie
+on the plane to within 0.0001 of a cell.
+
 ## 1.10.0
 
 Faster processing after the camera alignment, with the same results.

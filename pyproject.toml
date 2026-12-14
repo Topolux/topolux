@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "1.10.0"
+version = "1.11.0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,6 +32,8 @@ dependencies = [
     "opencv-python-headless>=4.8",
     "pi-heif>=0.20",
     "rawpy>=0.21",
+    # DXF read and write (contours, boundary polygons) for CAD programs
+    "ezdxf>=1.1",
     "tomli>=2; python_version < '3.11'",
     # COLMAP as a library, so SfM works without a separate COLMAP program
     "pycolmap>=4.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64')",
@@ -62,6 +64,7 @@ adjust = "topolux.stages.adjust:AdjustStage"
 dense = "topolux.stages.dense:DenseStage"
 dsm = "topolux.stages.dsm:DsmStage"
 dtm = "topolux.stages.dtm:DtmStage"
+contours = "topolux.stages.contours:ContoursStage"
 ortho = "topolux.stages.ortho:OrthoStage"
 mesh = "topolux.stages.mesh:MeshStage"
 reflectance = "topolux.stages.multispectral:ReflectanceStage"

@@ -20,6 +20,7 @@ them).
 | `image_list` | none | Text file of image names (relative to `images`, one per line); only these are used. `topolux split` writes one per submodel. |
 | `masks` | none | Folder of PNG masks (`<image name>.png` or `<image stem>.png`), black where the image is to be ignored. |
 | `groups` | `[]` | Sub folders with their own settings: `{ folder = "ground", positions = "none" }` leaves the GPS of those images out. |
+| `boundary` | none | Processing area: a polygon file (GeoPackage, GeoJSON, KML/KMZ or DXF). The dense cloud, DSM, DTM, orthomosaic, mesh and contour lines are cut to it. Drawing or changing it reruns the steps from the dense cloud on, not the alignment. See [terrain products](terrain.md). |
 
 ## `[video]`
 
@@ -188,6 +189,21 @@ Simple morphological filter (SMRF, Pingel et al. 2013) on the point cloud.
 | `window` | 18.0 | Widest object to remove (m). |
 | `elevation_threshold` | 0.5 | Height above the ground surface that still counts as ground (m). |
 | `elevation_scaling` | 1.25 | Extra tolerance on slopes. |
+
+## `[contours]`
+
+Contour lines from the terrain model, as `contours/contours.gpkg` and
+`contours/contours.dxf`. See [terrain products](terrain.md).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | Off in `closerange` mode. |
+| `source` | `"dtm"` | `dtm` or `dsm`; without a DTM the DSM is used. |
+| `interval` | 0 | Height step (m). 0 picks the smallest of 0.5, 1, 2, 5, 10, ... m that gives at most 40 lines over the height range. |
+| `major_every` | 5 | Every n-th line is a major (index) contour, on the `CONTOUR_MAJOR` layer in DXF. |
+| `resolution` | 0 | Cell size the lines are traced on (m), as block means of the model. 0 = the DSM cell or the interval, whichever is larger. |
+| `smooth` | 0 | Corner-cutting passes for rounder lines. Smoothed lines move slightly off the surface, so it is off by default. |
+| `min_length` | 0 | Lines shorter than this are dropped (m). 0 = five cells. |
 
 ## `[classify]`
 
