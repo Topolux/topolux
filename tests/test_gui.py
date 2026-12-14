@@ -143,3 +143,58 @@ def test_window_stop(qapp, tmp_path):
     assert win.stage_state("slow_gui") == "cancelled"
     assert "Stopped" in win.step_label.text()
     win.close()
+
+
+def test_control_page_marks_points(qapp, tmp_path):
+    """Import the surveyed points, align up to georeferencing and mark them where they are expected."""
+    import shutil
+
+    import numpy as np
+    from synthetic import CRS, FakeSfm, make_scene
+    from test_pipeline_e2e import write_config
+    from topolux.core.registry import SFM_BACKENDS
+    from topolux.gui.window import MainWindow
+    from topolux.io.control import read_control
+
+    scene = make_scene(tmp_path)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(tmp_path)
+    text = (tmp_path / "topolux.toml").read_text()
+    text = text.replace('file = "gcp.csv"\nobservations = "gcp_obs.csv"\n', "")
+    (tmp_path / "topolux.toml").write_text(text)
+    shutil.move(tmp_path / "gcp.csv", tmp_path / "survey.csv")
+    win = MainWindow(tmp_path / "topolux.toml", check_colmap=False)
+    win.show_page("control")
+    page = win.control
+    assert win.current_page() == "control" and not page.session.points
+    page.import_points(tmp_path / "survey.csv", CRS)
+    assert page.table.rowCount() == 6 and page.session.crs == CRS
+    assert win.project.config.control.file.name == "control_points.csv"
+    assert (tmp_path / "control_points.csv").is_file()
+    assert 'file = "control_points.csv"' in (tmp_path / "topolux.toml").read_text()
+    # no GPS tags in these photos: before aligning, every photo is listed without an expected position
+    assert page.photos.count() == 9 and not page.view.guess.isVisible()
+    page.align_btn.click()
+    assert win.job is not None and win.run_until == "georef"
+    assert _wait(qapp, lambda: win.job is None)
+    assert win.stage_state("georef") == "done" and win.stage_state("dsm") != "done"
+    assert page.session.recon is not None and page.realign_btn.isVisibleTo(page)
+    truth = {(o.point, o.image): o.uv for o in read_control(tmp_path / "survey.csv", tmp_path / "gcp_obs.csv",
+                                                              crs=CRS).observations}
+    page.select_point("G1")
+    assert page.point == "G1" and page.view.guess.isVisible()
+    for _ in range(2):
+        img = page.image
+        g = page.view.guess.pos()
+        assert np.hypot(g.x() - truth[("G1", img)][0], g.y() - truth[("G1", img)][1]) < 0.1
+        page.view.placed.emit(g.x(), g.y())
+        assert page.session.marks[("G1", img)] == pytest.approx((g.x(), g.y()))
+        assert page.image != img  # the next photo opens
+    page.remove_mark()  # nothing marked in the open photo: no change
+    assert len(page.session.marks_of("G1")) == 2
+    page.set_role("G2", "cp")
+    cs = read_control(tmp_path / "control_points.csv", tmp_path / "control_marks.csv", crs=CRS)
+    assert cs.points["G2"].role == "cp" and len([o for o in cs.observations if o.point == "G1"]) == 2
+    win.dirty = False
+    win.close()

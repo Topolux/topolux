@@ -61,3 +61,54 @@ def summary(values: np.ndarray) -> dict:
         "p95": float(np.percentile(v, 95)),
         "max": float(v.max()),
     }
+
+
+ACCURACY_COLUMNS = ("role", "name", "x", "y", "z", "dx", "dy", "dz", "dxy", "dxyz", "views", "reproj_px")
+
+
+def point_rows(acc: dict) -> list[dict]:
+    """Control (``gcp``) and check (``cp``) point residuals of an accuracy report, one row per point.
+
+    ``dxy`` is the horizontal and ``dxyz`` the 3D distance between the model
+    and the surveyed coordinates (model minus survey, in metres).
+    """
+    out = []
+    for role in ("gcp", "cp"):
+        for r in acc.get(f"{role}_residuals") or []:
+            dx, dy, dz = (float(r.get(k) or 0.0) for k in ("dx", "dy", "dz"))
+            out.append({"role": role, "name": r.get("name", ""), "x": r.get("x"), "y": r.get("y"), "z": r.get("z"),
+                        "dx": dx, "dy": dy, "dz": dz, "dxy": float(np.hypot(dx, dy)),
+                        "dxyz": float(np.sqrt(dx * dx + dy * dy + dz * dz)), "views": r.get("views"),
+                        "reproj_px": r.get("reproj_px")})
+    return out
+
+
+def write_accuracy_csv(path, acc: dict) -> int:
+    """Write :func:`point_rows` of ``acc`` as CSV, followed by the RMSE of each role; returns the row count.
+
+    The RMSE lines carry ``RMSE`` in the name column, the RMSE of X, Y, Z,
+    XY and XYZ in the residual columns and the number of points in ``views``.
+    """
+    import csv
+    from pathlib import Path
+
+    rows = point_rows(acc)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def f(v, digits=4):
+        return "" if v is None else f"{float(v):.{digits}f}"
+
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(ACCURACY_COLUMNS)
+        for r in rows:
+            w.writerow([r["role"], r["name"], f(r["x"]), f(r["y"]), f(r["z"]), f(r["dx"]), f(r["dy"]), f(r["dz"]),
+                        f(r["dxy"]), f(r["dxyz"]), r["views"] if r["views"] is not None else "",
+                        f(r["reproj_px"], 3)])
+        for role in ("gcp", "cp"):
+            s = acc.get(f"{role}_stats") or {}
+            if s.get("n"):
+                w.writerow([role, "RMSE", "", "", "", f(s["rmse_x"]), f(s["rmse_y"]), f(s["rmse_z"]),
+                            f(s["rmse_xy"]), f(s["rmse_xyz"]), s["n"], ""])
+    return len(rows)

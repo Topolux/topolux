@@ -99,6 +99,15 @@ def test_report_and_cache(survey):
     root, scene, project, ctx = survey
     html = ctx.artifacts["report"].read_text()
     assert "Check points" in html and "synthetic" in html
+    # the point residuals and the RMSE as a table beside the report
+    import csv
+
+    with open(ctx.artifacts["report"].parent / "accuracy.csv") as fh:
+        rows = list(csv.DictReader(fh))
+    assert 'href="accuracy.csv"' in html
+    assert {r["name"] for r in rows if r["role"] == "cp"} == set(scene.cp) | {"RMSE"}
+    assert {r["name"] for r in rows if r["role"] == "gcp"} == set(scene.gcp) | {"RMSE"}
+    assert all(float(r["dxy"]) < 0.1 for r in rows)
     st = {r["stage"]: r for r in project.status()}
     assert all(st[s]["done"] for s in ("import", "control", "sfm", "georef", "dense", "dsm", "ortho", "report"))
     # second run is fully cached

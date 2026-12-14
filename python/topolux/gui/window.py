@@ -1,7 +1,8 @@
 """Main window: a navigation rail on the left and one page per task.
 
 Start (new, open, sample, recent projects) - Project (what it holds, quality,
-outputs, coordinates, all settings) - Process (stage timeline and log) - Map
+outputs, coordinates, all settings) - Control points (marking ground control
+and check points in the photos, their errors) - Process (stage timeline and log) - Map
 (orthomosaic and elevation models) - 3D (point clouds) - Results (accuracy and
 files).
 """
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
 
 import topolux
 from topolux.gui import colmap_setup, i18n, icons, theme
+from topolux.gui.control_page import ControlPage
 from topolux.gui.i18n import duration, tr
 from topolux.gui.mapview import MapPage
 from topolux.gui.process import ProcessPage, stage_title
@@ -42,7 +44,8 @@ from topolux.gui.start import StartPage, forget_project, remember_project
 from topolux.gui.viewer3d import ViewerPage
 from topolux.gui.widgets import Chip, button, label
 
-PAGES = (("start", "Home", "home"), ("project", "Project", "project"), ("process", "Process", "timeline"),
+PAGES = (("start", "Home", "home"), ("project", "Project", "project"), ("control", "Points", "target"),
+         ("process", "Process", "timeline"),
          ("map", "Map", "map"), ("view3d", "3D", "cube"), ("results", "Results", "report"))
 
 
@@ -70,6 +73,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(980, 640)
         self.project: topolux.Project | None = None
         self.job = None
+        self.run_until: str | None = None
         self.dirty = False
         self.run_started = 0.0
         self.log_queue: queue.Queue = queue.Queue()
@@ -184,6 +188,9 @@ class MainWindow(QMainWindow):
         self.start.project_chosen.connect(self.open_project)
         self.project_page = ProjectPage()
         self.project_page.changed.connect(self._config_edited)
+        self.control = ControlPage()
+        self.control.files_changed.connect(self._control_files)
+        self.control.align_requested.connect(lambda: self.run(until="georef"))
         self.process = ProcessPage()
         self.process.run_btn.clicked.connect(lambda: self.run())
         self.process.rerun_btn.clicked.connect(lambda: self.run(force=("all",)))
@@ -192,7 +199,8 @@ class MainWindow(QMainWindow):
         self.viewer = ViewerPage()
         self.results = ReportPage()
         self.page_index = {}
-        for key, w in (("start", self.start), ("project", self.project_page), ("process", self.process),
+        for key, w in (("start", self.start), ("project", self.project_page), ("control", self.control),
+                       ("process", self.process),
                        ("map", self.map), ("view3d", self.viewer), ("results", self.results)):
             self.page_index[key] = self.pages.addWidget(w)
         rl.addWidget(self.pages, 1)
@@ -257,6 +265,8 @@ class MainWindow(QMainWindow):
             self.start.refresh()
         elif key == "view3d":
             self.viewer.ensure_loaded()
+        elif key == "control" and self.project is not None and self.control.cfg is not self.project.config:
+            self._refresh_control()
 
     def current_page(self) -> str:
         i = self.pages.currentIndex()
@@ -287,6 +297,7 @@ class MainWindow(QMainWindow):
         self.process.log_view.setPlainText(log)
         if self.project is not None:
             self.project_page.set_config(self.project.config)
+            self.control.set_project(self.project.config, self._outputs())
             self._fill_stages()
             for n, (st, fr, secs) in states.items():
                 self.process.set_stage(n, st, fr, secs)
@@ -295,6 +306,7 @@ class MainWindow(QMainWindow):
                 self.process.set_running(True)
                 self.process.run_started = self.run_started
                 self.project_page.set_running(True)
+                self.control.set_running(True)
         self._update_title()
         self._update_actions()
         self.show_page(page)
@@ -336,6 +348,7 @@ class MainWindow(QMainWindow):
         remember_project(self.project.path)
         self.dirty = False
         self.project_page.set_config(self.project.config, rescan=True)
+        self.control.set_project(self.project.config, self._outputs())
         self._fill_stages()
         self._refresh_outputs()
         self._update_title()
@@ -362,10 +375,49 @@ class MainWindow(QMainWindow):
         return True
 
     def _config_edited(self, cfg):
+        old = self.project.config
         self.project.config = cfg
         self.project._pipeline = None
         self.dirty = True
         self._fill_stages()
+        self._update_title()
+        self._update_actions()
+        if (old.control.file, old.control.observations, old.control.crs, old.project.images) != (
+                cfg.control.file, cfg.control.observations, cfg.control.crs, cfg.project.images):
+            self._refresh_control()
+
+    def _refresh_control(self, reload: bool = True):
+        if self.project is not None:
+            self.control.set_project(self.project.config, self._outputs(), reload=reload)
+
+    def _outputs(self) -> dict:
+        try:
+            return self.project.outputs() if self.project is not None else {}
+        except Exception:  # noqa: BLE001 - no manifest yet
+            return {}
+
+    def _control_files(self, points, marks, crs):
+        """The control page saved the points and marks: point the project at those files and save it."""
+        if self.project is None:
+            return
+        from topolux.gui import fields as F
+
+        cfg = self.project.config
+        base = cfg.base_dir
+        for key, value in (("control.file", F.relative_path(Path(points), base)),
+                           ("control.observations", F.relative_path(Path(marks), base)),
+                           ("control.format", "auto"), ("control.crs", crs)):
+            cfg = F.with_value(cfg, key, value)
+        self.project.config = cfg
+        self.project._pipeline = None
+        self.project_page.set_config(cfg)
+        self.control.cfg = cfg
+        self._fill_stages()
+        if self.job is None and not self.dirty:
+            self.project.save()
+            self.log(tr("Saved {p}", p=self.project.path))
+        else:
+            self.dirty = True
         self._update_title()
         self._update_actions()
 
@@ -416,7 +468,7 @@ class MainWindow(QMainWindow):
         self.log(tr("The sample survey is in {p}", p=root))
 
     # -- running ---------------------------------------------------------------------
-    def run(self, force=()):
+    def run(self, force=(), until: str | None = None):
         if self.project is None or self.job is not None:
             return
         if colmap_setup.downloading(self):
@@ -431,10 +483,12 @@ class MainWindow(QMainWindow):
             self.save_project()
         self._fill_stages()
         self.project_page.set_running(True)
+        self.control.set_running(True)
+        self.run_until = until
         self.run_started = time.monotonic()
         self.process.set_running(True)
         self.process.headline.setText(tr("Processing"))
-        self.job = self.project.start(force=force)
+        self.job = self.project.start(force=force, until=until)
         self.log(tr("Processing started"))
         self.show_page("process")
         self._update_actions()
@@ -490,6 +544,7 @@ class MainWindow(QMainWindow):
         job, self.job = self.job, None
         secs = time.monotonic() - self.run_started
         self.project_page.set_running(False)
+        self.control.set_running(False)
         self.process.set_running(False)
         msg = {"done": tr("Finished in {t}", t=duration(secs)), "cancelled": tr("Stopped"),
                "failed": tr("Failed: {e}", e=job.error)}.get(job.state, job.state)
@@ -501,8 +556,12 @@ class MainWindow(QMainWindow):
         self.status.setText(msg)
         self._refresh_outputs()
         self._update_actions()
+        until, self.run_until = self.run_until, None
+        self._refresh_control()
         if job.state == "done" and self.current_page() == "process":
-            QTimer.singleShot(1500, lambda: self.current_page() == "process" and self.show_page("results"))
+            nxt = "control" if until == "georef" else "results"
+            QTimer.singleShot(1500 if nxt == "results" else 300,
+                              lambda: self.current_page() == "process" and self.show_page(nxt))
         if job.state == "failed":
             QMessageBox.warning(self, "Topolux", tr("Processing failed:\n{e}\n\nThe log on the Process page has "
                                                     "the details.", e=job.error))
@@ -579,7 +638,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setVisible(has and not running)
         self.stop_btn.setVisible(running)
         self.run_btn.setText(tr("Process again") if report else tr("Start processing"))
-        for key in ("project", "process", "map", "view3d", "results"):
+        for key in ("project", "control", "process", "map", "view3d", "results"):
             self.nav_buttons[key].setEnabled(has)
         self.process.run_btn.setEnabled(has and not running)
         self.process.rerun_btn.setEnabled(has and not running)

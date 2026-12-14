@@ -92,10 +92,11 @@ code { font-size:13px; }
 {% for role, title in (('gcp_residuals', 'GCP residuals'), ('cp_residuals', 'Check point residuals')) %}
 {% if georef.get(role) %}
 <h3>{{ title }}</h3>
-<table><tr><th>Point</th><th>dX (m)</th><th>dY (m)</th><th>dZ (m)</th><th>Images</th><th>Reprojection (px)</th></tr>
-{% for r in georef[role] %}<tr><td>{{ r.name }}</td><td>{{ r.dx | num }}</td><td>{{ r.dy | num }}</td><td>{{ r.dz | num }}</td><td>{{ r.views }}</td><td>{{ r.reproj_px | num(2) }}</td></tr>{% endfor %}
+<table><tr><th>Point</th><th>dX (m)</th><th>dY (m)</th><th>dZ (m)</th><th>dXY (m)</th><th>Images</th><th>Reprojection (px)</th></tr>
+{% for r in georef[role] %}<tr><td>{{ r.name }}</td><td>{{ r.dx | num }}</td><td>{{ r.dy | num }}</td><td>{{ r.dz | num }}</td><td>{{ ((r.dx ** 2 + r.dy ** 2) ** 0.5) | num }}</td><td>{{ r.views }}</td><td>{{ r.reproj_px | num(2) }}</td></tr>{% endfor %}
 </table>
 {% endif %}{% endfor %}
+{% if accuracy_csv %}<p class="muted">Residuals and RMSE as a table: <a href="{{ accuracy_csv }}">{{ accuracy_csv }}</a></p>{% endif %}
 
 {% if georef.get('adjusted') %}
 <h2>Bundle adjustment</h2>

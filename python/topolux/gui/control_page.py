@@ -1,0 +1,712 @@
+"""Control points page: mark ground control and check points in the photos.
+
+The points table holds every point with its role (control or check), the
+number of photos it is marked in and its error after the last run. For the
+selected point the photo list shows the photos it is marked in, then the
+photos that should show it, best first, with the predicted position. A click
+in the photo places the mark; the next photo opens by itself.
+
+Before any processing the predictions come from the GPS position, height and
+gimbal angles of each photo; after "Find the points in the photos" (the
+pipeline up to georeferencing) they come from the aligned model, and once a
+point is marked in two photos from the triangulated point itself.
+
+Every change is written to the project's control files at once.
+"""
+
+from __future__ import annotations
+
+import logging
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QImageReader, QKeySequence, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QFileDialog,
+    QGraphicsItem,
+    QGraphicsPathItem,
+    QHBoxLayout,
+    QHeaderView,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from topolux.gui import icons, theme
+from topolux.gui.i18n import tr
+from topolux.gui.imageview import ImageView
+from topolux.gui.widgets import Card, Switch, button, label
+
+log = logging.getLogger(__name__)
+
+POINTS_FILE = "control_points.csv"  # written beside topolux.toml
+MARKS_FILE = "control_marks.csv"
+ZOOM_SPAN = 360  # image pixels across the view when zoomed to a point
+
+_pool = ThreadPoolExecutor(1, thread_name_prefix="topolux-marking")
+
+
+def load_image(path) -> QImage:
+    """The photo as stored, without the EXIF rotation (marks are in stored pixel coordinates)."""
+    r = QImageReader(str(path))
+    r.setAutoTransform(False)
+    img = r.read()
+    if not img.isNull():
+        return img
+    try:  # HEIC/HEIF and RAW through Pillow
+        from PIL import Image
+
+        from topolux.io import formats
+
+        formats.register()
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            data = im.tobytes()
+            q = QImage(data, im.width, im.height, 3 * im.width, QImage.Format_RGB888)
+            return q.copy()
+    except Exception:  # noqa: BLE001 - an unreadable file shows as empty
+        return QImage()
+
+
+def _m(v) -> str:
+    if v is None:
+        return "–"
+    v = abs(float(v))
+    return f"{v * 100:.1f} cm" if v < 1 else f"{v:.2f} m"
+
+
+def _marker(kind: str) -> QGraphicsPathItem:
+    """A cross in a circle that keeps its size on screen; ``mark`` is solid, ``guess`` dashed."""
+    c = theme.colors()
+    path = QPainterPath()
+    r = 11.0 if kind == "mark" else 16.0
+    path.addEllipse(QPointF(0, 0), r, r)
+    for a, b in (((-r - 6, 0), (-4, 0)), ((4, 0), (r + 6, 0)), ((0, -r - 6), (0, -4)), ((0, 4), (0, r + 6))):
+        path.moveTo(*a)
+        path.lineTo(*b)
+    item = QGraphicsPathItem(path)
+    pen = QPen(QColor(c.ok if kind == "mark" else c.warn))
+    pen.setWidthF(2.0)
+    pen.setCosmetic(True)
+    if kind != "mark":
+        pen.setStyle(Qt.DashLine)
+    item.setPen(pen)
+    item.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+    item.setZValue(10 if kind == "mark" else 5)
+    item.hide()
+    return item
+
+
+class MarkView(ImageView):
+    """Photo view: a click places the mark, a drag moves the view, a right click removes the mark."""
+
+    placed = Signal(float, float)
+    removed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mark = _marker("mark")
+        self.guess = _marker("guess")
+        self.scene().addItem(self.mark)
+        self.scene().addItem(self.guess)
+        self._press = None
+        self.setCursor(Qt.CrossCursor)
+        self.viewport().setCursor(Qt.CrossCursor)
+
+    def show_image(self, img: QImage) -> bool:
+        if img.isNull():
+            self.clear()
+            return False
+        self.item.setPixmap(QPixmap.fromImage(img))
+        self.scene().setSceneRect(self.item.boundingRect())
+        return True
+
+    def set_marks(self, mark, guess):
+        for item, uv in ((self.mark, mark), (self.guess, guess)):
+            if uv is None:
+                item.hide()
+            else:
+                item.setPos(float(uv[0]), float(uv[1]))
+                item.show()
+
+    def zoom_to(self, uv, span: float = ZOOM_SPAN):
+        """Centre ``uv`` with about ``span`` image pixels across the view."""
+        self._fit = False
+        self.resetTransform()
+        vp = self.viewport().size()
+        s = max(min(vp.width(), vp.height()) / span, 0.05)
+        self.scale(s, s)
+        self.centerOn(QPointF(float(uv[0]), float(uv[1])))
+
+    def mousePressEvent(self, ev):  # noqa: N802 - Qt naming
+        self._press = ev.position() if ev.button() == Qt.LeftButton else None
+        if ev.button() == Qt.RightButton:
+            self.removed.emit()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):  # noqa: N802
+        super().mouseReleaseEvent(ev)
+        self.viewport().setCursor(Qt.CrossCursor)
+        if ev.button() != Qt.LeftButton or self._press is None or self.item.pixmap().isNull():
+            return
+        if (ev.position() - self._press).manhattanLength() > 4:
+            return  # a drag
+        p = self.mapToScene(ev.position().toPoint())
+        if QRectF(self.item.boundingRect()).contains(p):
+            self.placed.emit(float(p.x()), float(p.y()))
+
+    def mouseDoubleClickEvent(self, ev):  # noqa: N802 - a double click places the mark, it does not fit
+        ev.accept()
+
+
+class ControlPage(QWidget):
+    """``files_changed(points, marks, crs)`` asks the window to point the project at the saved files;
+    ``align_requested`` asks it to run the steps up to georeferencing."""
+
+    files_changed = Signal(object, object, object)
+    align_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("page")
+        self.session = None
+        self.cfg = None
+        self.outputs: dict = {}
+        self.accuracy: dict = {}
+        self.point: str | None = None
+        self.image: str | None = None
+        self.running = False
+        self._meta: Future | None = None
+        self._filling = False
+        self._image_cache: tuple[str, QImage] | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 22, 28, 18)
+        lay.setSpacing(12)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(label(tr("Control points"), "title"))
+        self.sub = label("", "muted", wrap=True)
+        col.addWidget(self.sub)
+        head.addLayout(col, 1)
+        self.import_btn = button(tr("Import points…"), "flat", "file", self.import_points,
+                                 tr("Read surveyed points from a CSV or TXT file"))
+        self.align_btn = button(tr("Find the points in the photos"), "primary", "target",
+                                lambda: self.align_requested.emit(),
+                                tr("Align the photos (the steps up to georeferencing) so the points can be shown "
+                                   "in every photo"))
+        self.realign_btn = button(tr("Find the points again"), "flat", "refresh", lambda: self.align_requested.emit(),
+                                  tr("Align again with the marks made since, for closer expected positions"))
+        head.addWidget(self.import_btn)
+        head.addWidget(self.realign_btn)
+        head.addWidget(self.align_btn)
+        lay.addLayout(head)
+        self.empty = label(tr("Import the surveyed points to start, or choose a points file on the Project page."),
+                           "muted", wrap=True)
+        lay.addWidget(self.empty)
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(10)
+        pc = Card(tr("Points"), margins=12)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels([tr("Point"), tr("Role"), tr("Photos"), tr("Error XY"), tr("Error Z")])
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._point_menu)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.itemSelectionChanged.connect(self._point_selected)
+        pc.add(self.table, 1)
+        self.rmse = label("", "muted", wrap=True)
+        pc.add(self.rmse)
+        acc_row = QHBoxLayout()
+        acc_row.addStretch(1)
+        self.export_btn = button(tr("Save accuracy table…"), "flat", "report", self.export_accuracy,
+                                 tr("Residuals of every point and the RMSE, as CSV"))
+        acc_row.addWidget(self.export_btn)
+        pc.add(acc_row)
+        ll.addWidget(pc, 3)
+        ic = Card(tr("Photos of the point"), margins=12)
+        self.all_photos = Switch(tr("All photos"))
+        self.all_photos.toggled.connect(lambda _: self._fill_photos())
+        ic.header.addWidget(self.all_photos)
+        self.photos = QListWidget()
+        self.photos.currentItemChanged.connect(self._photo_selected)
+        ic.add(self.photos, 1)
+        ll.addWidget(ic, 2)
+        split.addWidget(left)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        bar = QHBoxLayout()
+        self.photo_title = label("", "h2")
+        bar.addWidget(self.photo_title, 1)
+        self.remove_btn = button(tr("Remove mark"), "flat", "x", self.remove_mark, tr("Right click or Delete"))
+        self.prev_btn = button("", "flat", "back", lambda: self._step(-1), tr("Previous photo (P)"))
+        self.next_btn = button("", "flat", "next", lambda: self._step(1), tr("Next photo (N)"))
+        self.fit_btn = button("", "flat", "fit", self._fit, tr("Whole photo (F)"))
+        for b in (self.remove_btn, self.prev_btn, self.next_btn, self.fit_btn):
+            bar.addWidget(b)
+        rl.addLayout(bar)
+        self.view = MarkView()
+        self.view.placed.connect(self.place_mark)
+        self.view.removed.connect(self.remove_mark)
+        rl.addWidget(self.view, 1)
+        self.hint = label(tr("Click the centre of the target to mark it. Drag to move, scroll to zoom, right click "
+                             "to remove the mark. The dashed circle shows where the point is expected."), "muted",
+                          wrap=True)
+        rl.addWidget(self.hint)
+        split.addWidget(right)
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 5)
+        split.setSizes([400, 900])
+        self.split = split
+        lay.addWidget(split, 1)
+        for key, slot in (("N", lambda: self._step(1)), ("P", lambda: self._step(-1)), ("F", self._fit),
+                          (QKeySequence.Delete, self.remove_mark), ("Backspace", self.remove_mark)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(slot)
+        self.timer = QTimer(self)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self._poll_meta)
+        self._update()
+
+    # -- project ---------------------------------------------------------------------
+    @staticmethod
+    def _path(cfg, p) -> Path | None:
+        if not p:
+            return None
+        p = Path(p)
+        return p if p.is_absolute() else cfg.base_dir / p
+
+    def _image_root(self, cfg, outputs) -> Path:
+        """Folder the photo names are relative to (the JPEG copies when HEIC/RAW photos were converted)."""
+        p = outputs.get("images")
+        if p and Path(p).is_file():
+            try:
+                from topolux.core.model import ImageSet
+
+                root = ImageSet.load(Path(p)).root
+                if root and Path(root).is_dir():
+                    return Path(root)
+            except Exception:  # noqa: BLE001
+                pass
+        return cfg.image_dir
+
+    def control_crs(self, cfg=None) -> str | None:
+        cfg = cfg or self.cfg
+        return cfg.control.crs or cfg.crs.target if cfg else None
+
+    def set_project(self, cfg, outputs: dict | None = None, reload: bool = True):
+        """Show the control points of ``cfg``; ``outputs`` (the project's artifacts) give the aligned model."""
+        from topolux.georef.marking import MarkingSession
+        from topolux.gui import data
+
+        self.cfg = cfg
+        self.outputs = dict(outputs or {})
+        self.accuracy = {}
+        acc = self.outputs.get("accuracy_final") or self.outputs.get("accuracy")
+        if acc and Path(acc).is_file():
+            import json
+
+            try:
+                self.accuracy = json.loads(Path(acc).read_text())
+            except (OSError, ValueError):
+                self.accuracy = {}
+        if cfg is None:
+            self.session = None
+            self._update()
+            return
+        if reload or self.session is None:
+            if self.session is not None and self.session.dirty:
+                self.save()
+            try:
+                self.session = MarkingSession.open(
+                    self._image_root(cfg, self.outputs), self._path(cfg, cfg.control.file),
+                    self._path(cfg, cfg.control.observations), self.control_crs(cfg),
+                    model_dir=data.model_dir(self.outputs))
+            except Exception as exc:  # noqa: BLE001 - a broken file is shown, not raised
+                log.warning("cannot read the control points: %s", exc)
+                from topolux.georef.marking import MarkingSession as MS
+
+                self.session = MS.open(self._image_root(cfg, self.outputs), model_dir=data.model_dir(self.outputs))
+                self.sub.setText(tr("Could not read the control points: {e}", e=exc))
+            self._image_cache = None
+            self._start_meta()
+        self._fill_points()
+        self._update()
+
+    def set_running(self, running: bool):
+        self.running = running
+        self._update()
+
+    def _start_meta(self):
+        if self.session is None or self.session.recon is not None and self.session.recon.frame.is_georeferenced:
+            return
+        s = self.session
+        self._meta = _pool.submit(s.load_metadata)
+        self.timer.start()
+
+    def _poll_meta(self):
+        if self._meta is None or not self._meta.done():
+            return
+        self.timer.stop()
+        self._meta = None
+        self._fill_points()
+        self._fill_photos()
+
+    def wait_metadata(self, timeout: float = 30.0):
+        if self._meta is not None:
+            self._meta.result(timeout)
+            self._poll_meta()
+
+    # -- tables ----------------------------------------------------------------------
+    def _residuals(self) -> dict[str, dict]:
+        from topolux.georef.accuracy import point_rows
+
+        return {r["name"]: r for r in point_rows(self.accuracy)}
+
+    def _fill_points(self):
+        s = self.session
+        self._filling = True
+        t = self.table
+        keep = self.point
+        t.setRowCount(0)
+        if s is not None:
+            res = self._residuals()
+            names = sorted(s.points, key=lambda n: (s.points[n].role != "gcp", n))
+            t.setRowCount(len(names))
+            c = theme.colors()
+            for i, n in enumerate(names):
+                p = s.points[n]
+                it = QTableWidgetItem(n)
+                it.setData(Qt.UserRole, n)
+                it.setToolTip(", ".join(f"{v:.3f}" for v in p.xyz))
+                t.setItem(i, 0, it)
+                role = QComboBox()
+                role.addItem(tr("Control"), "gcp")
+                role.addItem(tr("Check"), "cp")
+                role.setCurrentIndex(0 if p.role == "gcp" else 1)
+                role.currentIndexChanged.connect(lambda _i, name=n, w=role: self.set_role(name, w.currentData()))
+                t.setCellWidget(i, 1, role)
+                k = len(s.marks_of(n))
+                mk = QTableWidgetItem(str(k))
+                mk.setTextAlignment(Qt.AlignCenter)
+                if k < 2:
+                    mk.setForeground(QColor(c.warn))
+                    mk.setToolTip(tr("Mark the point in at least two photos"))
+                else:
+                    errs = s.mark_errors(n) if s.recon is not None else {}
+                    if errs:
+                        mk.setToolTip(tr("Largest mark error {e} px", e=f"{max(errs.values()):.1f}"))
+                t.setItem(i, 2, mk)
+                r = res.get(n)
+                for j, key in ((3, "dxy"), (4, "dz")):
+                    v = QTableWidgetItem(_m(r[key]) if r else "–")
+                    v.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if r:
+                        v.setToolTip(tr("After the last run"))
+                    t.setItem(i, j, v)
+            t.resizeRowsToContents()
+        self._filling = False
+        if keep and s is not None and keep in s.points:
+            self.select_point(keep)
+        elif s is not None and s.points:
+            self.select_point(sorted(s.points, key=lambda n: (s.points[n].role != "gcp", n))[0])
+        else:
+            self.point = None
+            self._fill_photos()
+        self._fill_summary()
+
+    def _fill_summary(self):
+        s = self.session
+        if s is None or not s.points:
+            self.sub.setText(tr("Mark ground control and check points in the photos."))
+            self.rmse.setText("")
+            return
+        n = s.summary()
+        self.sub.setText(tr("{g} control and {c} check points; {u} marked in two or more photos, {m} marks in all.",
+                            g=n["gcp"], c=n["cp"], u=n["usable"], m=n["marks"]))
+        parts = []
+        for role, title in (("gcp", tr("Ground control points")), ("cp", tr("Check points"))):
+            st = self.accuracy.get(f"{role}_stats") or {}
+            if st.get("n"):
+                parts.append(tr("{t}: RMSE XY {xy}, Z {z} ({n} points)", t=title, xy=_m(st["rmse_xy"]),
+                                z=_m(st["rmse_z"]), n=st["n"]))
+        self.rmse.setText(tr("Last run") + " · " + "  ·  ".join(parts) if parts else
+                          tr("The errors show here after processing."))
+        self.export_btn.setEnabled(bool(parts))
+
+    def select_point(self, name: str):
+        for i in range(self.table.rowCount()):
+            it = self.table.item(i, 0)
+            if it is not None and it.data(Qt.UserRole) == name:
+                self.table.selectRow(i)
+                if self.point != name:
+                    self._point_selected()
+                return
+
+    def _point_selected(self):
+        if self._filling:
+            return
+        rows = self.table.selectionModel().selectedRows()
+        name = self.table.item(rows[0].row(), 0).data(Qt.UserRole) if rows else None
+        changed = name != self.point
+        self.point = name
+        self._fill_photos(keep=not changed)
+
+    def _photo_rows(self) -> list[tuple[str, tuple | None, tuple | None, str]]:
+        """(image, mark, prediction, source) for the selected point: marked photos, then suggestions."""
+        s = self.session
+        if s is None or self.point is None:
+            return []
+        marks = s.marks_of(self.point)
+        rows = [(img, uv, None, "mark") for img, uv in sorted(marks.items())]
+        sug = s.suggestions(self.point)
+        rows += [(x.image, None, x.uv, x.source) for x in sug]
+        if self.all_photos.isChecked() or not sug:
+            have = {r[0] for r in rows}
+            rows += [(n, None, None, "") for n in sorted(s.photos) if n not in have]
+        return rows
+
+    def _fill_photos(self, keep: bool = True):
+        c = theme.colors()
+        cur = self.image if keep else None
+        self.photos.blockSignals(True)
+        self.photos.clear()
+        rows = self._photo_rows()
+        src_text = {"marks": tr("from your marks"), "model": tr("from the aligned model"),
+                    "gps": tr("from the photo GPS")}
+        pick = None
+        for img, mark, guess, src in rows:
+            it = QListWidgetItem(img)
+            it.setData(Qt.UserRole, (img, mark, guess))
+            if mark is not None:
+                it.setIcon(icons.icon("check", c.ok, 16))
+                it.setToolTip(tr("Marked"))
+            elif guess is not None:
+                it.setIcon(icons.icon("target", c.warn, 16))
+                it.setToolTip(tr("Expected position {s}", s=src_text.get(src, "")))
+            else:
+                it.setIcon(icons.icon("circle", c.muted, 16))
+            self.photos.addItem(it)
+            if img == cur:
+                pick = it
+        self.photos.blockSignals(False)
+        if pick is None and self.photos.count():
+            # first photo that still needs a mark, else the first one
+            pick = next((self.photos.item(i) for i in range(self.photos.count())
+                         if self.photos.item(i).data(Qt.UserRole)[1] is None), self.photos.item(0))
+        if pick is not None:
+            self.photos.setCurrentItem(pick)
+            self._photo_selected(pick, None, zoom=not keep or self.image != pick.data(Qt.UserRole)[0])
+        else:
+            self.image = None
+            self.view.clear()
+            self.view.set_marks(None, None)
+            self.photo_title.setText("")
+        self._update()
+
+    def _photo_selected(self, item, _prev=None, zoom: bool = True):
+        if item is None or self.session is None:
+            return
+        img, mark, guess = item.data(Qt.UserRole)
+        same = img == self.image
+        self.image = img
+        n = self.photos.row(item) + 1
+        self.photo_title.setText(f"{img}   ·   {n} / {self.photos.count()}")
+        if not same:
+            ph = self.session.photos.get(img)
+            if self._image_cache is None or self._image_cache[0] != img:
+                q = load_image(ph.path) if ph is not None else QImage()
+                self._image_cache = (img, q)
+            self.view.show_image(self._image_cache[1])
+        self.view.set_marks(mark, guess)
+        target = mark or guess
+        if zoom or not same:
+            if target is not None:
+                self.view.zoom_to(target)
+            else:
+                self.view._fit = True
+                self.view.fit()
+        self._update()
+
+    def _step(self, d: int):
+        n = self.photos.count()
+        if not n:
+            return
+        i = (self.photos.currentRow() + d) % n
+        self.photos.setCurrentRow(i)
+
+    def _fit(self):
+        self.view._fit = True
+        self.view.fit()
+
+    # -- editing ---------------------------------------------------------------------
+    def place_mark(self, u: float, v: float):
+        if self.session is None or self.point is None or self.image is None or self.running:
+            return
+        self.session.set_mark(self.point, self.image, (u, v))
+        self.save()
+        self._refresh_after_edit()
+        cur = self.photos.currentRow()
+        # go on with the next photo that is not marked yet
+        for i in range(self.photos.count()):
+            j = (cur + 1 + i) % self.photos.count()
+            if self.photos.item(j).data(Qt.UserRole)[1] is None:
+                self.photos.setCurrentRow(j)
+                break
+
+    def remove_mark(self):
+        if self.session is None or self.point is None or self.image is None or self.running:
+            return
+        if (self.point, self.image) not in self.session.marks:
+            return
+        self.session.remove_mark(self.point, self.image)
+        self.save()
+        self._refresh_after_edit()
+
+    def _refresh_after_edit(self):
+        row = self.table.currentRow()
+        self._fill_points()
+        if row >= 0:
+            self.table.selectRow(row)
+        self._fill_photos()
+
+    def set_role(self, name: str, role: str):
+        if self.session is None or self._filling or self.session.points[name].role == role:
+            return
+        self.session.set_role(name, role)
+        self.save()
+        self._fill_summary()
+
+    def _point_menu(self, pos):
+        it = self.table.itemAt(pos)
+        if it is None or self.session is None:
+            return
+        name = self.table.item(it.row(), 0).data(Qt.UserRole)
+        m = QMenu(self)
+        a = m.addAction(tr("Remove point {p}", p=name))
+        if m.exec(self.table.viewport().mapToGlobal(pos)) == a:
+            self.remove_point(name)
+
+    def remove_point(self, name: str):
+        if self.session is None or self.running:
+            return
+        self.session.remove_point(name)
+        self.save()
+        self._fill_points()
+
+    def import_points(self, path=None, crs: str | None = None):
+        """Read points from a file; asks for the file and its coordinate system when not given."""
+        if self.cfg is None or self.running:
+            return
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, tr("Import points"), str(self.cfg.base_dir),
+                                                  tr("Point files (*.csv *.txt);;All files (*)"))
+            if not path:
+                return
+            crs = self._ask_crs(path)
+            if crs is False:
+                return
+        try:
+            n = self.session.import_points(path, crs=crs or None)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            QMessageBox.warning(self, "Topolux", tr("Could not read the points:\n{e}", e=exc))
+            return
+        if not self.session.crs:
+            self.session.crs = self.control_crs()
+        self.save()
+        self._fill_points()
+        self.sub.setText(tr("{n} points read from {f}.", n=n, f=Path(path).name) + " " + self.sub.text())
+
+    def _ask_crs(self, path):
+        """The coordinate system of a points file: a guess from the photo positions, confirmed by the user."""
+        from topolux.gui import scan
+        from topolux.gui.crs import CrsDialog
+        from topolux.io.control import read_control
+
+        guess = None
+        lat = lon = None
+        try:
+            pts = read_control(path, None).points
+            self.wait_metadata(10)
+            gps = [(p.lat, p.lon) for p in self.session.photos.values() if p.lat is not None]
+            if gps:
+                lat, lon = gps[0]
+            guess = scan.guess_control_crs([p.xyz for p in pts.values()], gps)
+        except Exception:  # noqa: BLE001 - the dialog still opens
+            pass
+        dlg = CrsDialog(self, guess or self.control_crs(), lat, lon, tr("System of the control points"))
+        if not dlg.exec():
+            return False
+        return dlg.code
+
+    def files(self) -> tuple[Path, Path]:
+        """Where the points and the marks are saved: the project's own CSV files beside topolux.toml."""
+        return self.cfg.base_dir / POINTS_FILE, self.cfg.base_dir / MARKS_FILE
+
+    def save(self):
+        if self.session is None or self.cfg is None:
+            return
+        pts, obs = self.files()
+        try:
+            self.session.save(pts, obs)
+        except OSError as exc:
+            QMessageBox.warning(self, "Topolux", tr("Could not save the control points:\n{e}", e=exc))
+            return
+        crs = self.session.crs
+        if crs == self.cfg.crs.target:
+            crs = None if not self.cfg.control.crs else crs
+        if (self._path(self.cfg, self.cfg.control.file) != pts
+                or self._path(self.cfg, self.cfg.control.observations) != obs or (crs or None) != self.cfg.control.crs):
+            self.files_changed.emit(pts, obs, crs)
+
+    def export_accuracy(self, path=None):
+        from topolux.georef.accuracy import write_accuracy_csv
+
+        if not self.accuracy:
+            return
+        if path is None:
+            start = (self.cfg.workdir if self.cfg else Path.home()) / "accuracy.csv"
+            path, _ = QFileDialog.getSaveFileName(self, tr("Save accuracy table"), str(start), tr("CSV (*.csv)"))
+            if not path:
+                return
+        write_accuracy_csv(path, self.accuracy)
+
+    def _update(self):
+        s = self.session
+        has = s is not None and bool(s.points)
+        self.empty.setVisible(not has and self.cfg is not None)
+        self.split.setVisible(has)
+        self.import_btn.setEnabled(self.cfg is not None and not self.running)
+        aligned = s is not None and s.recon is not None
+        self.align_btn.setVisible(not aligned)
+        self.realign_btn.setVisible(aligned)
+        for btn in (self.align_btn, self.realign_btn):
+            btn.setEnabled(has and not self.running)
+        marked = s is not None and (self.point, self.image) in s.marks
+        self.remove_btn.setEnabled(marked and not self.running)
+        for b in (self.prev_btn, self.next_btn):
+            b.setEnabled(self.photos.count() > 1)
+        self.export_btn.setEnabled(bool(self.accuracy.get("gcp_residuals") or self.accuracy.get("cp_residuals")))
