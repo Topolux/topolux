@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.2
+
+Python wheels for Windows again.
+
+- The Windows wheels were not published since 1.4.0: making the sample
+  images crashed or hung Python 3.10 (numpy 2.2), because its OpenBLAS fails
+  when several threads multiply matrices at once. The sample renderer no
+  longer multiplies matrices in its threads, and the Windows wheels for
+  Python 3.10 to 3.13 pass their tests again. The one-click installers were
+  not affected.
+
 ## 1.9.1
 
 Video frames with spaces in their names, and Gaussian splatting with nothing

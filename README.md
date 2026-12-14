@@ -81,7 +81,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.9.1-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.9.2-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
