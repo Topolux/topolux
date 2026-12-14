@@ -371,3 +371,30 @@ def test_report_page_video_frames(qapp, tmp_path):
     assert 1 <= len(thumbs) <= 6
     page.set_results({}, None)
     assert page.frames_card.isHidden()
+
+
+def test_positions_card(qapp, sample, tmp_path):
+    from topolux.gui.project_page import ProjectPage, parse_lever_arm
+
+    assert parse_lever_arm("0.1, -0.2 0.3") == [0.1, -0.2, 0.3]
+    assert parse_lever_arm("") == [0.0, 0.0, 0.0]
+    with pytest.raises(ValueError):
+        parse_lever_arm("1 2")
+    cfg = Config.model_validate({"project": {"images": str(sample / "images")}})
+    cfg.base_dir = tmp_path
+    page = ProjectPage()
+    seen = []
+    page.changed.connect(seen.append)
+    page.set_config(cfg)
+    ov = page.overview
+    assert ov.pos_source.currentData() == "exif" and not ov.pos_file.isVisibleTo(ov)
+    (tmp_path / "ppk.csv").write_text("image,lat,lon,h\n")
+    ov.pos_file.edit.setText("ppk.csv")
+    ov.pos_file._typed()  # choosing a file switches the source to it
+    page.set_config(seen[-1])
+    assert seen[-1].positions.source == "file" and ov.pos_file.isVisibleTo(ov)
+    ov.lever.setText("0.05, -0.1, 0.2")
+    ov.lever.editingFinished.emit()
+    assert seen[-1].positions.lever_arm == [0.05, -0.1, 0.2]
+    ov.est_time.setChecked(True)
+    assert seen[-1].positions.estimate_time_offset

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from topolux.ba.offsets import fit_offsets, prior_velocities
 from topolux.ba.problem import INTRINSIC_NAMES, BundleOptions, BundleProblem, solve
 from topolux.core.camera import CAMERA_MODELS, from_brown
 from topolux.core.events import report_progress
@@ -60,6 +61,11 @@ class AdjustSettings:
     position_outlier_sigma: float = 5.0  # positions further than this many sigma are switched off
     rounds: int = 2
     options: BundleOptions = field(default_factory=BundleOptions)
+    # GNSS antenna offset from the camera centre in the camera frame (m)
+    lever_arm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    estimate_lever_arm: bool = False
+    estimate_time_offset: bool = False
+    time_offset_s: float = 0.0  # timing offset already applied to the positions (for the report)
 
 
 @dataclass
@@ -79,6 +85,7 @@ class _Layout:
     gcp_first: int          # first problem point index of the GCPs
     center_prior: np.ndarray  # camera position priors for the report, also when not constrained
     center_sigma: np.ndarray
+    velocity: np.ndarray | None = None  # ground speed per camera from the positions (m/s)
 
 
 def _upgrade_model(cam: Camera, brown: np.ndarray) -> Camera:
@@ -235,7 +242,9 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
                 center_prior[k] = c
                 center_sigma[k] = p.sigma
 
-    report_prior, report_sigma = center_prior, center_sigma
+    report_prior, report_sigma = center_prior.copy(), center_sigma.copy()
+    times = np.array([np.nan if recon.images[i].timestamp is None else recon.images[i].timestamp for i in ids])
+    velocity = prior_velocities(times, report_prior)
     if not s.use_positions:  # reported against, not constrained
         center_prior = np.full_like(center_prior, np.nan)
         center_sigma = np.full_like(center_sigma, np.nan)
@@ -250,8 +259,10 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
 
     prob = BundleProblem(R, t, intr, pose_cam, X, obs_pose, obs_point, obs_uv, obs_sigma,
                          pose_free=pose_free, intr_free=intr_free, center_prior=center_prior,
-                         center_sigma=center_sigma, point_prior=point_prior, point_sigma=point_sigma)
-    layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first, report_prior, report_sigma)
+                         center_sigma=center_sigma, point_prior=point_prior, point_sigma=point_sigma,
+                         lever_arm=np.asarray(s.lever_arm, float))
+    layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first, report_prior, report_sigma,
+                     velocity)
     return prob, layout
 
 
@@ -259,7 +270,7 @@ def _drop_observations(prob: BundleProblem, keep: np.ndarray) -> BundleProblem:
     return BundleProblem(prob.R, prob.t, prob.intr, prob.pose_cam, prob.X, prob.obs_pose[keep],
                          prob.obs_point[keep], prob.obs_uv[keep], prob.obs_sigma[keep], prob.pose_free,
                          prob.intr_free, prob.point_free, prob.center_prior, prob.center_sigma,
-                         prob.point_prior, prob.point_sigma)
+                         prob.point_prior, prob.point_sigma, prob.lever_arm)
 
 
 def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: AdjustSettings | None = None,
@@ -276,6 +287,9 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
     if N < 2 or M == 0:
         raise ValueError("bundle adjustment needs at least two registered images with tie points")
     log.info("bundle adjustment: %d images, %d cameras, %d points, %d observations", N, C, P, M)
+    offsets = None
+    if s.estimate_lever_arm or s.estimate_time_offset:
+        offsets = _estimate_offsets(prob, lay, s, used, native)
     rounds = []
     obs_keep = np.ones(M, bool)
     pos_off: list[int] = []
@@ -301,7 +315,7 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
             obs_keep[idx[bad_obs]] = False
             new_prob = _drop_observations(new_prob, ~bad_obs)
             changed = True
-        c = new_prob.centers()
+        c = new_prob.antennas()
         z = np.abs(c - new_prob.center_prior) / new_prob.center_sigma
         bad_pos = np.nanmax(np.where(np.isfinite(z), z, 0.0), axis=1) > s.position_outlier_sigma
         if bad_pos.any():
@@ -318,8 +332,122 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
     assert result is not None
     out_p = result.problem
     out_recon, report = _write_back(recon, control, prob, out_p, lay, obs_keep, result.errors, pos_off, rounds)
-    report["positions"] = {"used": used, "reason": why}
+    report["positions"] = {"used": used, "reason": why, "lever_arm": [float(v) for v in out_p.lever_arm[0]]
+                           if len(out_p.lever_arm) else list(s.lever_arm)}
+    if offsets is not None:
+        report["offsets"] = offsets
     return AdjustResult(out_recon, report)
+
+
+OFFSET_ROUNDS = 4
+NADIR_DEG = 15.0  # median camera tilt below which a block counts as nadir
+MAX_LEVER_SIGMA = 0.2  # m; a less certain lever arm estimate is not applied
+MAX_TIME_SIGMA = 0.2  # s
+
+
+def _estimate_offsets(prob: BundleProblem, lay: _Layout, s: AdjustSettings, used: bool, native) -> dict:
+    """Solve the lever arm and the timing offset; corrects ``prob`` and ``lay`` in place.
+
+    The cameras are oriented by the GCPs alone when three or more are
+    measured, otherwise by the tie points under positions weighted ten times
+    looser, so the positions' systematic errors stay visible in the
+    differences that the offsets are fitted to.
+    """
+    notes = []
+    n_gcp = len(lay.gcp_names)
+    lever = s.estimate_lever_arm
+    if lever and n_gcp < 3:
+        lever = False
+        notes.append("the lever arm needs three or more measured GCPs")
+    timing = s.estimate_time_offset
+    n_vel = int(np.isfinite(lay.velocity).all(axis=1).sum()) if lay.velocity is not None else 0
+    if timing and n_vel < 6:
+        timing = False
+        notes.append("the timing offset needs photo times and positions of at least six photos")
+    if not used and n_gcp < 3:
+        lever = timing = False
+        notes.append("the positions are not used in the adjustment and fewer than three GCPs are measured")
+    axes = [lever] * 3
+    if lever:
+        view = prob.R[:, 2, :]  # viewing direction of each camera in the frame
+        tilt = np.degrees(np.arccos(np.clip(-view[:, 2], -1.0, 1.0)))
+        refined = {n for n, f in zip(INTRINSIC_NAMES, intrinsic_mask(s.refine_intrinsics)) if f}
+        if np.median(tilt) < NADIR_DEG:
+            # over nadir photos a shift of the camera across the view moves the image like the principal
+            # point does, and a shift along it like the focal length does
+            if refined & {"cx", "cy"}:
+                axes[0] = axes[1] = False
+            if refined & {"fx", "fy"}:
+                axes[2] = False
+            if not all(axes):
+                notes.append("in a nadir block the lever arm moves the photos like the refined camera "
+                             "calibration does; the set value is kept for axis " +
+                             ", ".join("xyz"[a] for a in range(3) if not axes[a]) + ", so measure it")
+            if not any(axes):
+                lever = False
+    out: dict = {"lever_arm_estimated": lever, "time_offset_estimated": timing, "notes": notes}
+    if not (lever or timing):
+        return out
+    has = np.isfinite(lay.center_sigma).all(axis=1)
+    L = np.array(prob.lever_arm[0], float)
+    dt_total = 0.0
+    good = None
+    correlated: set[int] = set()
+    for rnd in range(OFFSET_ROUNDS):
+        probe = prob.copy()
+        if n_gcp >= 3:
+            probe.center_prior = np.full_like(prob.center_prior, np.nan)
+            probe.center_sigma = np.full_like(prob.center_sigma, np.nan)
+        else:
+            probe.center_prior = lay.center_prior.copy()
+            probe.center_sigma = lay.center_sigma * 10.0
+        report_progress(0.0, f"lever arm and timing, round {rnd + 1}")
+        res = solve(probe, s.options, native=native)
+        p = res.problem
+        fit = fit_offsets(p.R, p.antennas(), lay.center_prior, lay.center_sigma, lay.velocity, axes, timing)
+        if fit is None:
+            if good is None:
+                notes.append("the offsets could not be determined from this block")
+            break
+        bad = (lever and np.nanmax(fit.lever_sigma, initial=0.0) > MAX_LEVER_SIGMA) or (
+            timing and fit.time_sigma > MAX_TIME_SIGMA)
+        if bad:
+            if good is None:
+                notes.append("the offsets are too uncertain in this block and were not applied")
+            break
+        good = fit
+        correlated |= set(fit.correlated)
+        axes = list(fit.lever_axes)  # axes tied to the timing offset stay fixed from now on
+        L = L + fit.d_lever
+        shift = lay.velocity * fit.d_time
+        lay.center_prior[has] += np.nan_to_num(shift[has])
+        sel = np.isfinite(prob.center_sigma).all(axis=1)
+        prob.center_prior[sel] += np.nan_to_num(shift[sel])
+        dt_total += fit.d_time
+        prob.lever_arm = np.ascontiguousarray(np.broadcast_to(L, prob.lever_arm.shape))
+        # warm start from the probe
+        prob.R, prob.t, prob.X, prob.intr = p.R.copy(), p.t.copy(), p.X.copy(), p.intr.copy()
+        log.info("offsets round %d: lever arm %s m, timing %+.4f s (%d images, RMS %.3f m)", rnd + 1,
+                 np.round(L, 4).tolist(), s.time_offset_s + dt_total, fit.images, fit.rms)
+        if np.max(np.abs(fit.d_lever)) < 1e-3 and abs(fit.d_time) < 1e-3:
+            break
+    if good is not None:
+        if lever:
+            out["lever_arm"] = [float(v) for v in L]
+            out["lever_arm_sigma"] = [None if not np.isfinite(v) else float(v) for v in good.lever_sigma]
+            out["lever_arm_axes"] = ["xyz"[a] for a in range(3) if axes[a]]
+            out["lever_arm_estimated"] = any(axes)
+        if correlated:
+            notes.append("lever arm axis " + ", ".join("xyz"[a] for a in sorted(correlated)) + " moves like the "
+                         "timing offset along the flight lines; it stays at the set value")
+        if timing:
+            out["time_offset_s"] = float(s.time_offset_s + dt_total)
+            out["time_offset_sigma_s"] = float(good.time_sigma)
+        out["images"] = good.images
+        out["rms_m"] = good.rms
+    else:
+        out["lever_arm_estimated"] = out["time_offset_estimated"] = False
+    return out
 
 
 def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_off, rounds):
@@ -362,8 +490,8 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
     tie_err = errors[(prob0.obs_point[obs_keep] < lay.gcp_first)]
     rep["reprojection_px"] = summary(tie_err)
     rep["observations"] = {"total": int(len(obs_keep)), "dropped": int((~obs_keep).sum())}
-    # camera positions
-    c = p.centers()
+    # camera positions (antenna positions where a lever arm is set)
+    c = p.antennas()
     rows_cam = []
     has = np.isfinite(lay.center_sigma).any(axis=1)
     off_set = set(pos_off)

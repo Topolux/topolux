@@ -69,6 +69,9 @@ Scale and axes of a model without usable GPS or control in a CRS; see
 | `sigma_h`, `sigma_v` | from file or EXIF | Override the 1-sigma accuracy (m). |
 | `time_offset_s` | `0` | Added to image times before the trajectory lookup. |
 | `max_time_gap_s` | `1.0` | Largest gap between trajectory epochs around an image. |
+| `lever_arm` | `[0, 0, 0]` | Antenna offset from the camera centre in the camera frame (m); see [RTK/PPK positions](gnss.md#rtkppk-camera-positions). |
+| `estimate_lever_arm` | `false` | Solve the antenna offset in the bundle adjustment (needs three or more GCPs). |
+| `estimate_time_offset` | `false` | Solve a timing offset of the positions in the bundle adjustment. |
 
 ## `[gnss]`
 

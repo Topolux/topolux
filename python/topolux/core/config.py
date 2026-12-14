@@ -66,6 +66,21 @@ class PositionsSection(_Section):
     sigma_v: float | None = None  # override vertical 1-sigma (m)
     time_offset_s: float = 0.0  # added to image timestamps before trajectory lookup
     max_time_gap_s: float = 1.0  # max gap of trajectory epochs around an image time
+    # GNSS antenna offset from the camera centre in the camera frame (m): x right,
+    # y down, z along the view direction. For cameras fixed to the airframe
+    # (e.g. fixed-wing PPK); DJI RTK photo positions already refer to the camera.
+    lever_arm: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+    # solve the lever arm in the bundle adjustment (needs GCPs or varied flight directions)
+    estimate_lever_arm: bool = False
+    # solve a timing offset between the photos and the positions in the bundle adjustment
+    estimate_time_offset: bool = False
+
+    @field_validator("lever_arm")
+    @classmethod
+    def _three(cls, v):
+        if len(v) != 3:
+            raise ValueError("lever_arm needs three values: x, y, z in metres")
+        return [float(x) for x in v]
 
 
 class GnssSection(_Section):

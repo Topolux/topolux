@@ -73,6 +73,13 @@ option, grouped by section with a search box, and the project file itself as
 text (**Apply** checks and loads it). Changes are saved before a run;
 **Save** (Ctrl+S) saves them at once.
 
+Under **Camera positions** you choose where the photo positions come from:
+the photos' own GPS or RTK tags, an RTK/PPK positions file (with its
+coordinate system), raw GNSS data, or none. For a positions file that
+belongs to an antenna away from the camera, enter the **Antenna offset**;
+**Find the timing offset** and **Find the antenna offset** let the
+adjustment solve them (see [RTK/PPK positions](gnss.md#rtkppk-camera-positions)).
+
 ## Control points
 
 ![Control points](assets/gui-control.jpg)

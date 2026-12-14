@@ -573,4 +573,26 @@ TR: dict[str, str] = {
         "{g} yer kontrol ve {c} denetim noktası; {u} nokta iki ya da daha çok fotoğrafta işaretli, toplam {m} işaret.",
     "{n} points read from {f}.": "{f} dosyasından {n} nokta okundu.",
     "{t}: RMSE XY {xy}, Z {z} ({n} points)": "{t}: RMSE XY {xy}, Z {z} ({n} nokta)",
+    'From the photos (GPS or RTK)': 'Fotoğraflardan (GPS ya da RTK)',
+    'From a file (RTK/PPK)': 'Dosyadan (RTK/PPK)',
+    'Computed from raw GNSS data': 'Ham GNSS verisinden hesaplanır',
+    "Precise RTK/PPK positions with their accuracies steady the model and can replace most control points.":
+        "Doğrulukları ile birlikte hassas RTK/PPK konumları modeli sağlamlaştırır ve kontrol noktalarının çoğunun "
+        "yerini tutabilir.",
+    "CSV or TXT: photo, position, accuracy; or a trajectory with times":
+        "CSV ya da TXT: fotoğraf, konum, doğruluk; ya da zamanlı bir yörünge",
+    'Position files (*.csv *.txt *.pos);;All files (*)': 'Konum dosyaları (*.csv *.txt *.pos);;Tüm dosyalar (*)',
+    'System of the positions': 'Konumların koordinat sistemi',
+    'Latitude, longitude, ellipsoidal height (WGS 84)': 'Enlem, boylam, elipsoit yüksekliği (WGS 84)',
+    'Antenna offset (m)': 'Anten kaçıklığı (m)',
+    "x, y, z from the camera to the antenna; empty when the positions refer to the camera":
+        "Kameradan antene x, y, z; konumlar kameraya aitse boş bırakın",
+    "In the camera frame: x to the right of the image, y down the image, z along the view. DJI RTK photos need no "
+    "offset.":
+        "Kamera eksenlerinde: x görüntünün sağına, y görüntünün aşağısına, z bakış yönüne. DJI RTK fotoğrafları "
+        "kaçıklık gerektirmez.",
+    'Find the timing offset': 'Zaman kaymasını bul',
+    'Find the antenna offset': 'Anten kaçıklığını bul',
+    'Enter three numbers: x, y, z in metres': 'Üç sayı girin: metre cinsinden x, y, z',
+    "Positions file": "Konum dosyası",
 }

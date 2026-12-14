@@ -203,3 +203,130 @@ def test_positions_auto(perturbed_survey):
     assert res.report["positions"]["used"] is False
     assert res.report["camera_positions"]["n"] == len(recon.poses)
     assert res.report["cp_stats"]["rmse_xyz"] < 0.03
+
+
+# -- lever arm and timing offset ---------------------------------------------
+
+LEVER = np.array([0.12, -0.25, 0.18])
+
+
+def test_lever_arm_prior(truth):
+    p = truth.copy()
+    p.center_prior = truth.antennas() + np.einsum("nji,j->ni", truth.R, LEVER)
+    p.lever_arm = LEVER
+    start = perturbed(p, seed=6)
+    start.lever_arm = p.lever_arm
+    res = solve(start, BundleOptions(), native=False)
+    assert np.abs(res.problem.centers() - truth.centers()).max() < 0.02
+    np.testing.assert_allclose(res.problem.antennas(), p.center_prior, atol=0.02)
+    if accel.native_available():
+        nat = solve(start, BundleOptions(), native=True)
+        assert nat.summary["final_cost"] == pytest.approx(res.summary["final_cost"], rel=1e-6)
+        np.testing.assert_allclose(nat.problem.centers(), res.problem.centers(), atol=1e-6)
+
+
+def test_prior_velocities():
+    from topolux.ba.offsets import prior_velocities
+
+    t = np.array([0.0, 2.0, 4.0, 20.0, 22.0, np.nan])
+    xyz = np.array([[0, 0, 0], [14, 0, 0], [28, 0, 0], [28, 30, 0], [14, 30, 0], [0, 0, 0]], float)
+    v = prior_velocities(t, xyz)
+    np.testing.assert_allclose(v[:5, 0], [7, 7, 7, -7, -7])
+    assert np.isnan(v[5]).all()
+
+
+def _survey_with(ctx, lever=None, dt=None):
+    """The survey's model with positions moved by a lever arm and a timing error.
+
+    The nine photos are flown as three lines of three, back and forth along x
+    at 7 m/s.
+    """
+    import dataclasses
+
+    from synthetic import CRS, look_down
+    from topolux.core.model import ControlSet, Reconstruction
+    from topolux.georef import crs as crsmod
+
+    recon = Reconstruction.load(ctx.artifacts["georef"])
+    control = ControlSet.load(ctx.artifacts["control"])
+    ids = sorted(recon.images, key=lambda i: recon.images[i].name)
+    llh = np.array([(recon.images[i].prior.lat, recon.images[i].prior.lon, recon.images[i].prior.h) for i in ids])
+    C = crsmod.transform(llh, "EPSG:4979", CRS)  # exact camera centres
+    for n, i in enumerate(ids):
+        line, step = divmod(n, 3)
+        forward = line % 2 == 0
+        recon.images[i].timestamp = 1000.0 + 20.0 * line + 2.0 * (step if forward else 2 - step)
+        if lever is not None:
+            C[n] += look_down(0.05 * (n + 1)).T @ lever
+        if dt is not None:
+            C[n] -= np.array([7.0 if forward else -7.0, 0.0, 0.0]) * dt
+    llh2 = crsmod.transform(C, CRS, "EPSG:4979")
+    for n, i in enumerate(ids):
+        recon.images[i].prior = dataclasses.replace(recon.images[i].prior, lat=float(llh2[n, 0]),
+                                                    lon=float(llh2[n, 1]), h=float(llh2[n, 2]))
+    return recon, control
+
+
+SETTINGS = dict(refine_intrinsics=("f", "pp", "k1", "k2"), use_positions=True)
+
+
+def test_lever_arm_in_adjustment(perturbed_survey):
+    from topolux.ba import AdjustSettings, adjust
+
+    recon, control = _survey_with(perturbed_survey, lever=LEVER)
+    off = adjust(recon, control, AdjustSettings(**SETTINGS))
+    on = adjust(recon, control, AdjustSettings(**SETTINGS, lever_arm=tuple(LEVER)))
+    assert on.report["positions"]["lever_arm"] == pytest.approx(list(LEVER))
+    assert on.report["camera_positions"]["rmse_xyz"] < 0.03
+    assert on.report["cp_stats"]["rmse_xyz"] < 0.03
+    # left out, the offset bends the camera calibration instead
+    fx = [abs(r.report["intrinsics"][0]["after"]["fx"] - 260.0) for r in (off, on)]
+    assert fx[1] < 0.003 * 260.0 and fx[0] > 3 * fx[1]
+
+
+def test_time_offset_estimated(perturbed_survey):
+    from topolux.ba import AdjustSettings, adjust
+
+    recon, control = _survey_with(perturbed_survey, lever=LEVER, dt=0.08)
+    res = adjust(recon, control, AdjustSettings(**SETTINGS, lever_arm=tuple(LEVER), estimate_time_offset=True,
+                                                time_offset_s=0.5))
+    off = res.report["offsets"]
+    assert off["time_offset_estimated"], off
+    assert off["time_offset_s"] == pytest.approx(0.58, abs=0.01)  # the set 0.5 s plus the found 0.08 s
+    assert res.report["camera_positions"]["rmse_xyz"] < 0.03
+    assert res.report["cp_stats"]["rmse_xyz"] < 0.03
+    # without GCPs the back-and-forth lines still show it
+    res = adjust(recon, None, AdjustSettings(**SETTINGS, lever_arm=tuple(LEVER), estimate_time_offset=True))
+    assert res.report["offsets"]["time_offset_s"] == pytest.approx(0.08, abs=0.015)
+
+
+def test_lever_arm_not_estimated_in_nadir_block(perturbed_survey):
+    from topolux.ba import AdjustSettings, adjust
+
+    recon, control = _survey_with(perturbed_survey, lever=LEVER)
+    res = adjust(recon, control, AdjustSettings(**SETTINGS, lever_arm=tuple(LEVER), estimate_lever_arm=True))
+    off = res.report["offsets"]
+    assert not off["lever_arm_estimated"] and "nadir" in off["notes"][0]
+    assert res.report["positions"]["lever_arm"] == pytest.approx(list(LEVER))
+    res = adjust(recon, None, AdjustSettings(refine_intrinsics=("f",), estimate_lever_arm=True))
+    assert not res.report["offsets"]["lever_arm_estimated"] and "GCPs" in res.report["offsets"]["notes"][0]
+
+
+def test_fit_offsets_recovers_and_separates():
+    from topolux.ba.offsets import fit_offsets
+
+    rng = np.random.default_rng(2)
+    n = 40
+    R = _rodrigues(rng.normal(0, 0.6, (n, 3)))  # strongly varied attitude
+    heading = np.where(np.arange(n) % 2 == 0, 1.0, -1.0)
+    v = np.c_[8.0 * heading, rng.normal(0, 0.5, n), np.zeros(n)]
+    A = rng.normal(0, 50, (n, 3))
+    P = A + np.einsum("nji,j->ni", R, LEVER) - v * 0.05 + rng.normal(0, 0.005, (n, 3))
+    fit = fit_offsets(R, A, P, np.full((n, 3), 0.01), v)
+    np.testing.assert_allclose(fit.d_lever, LEVER, atol=0.01)
+    assert fit.d_time == pytest.approx(0.05, abs=0.002) and not fit.correlated
+    # a camera fixed to an airframe turning with the lines: x moves like the timing offset
+    R2 = np.array([np.diag([h, h, 1.0]) for h in heading])
+    P2 = A + np.einsum("nji,j->ni", R2, LEVER) - v * 0.05
+    fit2 = fit_offsets(R2, A, P2, np.full((n, 3), 0.01), v)
+    assert 0 in fit2.correlated and not fit2.lever_axes[0]

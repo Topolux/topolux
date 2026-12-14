@@ -16,8 +16,10 @@ log = logging.getLogger(__name__)
 def settings_from_config(cfg) -> AdjustSettings:
     a = cfg.adjust
     opts = BundleOptions(max_iterations=a.max_iterations, huber=a.huber, dense_max_dim=a.dense_max_dim)
+    pos = cfg.positions
     return AdjustSettings(tuple(a.refine_intrinsics), a.use_positions, a.observation_sigma_px, a.gcp_sigma_px,
-                          a.outlier_px, a.position_outlier_sigma, a.rounds, opts)
+                          a.outlier_px, a.position_outlier_sigma, a.rounds, opts, tuple(pos.lever_arm),
+                          pos.estimate_lever_arm, pos.estimate_time_offset, pos.time_offset_s)
 
 
 @STAGES.register("adjust")
@@ -29,11 +31,11 @@ class AdjustStage(BaseStage):
     """
 
     name = "adjust"
-    version = "1"
+    version = "2"
     requires = ("georef", "accuracy")
     optional_requires = ("control", "targets")
     provides = ("oriented", "accuracy_final")
-    config_sections = ("adjust",)
+    config_sections = ("adjust", "positions")
 
     def run(self, ctx):
         cfg = ctx.config
@@ -73,7 +75,8 @@ class AdjustStage(BaseStage):
             "iterations": sum(r["iterations"] for r in report["rounds"]),
             "seconds": sum(r["seconds"] for r in report["rounds"]),
             "reprojection_rms_px": report["reprojection_px"].get("rms"),
-            **{k: report[k] for k in ("camera_positions", "gcp_stats", "cp_stats", "check_stats") if k in report},
+            **{k: report[k] for k in ("camera_positions", "gcp_stats", "cp_stats", "check_stats", "offsets")
+               if k in report},
         }
         log.info("bundle adjustment done: reprojection RMS %.3f px", report["reprojection_px"].get("rms", 0.0))
         return {"oriented": model, "accuracy_final": acc}

@@ -97,7 +97,7 @@ class _Solver:
         r, ok = self._obs_eval(R, t, intr, X)
         rho, _ = _huber(np.sum(r * r, axis=1), self.o.huber)
         c = 0.5 * np.sum(rho[ok])
-        C = -np.einsum("nji,nj->ni", R, t)
+        C = -np.einsum("nji,nj->ni", R, t - p.lever_arm)
         rc = (C - p.center_prior) / p.center_sigma
         c += 0.5 * np.nansum(rc * rc)
         rx = (X - p.point_prior) / p.point_sigma
@@ -131,7 +131,7 @@ class _Solver:
     def _center_prior_terms(self):
         """Residuals and 6-column Jacobians of the camera position priors."""
         p = self.p
-        R, t = p.R, p.t
+        R, t = p.R, p.t - p.lever_arm  # the prior holds the antenna, -R^T (t - L)
         C = -np.einsum("nji,nj->ni", R, t)
         r = (C - p.center_prior) / p.center_sigma
         J = np.zeros((self.N, 3, 6))

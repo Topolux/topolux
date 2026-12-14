@@ -387,9 +387,11 @@ class Solver {
       J6 w[3], tt[3];
       for (int a = 0; a < 3; ++a) {
         w[a] = pf[a] ? J6(0.0, a) : J6(0.0);
-        tt[a] = pf[3 + a] ? J6(p_.t[3 * i + a], 3 + a) : J6(p_.t[3 * i + a]);
+        // The prior holds the antenna position A = C + R^T L = -R^T (t - L).
+        const double ta = p_.t[3 * i + a] - (p_.lever_arm ? p_.lever_arm[3 * i + a] : 0.0);
+        tt[a] = pf[3 + a] ? J6(ta, 3 + a) : J6(ta);
       }
-      // C = -R^T (t - w x t)
+      // A = -R^T ((t - L) - w x (t - L))
       J6 v[3];
       v[0] = tt[0] - (w[1] * tt[2] - w[2] * tt[1]);
       v[1] = tt[1] - (w[2] * tt[0] - w[0] * tt[2]);
@@ -750,7 +752,9 @@ double Solver::evaluate(const double* R, const double* t, const double* intr, co
   if (p_.center_prior) {
     for (int64_t i = 0; i < N_; ++i) {
       const double* Ri = R + 9 * i;
-      const double* ti = t + 3 * i;
+      const double* Li = p_.lever_arm ? p_.lever_arm + 3 * i : nullptr;
+      double ti[3];
+      for (int a = 0; a < 3; ++a) ti[a] = t[3 * i + a] - (Li ? Li[a] : 0.0);
       for (int a = 0; a < 3; ++a) {
         const double sg = p_.center_sigma[3 * i + a];
         if (!(sg > 0)) continue;

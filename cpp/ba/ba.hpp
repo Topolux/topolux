@@ -34,6 +34,7 @@ struct BaProblem {
   // priors; a NaN sigma switches the prior off for that axis
   const double* center_prior = nullptr;   // n_poses * 3 (may be null)
   const double* center_sigma = nullptr;   // n_poses * 3
+  const double* lever_arm = nullptr;      // n_poses * 3, antenna offset in the camera frame: A = C + R^T L
   const double* point_prior = nullptr;    // n_points * 3 (may be null)
   const double* point_sigma = nullptr;    // n_points * 3
 };
