@@ -89,7 +89,10 @@ jobs:
           mkdir ex && cp pride-src/example/data/2020/001/abmf0010.20o ex/ && cd ex
           export PATH="$d/bin:$PATH"
           "$d/bin/pdp3" -m K -cfg "$PWD/../example.cfg" "$PWD/abmf0010.20o" 2>&1 | tail -40
-          find . -name "kin_*" -exec ls -la {} \; -exec head -30 {} \;
+          k=$(find . -name "kin_*" | head -1)
+          ls -la "$k"
+          awk '/END OF HEADER/{f=1; next} f && n < 5 {print; n++}' "$k"
+          test "$(awk '/END OF HEADER/{f=1; next} f' "$k" | wc -l)" -gt 1000
       - uses: actions/upload-artifact@v4
         with:
           name: pride-${{ matrix.platform }}
