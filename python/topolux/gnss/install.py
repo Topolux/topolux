@@ -9,8 +9,9 @@ for this computer, unpacks it under :func:`pride_home` and writes a
 configuration file whose table folder points into it. PRIDE PPP-AR then
 runs as a separate program; nothing of it is linked into Topolux.
 
-The Windows build carries the few MSYS2 programs that ``pdp3`` (a bash
-script) needs, so it runs as ``usr/bin/bash.exe bin/pdp3`` without MSYS2.
+The Windows build carries the Cygwin programs that ``pdp3`` (a bash script)
+needs, next to the PRIDE programs in ``bin``, so it runs as
+``bin\\bash.exe bin/pdp3`` without Cygwin installed.
 """
 
 from __future__ import annotations
@@ -174,13 +175,13 @@ def _posix(path: Path) -> str:
 def write_config(folder: Path) -> Path:
     """The configuration template with its table folder set to the downloaded tables."""
     template = folder / "config_template"
-    text = template.read_text(errors="ignore")
+    text = template.read_text(errors="ignore").replace("\r\n", "\n")
     table = _posix(folder / "table")
     text, n = _TABLE_LINE.subn(lambda m: m.group(1) + table, text)
     if n == 0:
         raise InstallError(f"{template} has no 'Table directory' line")
     out = folder / CONFIG_NAME
-    out.write_text(text)
+    out.write_text(text, newline="\n")  # PRIDE's Fortran programs misread CRLF lines
     return out
 
 
@@ -188,9 +189,8 @@ def command_for(folder: Path) -> PrideCommand:
     """How to run the ``pdp3`` of a downloaded build."""
     pdp3 = folder / "bin" / "pdp3"
     if sys.platform == "win32":
-        bash = folder / "usr" / "bin" / "bash.exe"
-        return PrideCommand([str(bash), _posix(pdp3)], [str(folder / "bin"), str(folder / "usr" / "bin")],
-                            folder / CONFIG_NAME, "topolux")
+        bash = folder / "bin" / "bash.exe"
+        return PrideCommand([str(bash), _posix(pdp3)], [str(folder / "bin")], folder / CONFIG_NAME, "topolux")
     return PrideCommand([str(pdp3)], [str(folder / "bin")], folder / CONFIG_NAME, "topolux")
 
 

@@ -159,3 +159,16 @@ def test_cli_setup_and_doctor(tmp_path, monkeypatch, capsys):
     assert "downloaded by Topolux" in out and "PRIDE PPP-AR 3.2.14" in out
     assert cli_main(["setup", "pride", "--remove"]) == 0
     assert install.find_pride() is None
+
+
+def test_windows_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    cmd = install.command_for(tmp_path / "p")
+    assert cmd.prefix[0].endswith("bash.exe") and cmd.prefix[1].endswith("p/bin/pdp3") and "\\" not in cmd.prefix[1]
+    assert cmd.path == [str(tmp_path / "p" / "bin")] and cmd.config.name == install.CONFIG_NAME
+
+
+def test_config_has_unix_line_ends(tmp_path):
+    (tmp_path / "config_template").write_bytes(TEMPLATE.replace("\n", "\r\n").encode())
+    out = install.write_config(tmp_path)
+    assert b"\r" not in out.read_bytes() and f"= {tmp_path.as_posix()}/table".encode() in out.read_bytes()
