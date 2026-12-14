@@ -2,19 +2,26 @@
 
 A trainer turns the training views and the initial Gaussians into trained
 Gaussians in the same frame. The built-in ``gsplat`` trainer uses the gsplat
-library (Apache-2.0) and needs PyTorch with a CUDA GPU; install it with
-``pip install topolux[splat]``.
+library (Apache-2.0) and needs PyTorch with a CUDA GPU. Topolux installs
+both on first use into a Python of its own (:mod:`topolux.splat.install`);
+``pip install topolux[splat]`` puts them into the Python that runs Topolux
+instead.
 """
 
 from __future__ import annotations
 
 import logging
+import subprocess
+import tempfile
+import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import numpy as np
 
+from topolux.core import proc as procs
 from topolux.core.registry import SPLAT_BACKENDS
 from topolux.splat.gaussians import Gaussians
 from topolux.splat.views import View
@@ -46,119 +53,171 @@ class SplatBackend(Protocol):
               progress: Callable[[float, str], None] | None = None) -> Gaussians: ...
 
 
-def _ssim(torch, x, y, window: int = 11, sigma: float = 1.5):
-    """Mean structural similarity of two (1, 3, H, W) images in [0, 1]."""
-    g = torch.exp(-((torch.arange(window, device=x.device) - window // 2) ** 2) / (2 * sigma * sigma))
-    g = (g / g.sum()).to(x.dtype)
-    w = (g[:, None] * g[None, :]).expand(3, 1, window, window).contiguous()
-    conv = lambda a: torch.nn.functional.conv2d(a, w, padding=window // 2, groups=3)  # noqa: E731
-    mx, my = conv(x), conv(y)
-    sxx, syy, sxy = conv(x * x) - mx * mx, conv(y * y) - my * my, conv(x * y) - mx * my
-    c1, c2 = 0.01 ** 2, 0.03 ** 2
-    s = ((2 * mx * my + c1) * (2 * sxy + c2)) / ((mx * mx + my * my + c1) * (sxx + syy + c2))
-    return s.mean()
+def in_process() -> bool:
+    """True when PyTorch and gsplat are installed in the Python that runs Topolux."""
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("torch") is not None and importlib.util.find_spec("gsplat") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _arrays(views: list[View], init: Gaussians):
+    g = {"means": init.means, "scales": init.scales, "quats": init.quats, "opacities": init.opacities,
+         "sh0": init.sh0, "shN": init.shN}
+    return ([v.image for v in views], [v.mask for v in views], [v.K for v in views],
+            [v.viewmat for v in views], g)
+
+
+def _gaussians(out: dict) -> Gaussians:
+    return Gaussians(out["means"], out["scales"], out["quats"], out["opacities"], out["sh0"], out["shN"])
 
 
 @SPLAT_BACKENDS.register("gsplat")
 class GsplatTrainer:
-    """3D Gaussian Splatting with the gsplat CUDA rasterizer and its default densification."""
+    """3D Gaussian Splatting with the gsplat CUDA rasterizer and its default densification.
+
+    Runs in this Python when PyTorch and gsplat are installed here
+    (``pip install topolux[splat]``); otherwise in the Python that Topolux
+    installs for splatting on first use (:mod:`topolux.splat.install`).
+    """
 
     name = "gsplat"
 
-    def train(self, views, init, opt, progress=None):  # pragma: no cover - needs a CUDA GPU
-        try:
-            import torch
-            from gsplat import rasterization
-            from gsplat.strategy import DefaultStrategy
-        except ImportError as exc:
-            raise SplatError("the gsplat trainer needs PyTorch and gsplat: pip install topolux[splat]") from exc
-        if opt.device.startswith("cuda") and not torch.cuda.is_available():
-            raise SplatError("the gsplat trainer needs a CUDA GPU; none is available")
+    def train(self, views, init, opt, progress=None):
         if not views:
             raise SplatError("no training views")
-        dev = torch.device(opt.device)
-        torch.manual_seed(opt.seed)
-        rng = np.random.default_rng(opt.seed)
-        t = lambda a: torch.tensor(np.asarray(a), dtype=torch.float32, device=dev)  # noqa: E731
-        k = (opt.sh_degree + 1) ** 2 - 1
-        shn = np.zeros((len(init), k, 3))
-        m = min(k, init.shN.shape[1])
-        shn[:, :m] = init.shN[:, :m]
-        s = opt.scene_scale
-        lrs = {"means": 1.6e-4 * s, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2, "sh0": 2.5e-3,
-               "shN": 2.5e-3 / 20}
-        values = {"means": init.means, "scales": init.scales, "quats": init.quats, "opacities": init.opacities,
-                  "sh0": init.sh0, "shN": shn}
-        params = torch.nn.ParameterDict({n: torch.nn.Parameter(t(v)) for n, v in values.items()})
-        optimizers = {n: torch.optim.Adam([{"params": params[n], "lr": lr, "name": n}], eps=1e-15)
-                      for n, lr in lrs.items()}
-        sched = torch.optim.lr_scheduler.ExponentialLR(optimizers["means"], gamma=0.01 ** (1.0 / opt.iterations))
-        strategy = DefaultStrategy(verbose=False, refine_stop_iter=max(opt.iterations // 2, 600),
-                                   reset_every=3000 if opt.iterations > 6000 else opt.iterations + 1)
-        strategy.check_sanity(params, optimizers)
-        state = strategy.initialize_state(scene_scale=s)
-        # views stay on the CPU as uint8 and go to the GPU one at a time
-        imgs = [torch.from_numpy(v.image) for v in views]
-        masks = [torch.from_numpy(v.mask) for v in views]
-        Ks = [t(v.K) for v in views]
-        vms = [t(v.viewmat) for v in views]
-        order = rng.permutation(len(views))
-        last = 0.0
-        for step in range(opt.iterations):
-            i = int(order[step % len(views)])
-            if step % len(views) == len(views) - 1:
-                order = rng.permutation(len(views))
-            gt = imgs[i].to(dev, non_blocking=True).float() / 255.0
-            mask = masks[i].to(dev, non_blocking=True)[..., None].float()
-            h, w = gt.shape[:2]
-            colors = torch.cat([params["sh0"], params["shN"]], 1)
-            sh = min(step // opt.sh_degree_interval, opt.sh_degree)
-            renders, _, info = rasterization(
-                means=params["means"], quats=params["quats"], scales=torch.exp(params["scales"]),
-                opacities=torch.sigmoid(params["opacities"]), colors=colors, viewmats=vms[i][None],
-                Ks=Ks[i][None], width=w, height=h, sh_degree=sh, packed=False)
-            img = renders[0].clamp(0, 1) * mask
-            gt = gt * mask
-            l1 = (img - gt).abs().mean()
-            loss = (1 - opt.ssim_weight) * l1
-            if opt.ssim_weight > 0:
-                ssim = _ssim(torch, img.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None])
-                loss = loss + opt.ssim_weight * (1 - ssim)
-            if opt.densify:
-                strategy.step_pre_backward(params, optimizers, state, step, info)
-            loss.backward()
-            if opt.densify:
-                strategy.step_post_backward(params, optimizers, state, step, info, packed=False)
-            for o in optimizers.values():
-                o.step()
-                o.zero_grad(set_to_none=True)
-            sched.step()
-            last = float(loss.detach())
-            if progress and (step % 100 == 0 or step == opt.iterations - 1):
-                progress((step + 1) / opt.iterations, f"step {step + 1}/{opt.iterations}, "
-                                                      f"{len(params['means'])} Gaussians, loss {last:.4f}")
-        log.info("gsplat: %d Gaussians, final loss %.4f", len(params["means"]), last)
-        out = {n: p.detach().cpu().numpy().astype(np.float64) for n, p in params.items()}
-        q = out["quats"]
-        q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
-        return Gaussians(out["means"], out["scales"], q, out["opacities"], out["sh0"], out["shN"])
+        if in_process():
+            return self._train_here(views, init, opt, progress)  # pragma: no cover - needs a CUDA GPU
+        return self._train_in_runtime(views, init, opt, progress)
+
+    def _train_here(self, views, init, opt, progress):  # pragma: no cover - needs a CUDA GPU
+        from topolux.splat import gsplat_train
+
+        images, masks, Ks, vms, g = _arrays(views, init)
+        try:
+            out = gsplat_train.train(images, masks, Ks, vms, g, asdict(opt), progress)
+        except gsplat_train.TrainError as exc:
+            raise SplatError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            msg = gsplat_train.explain(exc)
+            if msg is None:
+                raise
+            raise SplatError(msg) from exc
+        log.info("gsplat: %d Gaussians, final loss %.4f", len(out["means"]), float(out["loss"]))
+        return _gaussians(out)
+
+    def _train_in_runtime(self, views, init, opt, progress, popen=None):
+        from topolux.sfm.install import InstallError
+        from topolux.splat import gsplat_train, install
+
+        def status(msg: str) -> None:
+            log.info("%s", msg)
+            if progress:
+                progress(0.0, msg)
+
+        def downloaded(done: int, total: int | None) -> None:
+            if progress and total:
+                progress(0.0, f"downloading for Gaussian splatting: {done / 1e6:.0f} of {total / 1e6:.0f} MB")
+
+        try:
+            rt = install.ensure_runtime(progress=downloaded, status=status)
+            script = install.trainer_script()
+        except InstallError as exc:
+            raise SplatError(str(exc)) from exc
+        images, masks, Ks, vms, g = _arrays(views, init)
+        with tempfile.TemporaryDirectory(prefix="topolux-splat-") as tmp:
+            job, result = Path(tmp) / "job.npz", Path(tmp) / "result.npz"
+            gsplat_train.write_job(job, images, masks, Ks, vms, g, asdict(opt))
+            args = [str(rt.python), "-I", str(script), str(job), str(result)]
+            log.info("training in the splatting Python: %s", rt.describe())
+            code, error, tail = run_trainer(args, progress, popen)
+            if code != 0 or not result.is_file():
+                if error:
+                    raise SplatError(error)
+                raise SplatError(f"the splatting trainer stopped (exit {code}):\n" + "\n".join(tail))
+            with np.load(result, allow_pickle=False) as z:
+                out = {k: z[k] for k in z.files}
+        log.info("gsplat: %d Gaussians, final loss %.4f", len(out["means"]), float(out.get("loss", np.nan)))
+        return _gaussians(out)
+
+
+def run_trainer(args: list[str], progress=None, popen=None) -> tuple[int, str, list[str]]:
+    """Run the trainer script; passes its ``@progress`` lines on. Returns (exit code, error message, last lines)."""
+    popen = popen or procs.popen
+    proc = popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                 errors="replace", bufsize=1)
+    state = {"frac": 0.0, "msg": "starting PyTorch", "error": "", "tail": []}
+    lock = threading.Lock()
+
+    def read():
+        for line in proc.stdout:
+            line = line.rstrip()
+            with lock:
+                if line.startswith("@progress "):
+                    parts = line.split(" ", 2)
+                    try:
+                        state["frac"] = float(parts[1])
+                    except (IndexError, ValueError):
+                        pass
+                    state["msg"] = parts[2] if len(parts) > 2 else ""
+                elif line.startswith("@error "):
+                    state["error"] = line[7:]
+                elif line:
+                    state["tail"] = (state["tail"] + [line])[-20:]
+                    log.debug("trainer: %s", line)
+
+    reader = threading.Thread(target=read, name="splat-trainer", daemon=True)
+    reader.start()
+    try:
+        while True:
+            try:
+                code = proc.wait(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if progress:
+                with lock:
+                    f, msg = state["frac"], state["msg"]
+                progress(f, msg)  # raises Cancelled after a cancel request
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    reader.join(5)
+    return code, state["error"], state["tail"]
 
 
 def available() -> tuple[bool, str]:
-    """Whether the gsplat trainer can run here, and why not."""
-    try:
-        import torch  # noqa: F401
-    except ImportError:
-        return False, "PyTorch not installed"
-    try:
-        import gsplat  # noqa: F401
-    except ImportError:
-        return False, "gsplat not installed"
-    import torch
+    """Whether the gsplat trainer can run here, and how (or why not)."""
+    from topolux.sfm.install import InstallError
+    from topolux.splat import install
 
-    if not torch.cuda.is_available():
-        return False, "no CUDA GPU"
-    return True, f"gsplat {getattr(gsplat, '__version__', '')} on {torch.cuda.get_device_name(0)}"
+    if in_process():
+        try:
+            import gsplat
+            import torch
+        except Exception as exc:  # noqa: BLE001
+            return False, f"PyTorch or gsplat does not load: {exc}"
+        if not torch.cuda.is_available():
+            return False, "no CUDA GPU for the PyTorch in this Python"
+        return True, f"gsplat {getattr(gsplat, '__version__', '')} on {torch.cuda.get_device_name(0)}"
+    try:
+        install.trainer_script()
+    except InstallError as exc:
+        return False, str(exc)
+    rt = install.find_runtime()
+    if rt is not None:
+        return True, f"{rt.describe()} in {rt.record['folder']}"
+    if install.platform_tag() is None:
+        return False, install.manual_hint()
+    try:
+        gpu = install.check_gpu()
+    except InstallError as exc:
+        return False, str(exc)
+    return False, (f"installs itself on first use for {gpu} ({install.SIZE_NOTE}); "
+                   "to install it now: topolux setup splat")
 
 
 def warn_if_large(views: list[View], limit_gb: float = 8.0) -> None:

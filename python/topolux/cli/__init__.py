@@ -39,7 +39,7 @@ def cmd_init(a) -> int:
 
 
 def cmd_frames(a) -> int:
-    from topolux.closerange.video import VideoError, extract_keyframes
+    from topolux.closerange.video import VideoError, extract_keyframes, safe_stem
     from topolux.core.config import VideoSection
 
     try:
@@ -49,7 +49,7 @@ def cmd_frames(a) -> int:
         print(exc, file=sys.stderr)
         return 2
     for v in a.videos:
-        out = Path(a.output) / f"video_{Path(v).stem}" if len(a.videos) > 1 else Path(a.output)
+        out = Path(a.output) / f"video_{safe_stem(v)}" if len(a.videos) > 1 else Path(a.output)
         try:
             r = extract_keyframes(Path(v), out, vs)
         except VideoError as exc:
@@ -145,7 +145,7 @@ def cmd_doctor(a) -> int:
     from topolux.splat.engines import available
 
     can, why = available()
-    print(f"gsplat     {why if can else 'not usable: ' + why} (optional; Gaussian splatting, [splat])")
+    print(f"gsplat     {why if can else 'not ready: ' + why} (for Gaussian splatting)")
     return 0 if ok else 1
 
 
@@ -212,6 +212,8 @@ def _doctor_pride() -> None:
 def cmd_setup(a) -> int:
     if a.what == "pride":
         return _setup_pride(a)
+    if a.what == "splat":
+        return _setup_splat(a)
     from topolux.sfm import install, locate
 
     if a.remove:
@@ -254,6 +256,35 @@ def _setup_pride(a) -> int:
         print(f"PRIDE PPP-AR could not be installed: {exc}", file=sys.stderr)
         return 1
     print(f"PRIDE PPP-AR {rec['version']} is ready: {rec['folder']}")
+    return 0
+
+
+def _setup_splat(a) -> int:
+    from topolux.sfm.install import InstallError
+    from topolux.splat import install
+    from topolux.splat.engines import in_process
+
+    if a.remove:
+        print("removed the splatting Python of Topolux" if install.remove_runtime() else "nothing to remove")
+        return 0
+    if in_process() and not a.force:
+        print("PyTorch and gsplat are installed in this Python; use --force to install Topolux's own copy anyway")
+        return 0
+    rt = install.find_runtime()
+    if rt is not None and not a.force:
+        print(f"Gaussian splatting is ready: {rt.describe()} in {rt.record['folder']}")
+        return 0
+    bar = _ProgressBar("download")
+
+    def status(msg: str) -> None:
+        print(msg, file=sys.stderr, flush=True)
+
+    try:
+        rec = install.install_runtime(progress=bar, status=status, force=a.force)
+    except InstallError as exc:
+        print(f"Gaussian splatting could not be set up: {exc}", file=sys.stderr)
+        return 1
+    print(f"Gaussian splatting is ready: {rec['check'] or rec['folder']} ({rec['gpu']})")
     return 0
 
 
@@ -487,12 +518,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--colmap", default="colmap", help="COLMAP program or folder to check (default: search)")
     s.set_defaults(func=cmd_doctor)
 
-    s = sub.add_parser("setup", help="download COLMAP (Windows) or PRIDE PPP-AR, or show how to get them")
-    s.add_argument("what", nargs="?", default="colmap", choices=["colmap", "pride"])
+    s = sub.add_parser("setup", help="download COLMAP (Windows), PRIDE PPP-AR or PyTorch and gsplat for "
+                                     "Gaussian splatting, or show how to get them")
+    s.add_argument("what", nargs="?", default="colmap", choices=["colmap", "pride", "splat"])
     s.add_argument("--cuda", choices=["auto", "yes", "no"], default="auto",
                    help="CUDA build: auto picks it when an NVIDIA GPU is present")
     s.add_argument("--version", help="COLMAP release, for example 4.2.1 (default: the newest)")
-    s.add_argument("--force", action="store_true", help="download even when a COLMAP is already found")
+    s.add_argument("--force", action="store_true", help="download even when one is already found")
     s.add_argument("--remove", action="store_true", help="delete the copy that Topolux downloaded")
     s.add_argument("--colmap", default="colmap", help=argparse.SUPPRESS)
     s.set_defaults(func=cmd_setup)

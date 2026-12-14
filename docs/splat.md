@@ -14,15 +14,24 @@ iterations = 7000   # 30000 for the best quality
 ## Requirements
 
 The built-in trainer uses [gsplat](https://github.com/nerfstudio-project/gsplat)
-(Apache-2.0) and needs PyTorch with a CUDA GPU:
+(Apache-2.0) and needs PyTorch with an NVIDIA GPU. Nothing has to be set up:
+on Windows and Linux (x86-64) the first project with splatting turned on
+downloads a Python of its own into the Topolux data folder, with PyTorch 2.4.1
+(CUDA 12.4) and gsplat 1.5.3 (about 3 GB to download, 6 GB on disk), and trains
+there as a separate program. The NVIDIA driver must be 527.41 or newer on
+Windows, 525.60.13 or newer on Linux.
 
 ```bash
-pip install "topolux[splat]"
-topolux doctor     # the gsplat line says whether it can run
+topolux setup splat            # download it ahead of time
+topolux setup splat --remove   # delete it
+topolux doctor                 # the gsplat line says whether it can run
 ```
 
-Install the PyTorch build that matches your CUDA version first if pip picks
-the wrong one. Other trainers can be added as plugins in the
+When PyTorch and gsplat are already installed in the Python that runs
+Topolux (`pip install "topolux[splat]"`), they are used instead, which is the
+way on macOS and other platforms. `TOPOLUX_NO_DOWNLOAD=1` stops the download.
+If the GPU runs out of memory, lower `image_scale`, `max_points` or
+`max_images`. Other trainers can be added as plugins in the
 `topolux.splat` entry-point group (see [Plugins](plugins.md)); a trainer
 gets the views and the starting Gaussians and returns trained ones.
 

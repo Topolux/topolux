@@ -17,6 +17,7 @@ ICONS = ROOT / "build" / "icons"
 datas, binaries, hidden = [], [], []
 datas += collect_data_files("topolux", excludes=["**/__pycache__/**"])
 datas += copy_metadata("topolux")  # the stage and plugin entry points live in the metadata
+datas += [(str(ROOT / "python" / "topolux" / "splat" / "gsplat_train.py"), "topolux/splat")]  # run by the splatting Python
 hidden += collect_submodules("topolux", filter=lambda m: ".splat.engines" not in m)
 # pi-heif (HEIC photos) has no PyInstaller hook; OpenCV and rawpy have their own
 for pkg in ("pycolmap", "pyproj", "pi_heif"):

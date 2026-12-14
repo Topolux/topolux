@@ -46,7 +46,7 @@ def read_images_txt(path):
         q = np.array(head[1:5], float)
         t = np.array(head[5:8], float)
         cid = int(head[8])
-        name = " ".join(head[9:])
+        name = raw[i].split(maxsplit=9)[9]  # the name may hold spaces
         vals = np.array(pts_line.split(), float) if pts_line.strip() else np.zeros(0)
         vals = vals.reshape(-1, 3)
         obs = Observations(vals[:, :2].copy(), vals[:, 2].astype(np.int64))

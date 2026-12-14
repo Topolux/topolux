@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import logging
 
-from topolux.closerange.video import VideoError, extract_keyframes, frames_folder, project_videos
+from topolux.closerange.video import (
+    VideoError,
+    extract_keyframes,
+    frames_folder,
+    project_videos,
+    safe_stem,
+)
 from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import STAGES
 from topolux.stages._util import file_signature, write_json
@@ -15,7 +21,7 @@ log = logging.getLogger(__name__)
 @STAGES.register("frames")
 class FramesStage(BaseStage):
     name = "frames"
-    version = "1"
+    version = "2"
     provides = ("frames",)
     config_sections = ("video",)
 
@@ -28,7 +34,7 @@ class FramesStage(BaseStage):
     def run(self, ctx):
         cfg = ctx.config
         videos = project_videos(cfg)
-        stems = [v.stem for v in videos]
+        stems = [safe_stem(v).lower() for v in videos]
         if len(set(stems)) != len(stems):
             raise PipelineError("two videos have the same file name; rename one so their frames do not mix")
         rows = []

@@ -44,7 +44,7 @@ attached to each [release](https://github.com/Topolux/topolux/releases).
 They include the compiled core with OpenMP.
 
 ```
-pip install "topolux-1.9.0-cp312-cp312-win_amd64.whl[geo,gui]"
+pip install "topolux-1.9.1-cp312-cp312-win_amd64.whl[geo,gui]"
 ```
 
 Extras:
@@ -108,6 +108,12 @@ with CUDA from the distribution or conda-forge (`apt install colmap`,
 [GNSS processing](gnss.md)) downloads itself the same way the first time a
 project needs it, on Linux, macOS (Apple silicon) and Windows:
 `topolux setup pride` does it ahead of time.
+
+**Gaussian splatting** ([details](splat.md)) needs PyTorch and gsplat with an
+NVIDIA GPU. On Windows and Linux (x86-64) the first project with splatting
+turned on downloads a Python of its own with them into the Topolux data folder
+(about 3 GB to download, 6 GB on disk): `topolux setup splat` does it ahead of
+time, `topolux setup splat --remove` deletes it.
 
 Dense matching (PatchMatch stereo) needs a COLMAP build with CUDA and an
 NVIDIA GPU. Without one the DSM is made from the tie points, which is fine

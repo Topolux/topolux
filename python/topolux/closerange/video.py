@@ -321,7 +321,7 @@ def save_frames(path: Path, indices: list[int], fps: float, folder: Path, exif: 
                 s = max_size / max(im.size)
                 im = im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.LANCZOS)
             t = idx / fps if fps else float(idx)
-            dst = folder / f"{path.stem}_{int(round(t * 1000)):08d}.jpg"
+            dst = folder / f"{safe_stem(path)}_{int(round(t * 1000)):08d}.jpg"
             im.save(dst, "JPEG", quality=quality, exif=exif)
             out.append(dst)
             if progress:
@@ -377,9 +377,20 @@ def extract_keyframes(path: Path, folder: Path, cfg, progress=None) -> FramesRes
     return FramesResult(folder, files, times, info, focal, src)
 
 
+def safe_stem(video: Path | str) -> str:
+    """File name of ``video`` without its extension, made safe for key frame names.
+
+    Spaces and other separators become ``_``, because COLMAP's pair lists
+    separate image names by spaces (``WhatsApp Video 2026-12-14 at 17.19.17``
+    becomes ``WhatsApp_Video_2026-12-14_at_17.19.17``).
+    """
+    stem = re.sub(r"[^\w.\-]+", "_", Path(video).stem, flags=re.UNICODE).strip("_.")
+    return stem or "video"
+
+
 def frames_folder(cfg, video: Path) -> Path:
     """Folder under ``project.images`` that receives the key frames of ``video``."""
-    return cfg.image_dir / f"video_{Path(video).stem}"
+    return cfg.image_dir / f"video_{safe_stem(video)}"
 
 
 def project_videos(cfg) -> list[Path]:

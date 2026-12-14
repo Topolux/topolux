@@ -424,3 +424,18 @@ def test_cli_closerange(tmp_path, capsys):
     v = _pan_video(tmp_path / "pan.mp4", frames=60)
     assert main(["frames", str(v), "-o", str(tmp_path / "f"), "--max-frames", "4"]) == 0
     assert len(list((tmp_path / "f").glob("*.jpg"))) == 4 and "key frames" in capsys.readouterr().out
+
+
+def test_video_frame_names_have_no_spaces(tmp_path):
+    from types import SimpleNamespace
+
+    from topolux.closerange.video import extract_keyframes, frames_folder, safe_stem
+    from topolux.core.config import VideoSection
+
+    assert safe_stem("WhatsApp Video 2026-12-14 at 17.19.17.mp4") == "WhatsApp_Video_2026-12-14_at_17.19.17"
+    assert safe_stem("çay bahçesi (2).MOV") == "çay_bahçesi_2" and safe_stem(" .mp4") == "video"
+    v = _pan_video(tmp_path / "WhatsApp Video 2026-12-14 at 17.19.17.mp4")
+    folder = frames_folder(SimpleNamespace(image_dir=tmp_path / "images"), v)
+    assert folder.name == "video_WhatsApp_Video_2026-12-14_at_17.19.17"
+    r = extract_keyframes(v, folder, VideoSection(advance=0.2))
+    assert r.files and all(" " not in f.name and f.name.startswith("WhatsApp_Video_") for f in r.files)
