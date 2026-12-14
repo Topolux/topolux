@@ -39,6 +39,9 @@ class BundleProblem:
     center_sigma: np.ndarray | None = None  # (N, 3)
     point_prior: np.ndarray | None = None   # (P, 3)
     point_sigma: np.ndarray | None = None   # (P, 3)
+    # Offset of the GNSS antenna from the camera centre in the camera frame
+    # (m). Centre priors then constrain the antenna A = C + R^T L.
+    lever_arm: np.ndarray | None = None     # (N, 3)
 
     def __post_init__(self):
         f64 = lambda a, shape: np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(shape))  # noqa: E731
@@ -65,16 +68,24 @@ class BundleProblem:
         self.center_sigma = nan(self.center_sigma, (N, 3))
         self.point_prior = nan(self.point_prior, (P, 3))
         self.point_sigma = nan(self.point_sigma, (P, 3))
+        self.lever_arm = f64(np.zeros((N, 3)) if self.lever_arm is None else np.broadcast_to(self.lever_arm, (N, 3)),
+                             (N, 3))
 
     @property
     def sizes(self) -> tuple[int, int, int, int]:
         return len(self.R), len(self.intr), len(self.X), len(self.obs_pose)
 
     def copy(self) -> "BundleProblem":
-        return replace(self, R=self.R.copy(), t=self.t.copy(), intr=self.intr.copy(), X=self.X.copy())
+        from dataclasses import fields
+
+        return replace(self, **{f.name: getattr(self, f.name).copy() for f in fields(self)})
 
     def centers(self) -> np.ndarray:
         return -np.einsum("nji,nj->ni", self.R, self.t)
+
+    def antennas(self) -> np.ndarray:
+        """Positions the centre priors refer to: the camera centres moved by the lever arm."""
+        return -np.einsum("nji,nj->ni", self.R, self.t - self.lever_arm)
 
 
 @dataclass
@@ -111,7 +122,7 @@ def solve(problem: BundleProblem, options: BundleOptions | None = None, native: 
 
         s = _core.bundle_adjust(
             p.R, p.t, p.intr, p.pose_cam, p.pose_free, p.intr_free, p.X, p.point_free,
-            p.obs_pose, p.obs_point, p.obs_uv, p.obs_sigma, p.center_prior, p.center_sigma,
+            p.obs_pose, p.obs_point, p.obs_uv, p.obs_sigma, p.center_prior, p.center_sigma, p.lever_arm,
             p.point_prior, p.point_sigma, options.max_iterations, options.huber, options.function_tolerance,
             options.parameter_tolerance, options.dense_max_dim, options.pcg_max_iterations, options.pcg_tolerance,
         )

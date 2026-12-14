@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.8.0
+
+RTK/PPK camera positions with an antenna offset and a timing offset.
+
+- Antenna offset (`positions.lever_arm`): positions that belong to a GNSS
+  antenna away from the camera are compared with the antenna, not the camera
+  centre, in the bundle adjustment, the outlier check and the report. The
+  offset is given in the camera frame and turns with the camera, as on
+  fixed-wing PPK aircraft.
+- Timing and antenna offsets can be solved in the adjustment
+  (`positions.estimate_time_offset`, `positions.estimate_lever_arm`). The
+  cameras are first oriented without the positions' systematic errors (by the
+  GCPs, or by the tie points under loosely weighted positions), then the
+  offsets are fitted to what remains and the positions corrected. Offsets
+  that the block cannot separate from the camera calibration or from each
+  other keep their set values, and the report says why.
+- Project page: a **Camera positions** card to choose where the positions
+  come from, pick an RTK/PPK positions file and its coordinate system, enter
+  the antenna offset and switch on the offset search.
+- The HTML report and `accuracy.json` give the antenna offset used and the
+  offsets found with their sigma.
+- Lists of numbers in the settings form (such as the antenna offset).
+- Python: `BundleProblem.lever_arm` and `BundleProblem.antennas()`,
+  `topolux.ba.offsets` (`prior_velocities`, `fit_offsets`). The compiled
+  `bundle_adjust` takes the lever arm after the centre priors.
+- `BundleProblem.copy()` copies every array, so a copy never changes the
+  original's observations.
+
 ## 1.7.0
 
 Marking ground control and check points in the desktop interface.

@@ -156,7 +156,7 @@ def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
                 spec.kind = "str"
             elif isinstance(tp, type) and issubclass(tp, Path):
                 spec.kind, spec.folder = "path", (sec, name) in FOLDER_FIELDS
-            elif typing.get_origin(tp) is list and typing.get_args(tp) in ((str,), (Path,)):
+            elif typing.get_origin(tp) is list and typing.get_args(tp) in ((str,), (Path,), (float,)):
                 spec.kind = "list"
             specs.append(spec)
         out[sec] = specs
@@ -192,7 +192,7 @@ def to_text(spec: FieldSpec, value) -> str:
     if value is None:
         return ""
     if spec.kind == "list":
-        return ", ".join(value)
+        return ", ".join(map(str, value))
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, Path):

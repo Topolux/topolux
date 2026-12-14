@@ -86,6 +86,13 @@ code { font-size:13px; }
 {% endif %}
 {%- endmacro %}
 {{ stats_table('Camera positions (inliers)', georef.get('camera_positions')) }}
+{% set pos = georef.get('positions') or {} %}{% set off = georef.get('offsets') or {} %}
+{% if (pos.get('lever_arm') and pos.lever_arm | select | list) or off %}
+<p>Antenna offset (camera frame, m): {{ (pos.get('lever_arm') or [0, 0, 0]) | map('num', 3) | join(', ') }}
+{%- if off.get('lever_arm_estimated') %} (found in the adjustment, ± {{ off.lever_arm_sigma | map('num', 3) | join(', ') }}){% endif %}.
+{%- if off.get('time_offset_estimated') %} Timing offset of the positions: {{ off.time_offset_s | num(3) }} s ± {{ off.time_offset_sigma_s | num(3) }} s.{% endif %}</p>
+{% for n in off.get('notes', []) %}<p class="muted">{{ n[:1] | upper }}{{ n[1:] }}.</p>{% endfor %}
+{% endif %}
 {{ stats_table('Ground control points', gcp) }}
 {{ stats_table('Check points (independent)', cp) }}
 

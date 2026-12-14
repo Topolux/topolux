@@ -11,6 +11,7 @@ from PySide6.QtCore import QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -33,6 +34,24 @@ from topolux.gui.settings import SettingsPanel
 from topolux.gui.widgets import Card, Chip, ChoiceButton, StatCard, Switch, button, label
 
 _pool = ThreadPoolExecutor(1, thread_name_prefix="topolux-scan")
+
+POSITION_SOURCES = [("exif", "From the photos (GPS or RTK)"), ("file", "From a file (RTK/PPK)"),
+                    ("gnss", "Computed from raw GNSS data"), ("none", "Not used")]
+GEOGRAPHIC_3D = "EPSG:4979"
+
+
+def parse_lever_arm(text: str) -> list[float]:
+    """Three numbers separated by commas, semicolons or spaces; empty means no offset."""
+    parts = [p for p in text.replace(";", " ").replace(",", " ").split() if p]
+    if not parts:
+        return [0.0, 0.0, 0.0]
+    if len(parts) != 3:
+        raise ValueError(tr("Enter three numbers: x, y, z in metres"))
+    return [float(p) for p in parts]
+
+
+def lever_arm_text(values) -> str:
+    return "" if not any(values) else ", ".join(f"{v:g}" for v in values)
 
 
 def survey_project(cfg: Config) -> scan.SurveyScan:
@@ -231,7 +250,82 @@ class OverviewView(QWidget):
         form.setColumnStretch(1, 1)
         cc.add(form)
         lay.addWidget(cc)
+        # camera positions
+        pc = Card(tr("Camera positions"), tr("Precise RTK/PPK positions with their accuracies steady the model "
+                                             "and can replace most control points."))
+        pf = QGridLayout()
+        pf.setHorizontalSpacing(14)
+        pf.setVerticalSpacing(10)
+        pf.addWidget(label(tr("Positions")), 0, 0)
+        self.pos_source = QComboBox()
+        for key, text in POSITION_SOURCES:
+            self.pos_source.addItem(tr(text), key)
+        self.pos_source.activated.connect(
+            lambda i: self.edited.emit("positions.source", self.pos_source.itemData(i)))
+        pf.addWidget(self.pos_source, 0, 1)
+        self.pos_file_label = label(tr("Positions file"))
+        pf.addWidget(self.pos_file_label, 1, 0)
+        self.pos_file = PathRow(tr("CSV or TXT: photo, position, accuracy; or a trajectory with times"),
+                                tr("Position files (*.csv *.txt *.pos);;All files (*)"))
+        self.pos_file.edited.connect(lambda v: self.edited.emit("positions.file", v))
+        pf.addWidget(self.pos_file, 1, 1)
+        self.pos_crs_label = label(tr("System of the positions"))
+        pf.addWidget(self.pos_crs_label, 2, 0)
+        self.pos_crs = CrsPicker(title=tr("System of the positions"))
+        self.pos_crs.picked.connect(lambda v: self.edited.emit("positions.crs", v or GEOGRAPHIC_3D))
+        pf.addWidget(self.pos_crs, 2, 1)
+        self.lever_label = label(tr("Antenna offset (m)"))
+        pf.addWidget(self.lever_label, 3, 0)
+        self.lever = QLineEdit()
+        self.lever.setPlaceholderText(tr("x, y, z from the camera to the antenna; empty when the positions "
+                                         "refer to the camera"))
+        self.lever.editingFinished.connect(self._lever_typed)
+        pf.addWidget(self.lever, 3, 1)
+        self.lever_hint = label(tr("In the camera frame: x to the right of the image, y down the image, z along "
+                                   "the view. DJI RTK photos need no offset."), "muted", wrap=True)
+        pf.addWidget(self.lever_hint, 4, 1)
+        sw = QHBoxLayout()
+        self.est_time = Switch(tr("Find the timing offset"))
+        self.est_time.toggled.connect(lambda on: self.edited.emit("positions.estimate_time_offset", on))
+        sw.addWidget(self.est_time)
+        self.est_lever = Switch(tr("Find the antenna offset"))
+        self.est_lever.toggled.connect(lambda on: self.edited.emit("positions.estimate_lever_arm", on))
+        sw.addWidget(self.est_lever)
+        sw.addStretch(1)
+        pf.addLayout(sw, 5, 1)
+        pf.setColumnStretch(1, 1)
+        pc.add(pf)
+        lay.addWidget(pc)
         lay.addStretch(1)
+
+    def _lever_typed(self):
+        try:
+            v = parse_lever_arm(self.lever.text())
+        except ValueError as exc:
+            self.notes.setText(str(exc))
+            self.notes.show()
+            return
+        self.edited.emit("positions.lever_arm", v)
+
+    def _fill_positions(self, cfg: Config, lat, lon):
+        pos = cfg.positions
+        self.pos_source.setCurrentIndex(max(0, self.pos_source.findData(pos.source)))
+        is_file = pos.source == "file"
+        for w in (self.pos_file, self.pos_file_label, self.pos_crs, self.pos_crs_label):
+            w.setVisible(is_file)
+        self.pos_file.set(pos.file, cfg.base_dir)
+        items = [(GEOGRAPHIC_3D, tr("Latitude, longitude, ellipsoidal height (WGS 84)"))]
+        items += [(c, crs_describe(c)) for c, _ in crs_items(lat, lon) if c and c != GEOGRAPHIC_3D]
+        self.pos_crs.fill(items, pos.crs, lat, lon)
+        used = pos.source != "none"
+        for w in (self.lever, self.lever_label, self.lever_hint, self.est_time, self.est_lever):
+            w.setVisible(used)
+        if not self.lever.hasFocus():
+            self.lever.setText(lever_arm_text(pos.lever_arm))
+        for w, on in ((self.est_time, pos.estimate_time_offset), (self.est_lever, pos.estimate_lever_arm)):
+            w.blockSignals(True)
+            w.setChecked(on)
+            w.blockSignals(False)
 
     def set_config(self, cfg: Config, survey: scan.SurveyScan | None):
         self.name.setText(cfg.project.name)
@@ -269,6 +363,7 @@ class OverviewView(QWidget):
                               if lat is not None else "")
         self.gcp.set(cfg.control.file, cfg.base_dir)
         self.obs.set(cfg.control.observations, cfg.base_dir)
+        self._fill_positions(cfg, lat, lon)
         self._fill_survey(cfg, survey)
 
     def _fill_survey(self, cfg: Config, s: scan.SurveyScan | None):
@@ -432,6 +527,8 @@ class ProjectPage(QStackedWidget):
     def _edit(self, key, value):
         try:
             new = F.with_value(self.cfg, key, value)
+            if key == "positions.file" and value is not None and new.positions.source != "file":
+                new = F.with_value(new, "positions.source", "file")  # a chosen file is meant to be used
         except ValueError as exc:
             self.overview.notes.setText(str(exc))
             self.overview.notes.show()

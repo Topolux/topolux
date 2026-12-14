@@ -56,6 +56,49 @@ MRK files, with the offsets applied.
 Without `events`, the import stage matches images to the trajectory by
 their EXIF time; use `positions.time_offset_s` to correct the clock.
 
+## RTK/PPK camera positions
+
+Precise positions enter the bundle adjustment as weighted constraints, each
+with its own 1-sigma accuracy (from the file's `std_e`, `std_n`, `std_u`
+columns, the DJI RTK tags of the photos, or `positions.sigma_h` and
+`sigma_v`). Positions with a vertical sigma of 0.3 m or less are always used,
+also next to GCPs.
+
+A positions file holds either one row per photo (by name) or a trajectory
+(by time, for example an RTKLIB `.pos` file). In the desktop app, choose
+**From a file (RTK/PPK)** under **Camera positions** on the Project page.
+
+```toml
+[positions]
+source = "file"
+file = "ppk/camera_positions.csv"   # image, lat, lon, h, std_e, std_n, std_u
+crs = "EPSG:4979"
+lever_arm = [0.0, 0.0, -0.12]       # x, y, z from the camera to the antenna (m)
+estimate_time_offset = true
+```
+
+**Antenna offset (lever arm).** A position belongs to the antenna. When the
+antenna is not at the camera, set `lever_arm` to the offset from the camera
+centre to the antenna in the camera frame: x to the right of the image, y
+down the image, z along the view direction. The offset turns with the
+camera, so it suits cameras fixed to the airframe (most fixed-wing PPK
+aircraft). DJI RTK photo positions and MRK events with `apply_offsets`
+already refer to the camera: leave it at zero.
+
+**Finding the offsets.** `estimate_time_offset` solves a delay between the
+photo times and the positions: the positions are moved along the flight
+path by speed × delay. It needs photo times, and lines flown in both
+directions or GCPs. `estimate_lever_arm` solves the antenna offset and needs
+three or more measured GCPs. Over a nadir block the antenna offset moves the
+photos the way the principal point (across the view) and the focal length
+(along the view) do, so when these are refined the offset cannot be found
+and is kept at its set value: measure it on the aircraft. An offset along
+the flight direction also cannot be told from a timing offset when both are
+solved; it then keeps its set value. The adjustment report (`accuracy.json`,
+`offsets`) and the HTML report give the values found with their sigma, and
+notes on what could not be solved. Put the values in the project once they
+are stable across flights.
+
 ## Options
 
 | Key | Default | Meaning |

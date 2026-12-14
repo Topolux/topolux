@@ -104,6 +104,7 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
                                  CArray<const double, nb::shape<-1, 2>> obs_uv, CArray<const double, nb::ndim<1>> obs_sigma,
                                  CArray<const double, nb::shape<-1, 3>> center_prior,
                                  CArray<const double, nb::shape<-1, 3>> center_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> lever_arm,
                                  CArray<const double, nb::shape<-1, 3>> point_prior,
                                  CArray<const double, nb::shape<-1, 3>> point_sigma, int max_iterations, double huber,
                                  double function_tolerance, double parameter_tolerance, int dense_max_dim,
@@ -123,6 +124,7 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
   check_rows(obs_sigma, p.n_obs, "obs_sigma");
   check_rows(center_prior, p.n_poses, "center_prior");
   check_rows(center_sigma, p.n_poses, "center_sigma");
+  check_rows(lever_arm, p.n_poses, "lever_arm");
   check_rows(point_prior, p.n_points, "point_prior");
   check_rows(point_sigma, p.n_points, "point_sigma");
   for (int64_t i = 0; i < p.n_poses; ++i)
@@ -148,6 +150,7 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
   p.obs_sigma = obs_sigma.data();
   p.center_prior = center_prior.data();
   p.center_sigma = center_sigma.data();
+  p.lever_arm = lever_arm.data();
   p.point_prior = point_prior.data();
   p.point_sigma = point_sigma.data();
   topolux::BaOptions o;
@@ -336,7 +339,7 @@ NB_MODULE(_core, m) {
         "image"_a, "best"_a, "out"_a, "edge_margin"_a = 0.05);
   m.def("bundle_adjust", &py_bundle_adjust, "R"_a, "t"_a, "intr"_a, "pose_cam"_a, "pose_free"_a, "intr_free"_a,
         "X"_a, "point_free"_a, "obs_pose"_a, "obs_point"_a, "obs_uv"_a, "obs_sigma"_a, "center_prior"_a,
-        "center_sigma"_a, "point_prior"_a, "point_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
+        "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
         "function_tolerance"_a = 1e-7, "parameter_tolerance"_a = 1e-9, "dense_max_dim"_a = 1500,
         "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6);
   m.def("ortho_accumulate", &ortho_accumulate_impl<uint8_t>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
