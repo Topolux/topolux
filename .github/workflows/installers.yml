@@ -3,7 +3,8 @@ name: Installers
 # Builds the ready-to-run packages that need no Python: a setup program for
 # Windows, a tar.gz with an install script for Linux and a disk image for macOS.
 # Each one is tried before it is kept: version, doctor, the window, and a small
-# sample project from photos to outputs. On a v* tag they go on the release.
+# sample project from photos to outputs. On a v* tag each platform puts its
+# own package on the release as soon as it passes, without waiting for the others.
 
 on:
   push:
@@ -19,11 +20,18 @@ on:
       - "python/topolux/splat/**"
       - ".github/workflows/installers.yml"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Build this release tag again and put its files on the release (for example v1.9.2)"
+        required: false
+        default: ""
 
 jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -38,10 +46,13 @@ jobs:
       run:
         shell: bash
     env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
       TOPOLUX_NO_DOWNLOAD: "1"
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -92,7 +103,7 @@ jobs:
         # The runners have no GPU, so the GPU check is skipped: this tries the real
         # download of the Python, PyTorch and gsplat, and that the bundled trainer
         # starts and stops with the clear no-GPU message.
-        if: runner.os != 'macOS' && !startsWith(github.ref, 'refs/tags/')
+        if: runner.os != 'macOS' && env.RELEASE_TAG == ''
         env:
           TOPOLUX_HOME: ${{ runner.temp }}/splat-home
           TOPOLUX_SPLAT_SKIP_GPU_CHECK: "1"
@@ -156,23 +167,16 @@ jobs:
             dist/Topolux-*.dmg
           if-no-files-found: error
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: installers
-          merge-multiple: true
       - name: Attach to the GitHub release
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp packaging/linux/install.sh installers/install.sh
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file /dev/null
-          gh release upload "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --clobber
+          shopt -s nullglob
+          files=(dist/Topolux-*-Setup.exe dist/Topolux-*.tar.gz dist/Topolux-*.dmg)
+          if [ "$RUNNER_OS" = "Linux" ]; then files+=(packaging/linux/install.sh); fi
+          case "$RELEASE_TAG" in v[0-9]*) ;; *) echo "::error::not a release tag: $RELEASE_TAG"; exit 1 ;; esac
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes "" --verify-tag \
+            || gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null  # another job made it just now
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber

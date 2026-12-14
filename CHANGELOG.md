@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Release files no longer wait for every platform. Each build (the one-click
+  installers, the Python wheels and the PRIDE PPP-AR tools) puts its own files
+  on the GitHub release as soon as they pass their tests, so a platform that is
+  late or cancelled (GitHub sometimes has no macOS machine free) does not hold
+  back the Windows and Linux downloads. The files of a released tag can also be
+  built and attached again by hand, with the tag as the input of the workflow.
+
 ## 1.9.2
 
 A missing module for Gaussian splatting, and Python wheels for Windows again.
