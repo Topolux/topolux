@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QSlider, QStackedLayout, QVBoxLayout, QWidget
 
@@ -82,10 +82,20 @@ def render(xyz: np.ndarray, rgb: np.ndarray, cam: np.ndarray, target: np.ndarray
 
 
 class PointView(QWidget):
-    """Orbit (left drag), pan (right or middle drag), zoom (wheel), reset (double click)."""
+    """Orbit (left drag), pan (right or middle drag), zoom (wheel), reset (double click).
+
+    With ``measuring`` on, a click without dragging picks the point under the
+    cursor (``picked``); the picks are joined by a line.
+    """
+
+    picked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.measuring = False
+        self.picks: list[np.ndarray] = []
+        self._depth = None
+        self._press = None
         self.setMouseTracking(False)
         self.setMinimumSize(320, 240)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -159,6 +169,43 @@ class PointView(QWidget):
         self._moving = False
         self.update_view()
 
+    def _basis(self):
+        cam = self.camera()
+        f = self.target - cam
+        f = f / np.linalg.norm(f)
+        r = np.cross(f, [0, 0, 1.0])
+        if np.linalg.norm(r) < 1e-6:
+            r = np.array([1.0, 0.0, 0.0])
+        r /= np.linalg.norm(r)
+        return cam, r, np.cross(r, f), f
+
+    def pick(self, px: float, py: float, radius: int = 5) -> np.ndarray | None:
+        """The point drawn nearest to the pixel (px, py), within ``radius`` pixels; None over the background."""
+        d = self._depth
+        if d is None or d.shape != (max(self.height(), 2), max(self.width(), 2)):
+            return None
+        h, w = d.shape
+        x, y = int(round(px)), int(round(py))
+        if not (0 <= x < w and 0 <= y < h):
+            return None
+        y0, y1, x0, x1 = max(0, y - radius), min(h, y + radius + 1), max(0, x - radius), min(w, x + radius + 1)
+        win = d[y0:y1, x0:x1]
+        if not np.isfinite(win).any():
+            return None
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        dist = np.where(np.isfinite(win), (yy - y) ** 2 + (xx - x) ** 2, np.inf)
+        k = np.unravel_index(np.argmin(dist), dist.shape)
+        z = float(win[k])
+        sx, sy = xx[k], yy[k]
+        focal = (h / 2) / math.tan(math.radians(50.0) / 2)
+        cam, r, u, f = self._basis()
+        return cam + r * ((sx - w / 2) * z / focal) + u * ((h / 2 - sy) * z / focal) + f * z
+
+    def clear_picks(self):
+        self.picks = []
+        self.picked.emit()
+        self.update()
+
     def _project(self, pts: np.ndarray):
         cam = self.camera()
         f = self.target - cam
@@ -191,9 +238,27 @@ class PointView(QWidget):
             for xi, yi, o in zip(x, y, ok):
                 if o:
                     p.drawEllipse(QPointF(xi, yi), 3.2, 3.2)
+        if self.picks:
+            x, y, ok = self._project(np.asarray(self.picks, float))
+            p.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(QColor(theme.colors().warn), 2)
+            p.setPen(pen)
+            for i in range(1, len(self.picks)):
+                if ok[i - 1] and ok[i]:
+                    p.drawLine(QPointF(x[i - 1], y[i - 1]), QPointF(x[i], y[i]))
+                    d = float(np.linalg.norm(self.picks[i] - self.picks[i - 1]))
+                    p.setPen(QColor("white"))
+                    p.drawText(QPointF((x[i - 1] + x[i]) / 2 + 6, (y[i - 1] + y[i]) / 2 - 6), f"{d:.3f} m")
+                    p.setPen(pen)
+            p.setBrush(QColor(theme.colors().warn))
+            p.setPen(QPen(QColor(20, 20, 20), 1))
+            for xi, yi, o in zip(x, y, ok):
+                if o:
+                    p.drawEllipse(QPointF(xi, yi), 4.5, 4.5)
         p.setPen(QColor(255, 255, 255, 140))
-        p.drawText(QRectF(12, self.height() - 26, self.width() - 24, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                   tr("Drag to orbit · right-drag to pan · wheel to zoom · double-click to reset"))
+        hint = (tr("Click points on the cloud to measure · drag to orbit · wheel to zoom") if self.measuring else
+                tr("Drag to orbit · right-drag to pan · wheel to zoom · double-click to reset"))
+        p.drawText(QRectF(12, self.height() - 26, self.width() - 24, 20), Qt.AlignLeft | Qt.AlignVCenter, hint)
         p.end()
 
     def resizeEvent(self, ev):  # noqa: N802
@@ -202,6 +267,7 @@ class PointView(QWidget):
 
     def mousePressEvent(self, ev):  # noqa: N802
         self._drag = (ev.button(), ev.position(), self.yaw, self.pitch, self.target.copy())
+        self._press = ev.position()
 
     def mouseMoveEvent(self, ev):  # noqa: N802
         if self._drag is None:
@@ -225,10 +291,21 @@ class PointView(QWidget):
         self.update_view()
 
     def mouseReleaseEvent(self, ev):  # noqa: N802
+        press, self._press = self._press, None
         self._drag = None
         self.idle.start()
+        if (self.measuring and ev.button() == Qt.LeftButton and press is not None
+                and (ev.position() - press).manhattanLength() < 4):
+            self._moving = False
+            pt = self.pick(ev.position().x(), ev.position().y())
+            if pt is not None:
+                self.picks.append(pt)
+                self.picked.emit()
+                self.update()
 
     def mouseDoubleClickEvent(self, ev):  # noqa: N802
+        if self.measuring:
+            return
         self.reset_view()
 
     def wheelEvent(self, ev):  # noqa: N802
@@ -240,9 +317,12 @@ class PointView(QWidget):
 
 
 class ViewerPage(QWidget):
+    measurement_saved = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("page")
+        self.project = None
         self.sources: list[tuple[str, str, Path]] = []
         self.outputs: dict = {}
         self.cloud: data.Cloud | None = None
@@ -281,6 +361,11 @@ class ViewerPage(QWidget):
         self.cams.toggled.connect(self._style)
         bar.addWidget(self.cams)
         bar.addStretch(1)
+        self.measure_btn = button(tr("Measure distance"), "flat", "target",
+                                  tip=tr("Pick points on the cloud; the distance between them is shown"))
+        self.measure_btn.setCheckable(True)
+        self.measure_btn.toggled.connect(self._measure_toggled)
+        bar.addWidget(self.measure_btn)
         bar.addWidget(button(tr("Reset view"), "flat", "fit", lambda: self.view.reset_view()))
         outer.addLayout(bar)
         self.stack = QStackedLayout()
@@ -296,10 +381,26 @@ class ViewerPage(QWidget):
         self.stack.addWidget(self.view)
         outer.addLayout(self.stack, 1)
         self.info = label("", "muted")
+        mrow = QHBoxLayout()
+        self.mtext = label("", None, selectable=True)
+        mrow.addWidget(self.mtext, 1)
+        self.undo_btn = button(tr("Undo point"), "flat", "back", self._undo_pick)
+        self.clear_btn = button(tr("Clear"), "flat", "x", lambda: self.view.clear_picks())
+        self.save_btn = button(tr("Save measurement"), "flat", "check", self.save_measurement)
+        for b in (self.undo_btn, self.clear_btn, self.save_btn):
+            mrow.addWidget(b)
+        self.mbar = QWidget()
+        self.mbar.setLayout(mrow)
+        mrow.setContentsMargins(0, 0, 0, 0)
+        self.mbar.setVisible(False)
+        outer.addWidget(self.mbar)
         outer.addWidget(self.info)
+        self.view.picked.connect(self._picks_changed)
         self._loaded_key = None
 
-    def set_outputs(self, outputs: dict, active: bool = False):
+    def set_outputs(self, outputs: dict, active: bool = False, project=None):
+        self.project = project
+        self.save_btn.setEnabled(project is not None)
         self.outputs = outputs
         new = data.cloud_sources(outputs)
         if [s[2] for s in new] == [s[2] for s in self.sources] and self.cloud is not None:
@@ -355,6 +456,7 @@ class ViewerPage(QWidget):
         if self.mode.currentData() == "class" and c.classes is None:
             self.mode.setCurrentIndex(0)
         self.view.set_cloud(c.xyz - self._center, self._colors(), cams)
+        self.view.clear_picks()
         shown = len(c.xyz)
         self.info.setText(tr("{n} points", n=number(c.total)) +
                           ("" if shown == c.total else "  ·  " + tr("{m} shown", m=number(shown))))
@@ -386,3 +488,52 @@ class ViewerPage(QWidget):
         self.view.edl = 1.0 if self.edl.isChecked() else 0.0
         self.view.show_cams = self.cams.isChecked()
         self.view.update_view()
+
+    # -- measuring --------------------------------------------------------------------
+    def _measure_toggled(self, on: bool):
+        self.view.measuring = on
+        self.mbar.setVisible(on)
+        if not on:
+            self.view.clear_picks()
+        self._picks_changed()
+        self.view.update()
+
+    def _undo_pick(self):
+        if self.view.picks:
+            self.view.picks.pop()
+            self.view.picked.emit()
+            self.view.update()
+
+    def picked_points(self) -> np.ndarray:
+        """The picked points in the cloud's own (absolute) coordinates."""
+        return np.asarray(self.view.picks, float).reshape(-1, 3) + self._center
+
+    def _picks_changed(self):
+        from topolux.measure import distance
+
+        pts = self.picked_points()
+        self.undo_btn.setEnabled(len(pts) > 0)
+        self.clear_btn.setEnabled(len(pts) > 0)
+        self.save_btn.setEnabled(self.project is not None and len(pts) >= 2)
+        if len(pts) == 0:
+            self.mtext.setText(tr("Click a point on the cloud."))
+        elif len(pts) == 1:
+            p = pts[0]
+            self.mtext.setText(f"X {number(p[0], 3)}   Y {number(p[1], 3)}   Z {number(p[2], 3)}")
+        else:
+            r = distance(pts)
+            self.mtext.setText(tr("3D length {d} m · horizontal {h} m · height difference {z} m",
+                                  d=number(r["length_3d_m"], 3), h=number(r["length_2d_m"], 3),
+                                  z=number(r["dz_m"], 3)))
+
+    def save_measurement(self):
+        from topolux.measure import Measurement, distance, summary
+
+        pts = self.picked_points()
+        if self.project is None or len(pts) < 2:
+            return None
+        m = Measurement("distance", pts, result=summary(distance(pts)), source="3d")
+        self.project.measurements().add(m)
+        self.mtext.setText(tr("Saved as {name}", name=m.name))
+        self.measurement_saved.emit()
+        return m

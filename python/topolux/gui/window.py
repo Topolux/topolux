@@ -197,6 +197,7 @@ class MainWindow(QMainWindow):
         self.process.stop_btn.clicked.connect(self.stop)
         self.map = MapPage()
         self.viewer = ViewerPage()
+        self.viewer.measurement_saved.connect(lambda: self.map.panel.reload())
         self.results = ReportPage()
         self.page_index = {}
         for key, w in (("start", self.start), ("project", self.project_page), ("control", self.control),
@@ -590,8 +591,8 @@ class MainWindow(QMainWindow):
                 outs = self.project.outputs()
             except Exception:  # noqa: BLE001 - no manifest yet
                 outs = {}
-        self.map.set_outputs(outs, wd)
-        self.viewer.set_outputs(outs, active=self.current_page() == "view3d")
+        self.map.set_outputs(outs, wd, self.project)
+        self.viewer.set_outputs(outs, active=self.current_page() == "view3d", project=self.project)
         self.results.set_results(outs, wd, self.project)
         self._update_actions()
 

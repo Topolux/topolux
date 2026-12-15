@@ -119,8 +119,29 @@ class _Raster:
         return np.concatenate([g, g, g, np.full_like(g, 255)], axis=2)
 
 
+# measuring tools: vertices needed, and whether the shape is a closed ring
+SKETCH_MIN = {"point": 1, "distance": 2, "profile": 2, "sections": 2, "area": 3, "volume": 3}
+SKETCH_CLOSED = {"area", "volume"}
+
+
+def _pen(color, width: float, style=Qt.SolidLine) -> QPen:
+    pen = QPen(QColor(color), width, style)
+    pen.setCosmetic(True)  # the same width at every zoom
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    return pen
+
+
 class MapView(QGraphicsView):
+    """Pans and zooms a raster; with a measuring tool on, clicks draw a shape instead.
+
+    While a tool is on: click adds a vertex, double-click or Enter finishes,
+    Backspace takes the last vertex back, Esc starts again, and the right or
+    middle button moves the map.
+    """
+
     moved = Signal(float, float, object)  # x, y, value
+    sketch_done = Signal(str, list)  # tool, [(x, y), ...] in map coordinates
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -155,6 +176,17 @@ class MapView(QGraphicsView):
         self.poll = QTimer(self)
         self.poll.setInterval(60)
         self.poll.timeout.connect(self._check_detail)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.tool: str | None = None
+        self.sketch: list[tuple[float, float]] = []
+        self.hover_xy: tuple[float, float] | None = None
+        self._pan = None
+        self.shapes: list[dict] = []
+        self._shape_items: list[QGraphicsItem] = []
+        self._sketch_items: list[QGraphicsItem] = []
+        self.sketch_path = QGraphicsPathItem()
+        self.sketch_path.setZValue(30)
+        self.scene().addItem(self.sketch_path)
 
     # -- layers -----------------------------------------------------------------
     def set_layer(self, layer: data.RasterLayer | None) -> bool:
@@ -185,6 +217,9 @@ class MapView(QGraphicsView):
                                          1.2 * self.raster.cols, 1.2 * self.raster.rows))
         self._fit = True
         self.fit()
+        self.sketch = []
+        self._draw_sketch()
+        self.set_shapes(self.shapes)
         return True
 
     def set_markers(self, kind: str, points: list[tuple[str, float, float, str]], visible: bool = True):
@@ -235,7 +270,147 @@ class MapView(QGraphicsView):
         for it in self.overlays[kind]:
             it.setVisible(on)
 
+    # -- measuring ----------------------------------------------------------------
+    def set_tool(self, tool: str | None) -> None:
+        """Turn a measuring tool on (``point``, ``distance``, ``area``, ...) or off (None)."""
+        if tool is not None and tool not in SKETCH_MIN:
+            raise ValueError(f"unknown tool {tool!r}")
+        self.tool = tool
+        self.sketch = []
+        self.setDragMode(QGraphicsView.NoDrag if tool else QGraphicsView.ScrollHandDrag)
+        self.viewport().setCursor(Qt.CrossCursor if tool else Qt.OpenHandCursor)
+        self._draw_sketch()
+
+    def add_vertex(self, x: float, y: float) -> None:
+        if self.tool is None:
+            return
+        if self.sketch and math.hypot(x - self.sketch[-1][0], y - self.sketch[-1][1]) < 1e-9:
+            return
+        self.sketch.append((float(x), float(y)))
+        self.hover_xy = None
+        if self.tool == "point":
+            self.finish_sketch()
+        else:
+            self._draw_sketch()
+
+    def undo_vertex(self) -> None:
+        if self.sketch:
+            self.sketch.pop()
+            self._draw_sketch()
+
+    def cancel_sketch(self) -> None:
+        self.sketch = []
+        self._draw_sketch()
+
+    def finish_sketch(self) -> bool:
+        """Hand the shape to whoever measures it (``sketch_done``) when it has enough vertices."""
+        if self.tool is None or len(self.sketch) < SKETCH_MIN[self.tool]:
+            return False
+        pts, tool = list(self.sketch), self.tool
+        self.sketch = []
+        self._draw_sketch()
+        self.sketch_done.emit(tool, pts)
+        return True
+
+    def _scene_pts(self, pts) -> list[QPointF]:
+        r = self.raster
+        return [QPointF(*r.pixel(x, y)) for x, y in pts] if r is not None else []
+
+    def _draw_sketch(self) -> None:
+        for it in self._sketch_items:
+            self.scene().removeItem(it)
+        self._sketch_items = []
+        path = QPainterPath()
+        pts = self._scene_pts(self.sketch)
+        if pts:
+            path.moveTo(pts[0])
+            for q in pts[1:]:
+                path.lineTo(q)
+            if self.hover_xy is not None:
+                path.lineTo(self._scene_pts([self.hover_xy])[0])
+            if self.tool in SKETCH_CLOSED and len(pts) >= 2:
+                path.lineTo(pts[0])
+        c = theme.colors()
+        self.sketch_path.setPen(_pen(c.warn, 2.2, Qt.DashLine))
+        self.sketch_path.setPath(path)
+        for q in pts:
+            it = QGraphicsEllipseItem(-4, -4, 8, 8)
+            it.setBrush(QColor(c.warn))
+            it.setPen(QPen(QColor(0, 0, 0, 180), 1))
+            it.setFlag(QGraphicsItem.ItemIgnoresTransformations)
+            it.setPos(q)
+            it.setZValue(31)
+            self.scene().addItem(it)
+            self._sketch_items.append(it)
+
+    def set_shapes(self, shapes: list[dict]) -> None:
+        """Draw saved measurements: dicts with kind, coords (map x, y), label, chosen and extra lines."""
+        self.shapes = list(shapes)
+        for it in self._shape_items:
+            self.scene().removeItem(it)
+        self._shape_items = []
+        if self.raster is None:
+            return
+        c = theme.colors()
+        for sh in self.shapes:
+            chosen = bool(sh.get("chosen"))
+            col = QColor(c.accent if chosen else "#ffffff")
+            pts = self._scene_pts(np.asarray(sh["coords"], float)[:, :2])
+            if not pts:
+                continue
+            items = []
+            if sh["kind"] == "point":
+                it = QGraphicsEllipseItem(-5, -5, 10, 10)
+                it.setBrush(col)
+                it.setPen(QPen(QColor(0, 0, 0, 200), 1.2))
+                it.setFlag(QGraphicsItem.ItemIgnoresTransformations)
+                it.setPos(pts[0])
+                items.append(it)
+            else:
+                path = QPainterPath()
+                path.moveTo(pts[0])
+                for q in pts[1:]:
+                    path.lineTo(q)
+                if sh["kind"] in SKETCH_CLOSED:
+                    path.closeSubpath()
+                it = QGraphicsPathItem(path)
+                it.setPen(_pen(col, 3.0 if chosen else 2.0))
+                if sh["kind"] in SKETCH_CLOSED:
+                    fill = QColor(col)
+                    fill.setAlpha(55 if chosen else 30)
+                    it.setBrush(fill)
+                items.append(it)
+            for line, on in sh.get("extra", ()):
+                q = self._scene_pts(np.asarray(line, float))
+                path = QPainterPath()
+                path.moveTo(q[0])
+                for v in q[1:]:
+                    path.lineTo(v)
+                ex = QGraphicsPathItem(path)
+                ex.setPen(_pen(c.warn if on else col, 2.4 if on else 1.0))
+                items.append(ex)
+            if sh.get("label"):
+                txt = QGraphicsSimpleTextItem(str(sh["label"]))
+                f = QFont()
+                f.setPointSizeF(8.5)
+                f.setBold(chosen)
+                txt.setFont(f)
+                txt.setBrush(QBrush(QColor("white")))
+                txt.setPen(QPen(QColor(0, 0, 0, 200), 0.5))
+                txt.setFlag(QGraphicsItem.ItemIgnoresTransformations)
+                txt.setPos(pts[0])
+                txt.setTransform(txt.transform().fromTranslate(8, 4))
+                items.append(txt)
+            for it in items:
+                it.setZValue(21 if chosen else 20)
+                self.scene().addItem(it)
+            self._shape_items += items
+
     # -- view -------------------------------------------------------------------
+    def fit_all(self):
+        self._fit = True
+        self.fit()
+
     def fit(self):
         if self.raster is not None:
             self.fitInView(QRectF(0, 0, self.raster.cols, self.raster.rows), Qt.KeepAspectRatio)
@@ -256,19 +431,60 @@ class MapView(QGraphicsView):
         self.debounce.start()
 
     def mouseDoubleClickEvent(self, ev):  # noqa: N802
-        self._fit = True
-        self.fit()
+        if self.tool is not None:
+            self.finish_sketch()
+            return
+        self.fit_all()
+
+    def mousePressEvent(self, ev):  # noqa: N802
+        if self.tool is not None and self.raster is not None:
+            self.setFocus()
+            if ev.button() == Qt.LeftButton:
+                p = self.mapToScene(ev.position().toPoint())
+                self.add_vertex(*self.raster.world(p.x(), p.y()))
+                return
+            if ev.button() in (Qt.RightButton, Qt.MiddleButton):
+                self._pan = ev.position()
+                return
+        super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev):  # noqa: N802
+        if self._pan is not None:
+            self._pan = None
+            self.debounce.start()
+            return
         super().mouseReleaseEvent(ev)
         self.debounce.start()
 
+    def keyPressEvent(self, ev):  # noqa: N802
+        if self.tool is not None:
+            if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+                self.finish_sketch()
+                return
+            if ev.key() == Qt.Key_Backspace:
+                self.undo_vertex()
+                return
+            if ev.key() == Qt.Key_Escape:
+                self.cancel_sketch()
+                return
+        super().keyPressEvent(ev)
+
     def mouseMoveEvent(self, ev):  # noqa: N802
+        if self._pan is not None:
+            d = ev.position() - self._pan
+            self._pan = ev.position()
+            self._fit = False
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - int(d.x()))
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(d.y()))
+            return
         super().mouseMoveEvent(ev)
         if self.raster is None:
             return
         p = self.mapToScene(ev.position().toPoint())
         x, y = self.raster.world(p.x(), p.y())
+        if self.tool is not None and self.sketch:
+            self.hover_xy = (x, y)
+            self._draw_sketch()
         val = None
         try:
             val = self.raster.value(int(p.y()), int(p.x()))
@@ -395,17 +611,28 @@ class MapPage(QWidget):
         bar.addWidget(self.cams)
         bar.addWidget(self.gcps)
         bar.addStretch(1)
-        bar.addWidget(button(tr("Fit"), "flat", "fit", lambda: self.view.mouseDoubleClickEvent(None)))
+        bar.addWidget(button(tr("Fit"), "flat", "fit", lambda: self.view.fit_all()))
+        self.measure_btn = button(tr("Measure"), "flat", "target", tip=tr("Distances, areas, profiles, "
+                                                                          "cross-sections and volumes"))
+        self.measure_btn.setCheckable(True)
+        self.measure_btn.toggled.connect(self._measure_toggled)
+        bar.addWidget(self.measure_btn)
         self.open_btn = button(tr("Open file"), "flat", "external", self._open_file)
         bar.addWidget(self.open_btn)
         outer.addLayout(bar)
         self.stack = QStackedLayout()
         self.view = MapView()
         self.view.moved.connect(self._moved)
+        from topolux.gui.measure_panel import MeasurePanel
+
+        self.panel = MeasurePanel(self.view)
+        self.panel.shapes_changed.connect(lambda: self.view.set_shapes(self.panel.shapes()))
+        self.panel.setVisible(False)
         frame = QWidget()
-        fl = QVBoxLayout(frame)
+        fl = QHBoxLayout(frame)
         fl.setContentsMargins(0, 0, 0, 0)
-        fl.addWidget(self.view)
+        fl.addWidget(self.view, 1)
+        fl.addWidget(self.panel)
         self.empty = QWidget()
         el = QVBoxLayout(self.empty)
         el.addStretch(1)
@@ -428,8 +655,9 @@ class MapPage(QWidget):
     def preview_pick(self):
         return self.layer_pick
 
-    def set_outputs(self, outputs: dict, workdir: Path | None):
+    def set_outputs(self, outputs: dict, workdir: Path | None, project=None):
         self.outputs, self.workdir = outputs, workdir
+        self.panel.set_project(project, outputs)
         cur = self.layer_pick.currentData()
         self.layers = data.raster_layers(outputs)
         self.layer_pick.blockSignals(True)
@@ -491,6 +719,11 @@ class MapPage(QWidget):
         if val is not None:
             txt += f"   Z {val:.2f} m"
         self.coords.setText(f"{txt}   {crs}")
+
+    def _measure_toggled(self, on: bool):
+        self.panel.setVisible(on)
+        if not on:
+            self.panel.set_tool(None)
 
     def _open_file(self):
         from PySide6.QtCore import QUrl

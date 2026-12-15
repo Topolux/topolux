@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 GEOM_OF = {"point": "Point", "distance": "LineString", "profile": "LineString", "sections": "LineString",
@@ -67,7 +66,7 @@ def _value(v) -> str:
     return str(v)
 
 
-def print_result(name: str, kind: str, result: dict, out=sys.stdout) -> None:
+def print_result(name: str, kind: str, result: dict, out=None) -> None:
     print(name or kind, file=out)
     for k, v in result.items():
         if isinstance(v, (dict, list)):

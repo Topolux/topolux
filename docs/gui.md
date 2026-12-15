@@ -145,13 +145,17 @@ from the beginning. The log can be copied.
 The map shows the orthomosaic, surface model, terrain model and other
 rasters with a height legend, the camera positions and the control and check
 points. Drag to move, wheel to zoom, double-click or **Fit** to see it all.
+**Measure** opens the measuring panel: coordinates, distances, areas,
+profiles, cross-sections and volumes drawn on the map and saved with the
+project (see [measuring](measure.md)).
 
 ![3D view](assets/gui-3d.jpg)
 
 The 3D view shows the dense, classified or sparse point cloud in photo
 colours, by height or by class, with depth shading and the camera
 positions. Drag to orbit, right-drag to pan, wheel to zoom, double-click to
-reset.
+reset. **Measure distance** picks points on the cloud and shows the 3D
+length and height difference between them.
 
 ## Results
 

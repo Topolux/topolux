@@ -18,6 +18,12 @@ call `project.save()` to write `topolux.toml`.
 `.summary`); `project.exclude(result.flagged())` leaves the photos with
 warnings out, and `project.exclude(names, add=False)` puts them back.
 
+`project.measure(kind, coords)` measures a point, distance, area, profile,
+cross-sections or volume on the DSM and DTM and returns a `Measurement`
+(figures in `.result`, samples in `.details`); `save=True` keeps it in
+`project.measurements()`, and `project.export_measurements("m.gpkg")` writes
+the saved ones to GeoPackage, CSV, GeoJSON or DXF. See [measuring](measure.md).
+
 ## Background runs
 
 ```python
