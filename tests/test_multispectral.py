@@ -126,3 +126,36 @@ def test_reflectance_stage(ms_survey):
     assert (root / "out" / "reflectance" / "simple_ratio.tif").exists()
     assert (root / "out" / "reflectance" / "ndvi_preview.png").exists()
     assert (root / "out" / "ortho" / "orthomosaic.tif").exists()  # RGB ortho of the 8-bit reference band
+
+
+def test_index_statistics_and_application_map(ms_survey, tmp_path):
+    root, _ = ms_survey
+    project = topolux.Project(root)
+    assert {"ndvi", "ndre", "simple_ratio", "reflectance"} <= set(project.index_rasters())
+    ndvi, geo = read_geotiff(root / "out" / "reflectance" / "ndvi.tif")
+    ndvi = ndvi if ndvi.ndim == 2 else ndvi[:, :, 0]
+    rows, cols = np.nonzero(np.isfinite(ndvi))
+    r0, r1, c0, c1 = rows.min() + 4, rows.max() - 4, cols.min() + 4, cols.max() - 4
+    x0, x1 = geo.x_left + c0 * geo.res, geo.x_left + (c1 + 1) * geo.res
+    y1, y0 = geo.y_top - r0 * geo.res, geo.y_top - (r1 + 1) * geo.res
+    store = project.vectors()
+    store.add_layer("Field", "polygon")
+    store.add_feature("Field", [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+    (s,) = project.vector_stats("Field", "ndvi", save=True)
+    v = ndvi[r0:r1 + 1, c0:c1 + 1]
+    v = v[np.isfinite(v)].astype(np.float64)
+    assert s["count"] == v.size and s["mean"] == pytest.approx(v.mean(), rel=1e-6)
+    assert project.vectors().layer("Field").features[0].props["ndvi_mean"] == pytest.approx(v.mean(), rel=1e-6)
+    (nir,) = project.vector_stats("Field", "reflectance", band=4)  # the NIR band of the reflectance map
+    assert 0.2 < nir["mean"] < 0.6
+    cell = round((x1 - x0) / 4, 2)
+    r = project.prescription_map("Field", "ndvi", cell=cell, zones=2, rates=[90, 60], out=tmp_path / "rx.shp")
+    assert sum(z["squares"] for z in r["zones"]) == len(r["features"]) >= 9
+    low, high = r["zones"]
+    assert low["index_mean"] < r["breaks"][0] <= high["index_mean"] and low["rate"] == 90
+    assert low["amount"] == pytest.approx(90 * low["area_m2"] / 10000)
+    from topolux.vector.shapefile import read_shapefile
+
+    (lay,) = read_shapefile(r["path"])
+    assert len(lay.features) == len(r["features"]) and lay.crs == CRS
+    assert {f.props["rate"] for f in lay.features} == {90.0, 60.0}

@@ -9,14 +9,15 @@ import numpy as np
 from topolux.vector.formats import read_dxf, read_geojson, read_kml
 from topolux.vector.gpkg import read_gpkg
 from topolux.vector.model import Feature, Layer
+from topolux.vector.shapefile import read_shapefile
 
 READERS = {".gpkg": read_gpkg, ".geojson": read_geojson, ".json": read_geojson,
-           ".kml": read_kml, ".kmz": read_kml, ".dxf": read_dxf}
+           ".kml": read_kml, ".kmz": read_kml, ".dxf": read_dxf, ".shp": read_shapefile}
 SUFFIXES = tuple(READERS)
 
 
 def read_vector(path: str | Path) -> list[Layer]:
-    """Layers of a GeoPackage, GeoJSON, KML/KMZ or DXF file."""
+    """Layers of a GeoPackage, GeoJSON, KML/KMZ, DXF or shapefile."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"vector file not found: {path}")

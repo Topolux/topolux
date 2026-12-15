@@ -266,3 +266,72 @@ def test_measure_cli(survey, tmp_path, capsys):
     assert len((tmp_path / "m.csv").read_text().splitlines()) == 2
     assert main(["measure", "delete", str(rid), "-c", str(root)]) == 0
     assert "road" not in [m.name for m in project.measurements()]
+
+
+def test_vectors_on_the_project(survey, tmp_path):
+    root, scene, project, ctx = survey
+    store = project.vectors()
+    assert store.crs == CRS and len(store) == 0
+    store.add_layer("Plots", "polygon", fields={"crop": "text"})
+    ring = [[E0 + 6.0, N0 + 6.0], [E0 + 22.0, N0 + 6.0], [E0 + 22.0, N0 + 22.0], [E0 + 6.0, N0 + 22.0]]
+    project.add_vector("Plots", ring, {"crop": "wheat"})
+    store.add_layer("Fence", "line")
+    f = project.add_vector("Fence", [[E0 + 6.0, N0 + 14.0], [E0 + 22.0, N0 + 14.0]], height="dtm", step=2.0)
+    assert len(f.coords) == 9 and f.has_z
+    xs = f.coords[:, 0] - E0
+    assert f.coords[:, 2] == pytest.approx(terrain(xs, np.full_like(xs, 14.0)), abs=0.15)
+    stats = project.vector_stats("Plots", "dtm", save=True)
+    assert stats[0]["id"] == 1 and stats[0]["count"] > 0
+    xs, ys = np.meshgrid(np.linspace(6, 22, 161), np.linspace(6, 22, 161))
+    assert stats[0]["mean"] == pytest.approx(float(terrain(xs, ys).mean()), abs=0.1)
+    lay = project.vectors().layer("Plots")
+    assert lay.fields["dtm_mean"] == "REAL" and lay.features[0].props["dtm_mean"] == pytest.approx(stats[0]["mean"])
+    assert set(project.index_rasters()) >= {"dsm", "dtm"}
+    out = project.export_vectors(tmp_path / "v.gpkg")
+    names = {ly.name for ly in read_vector_layers(out)}
+    assert names == {"Plots", "Fence"}
+    assert project.import_vectors(out, "copy") == ["copy Plots", "copy Fence"]
+    with pytest.raises(FileNotFoundError):
+        project.vector_stats("Plots", "ndvi")
+
+
+def read_vector_layers(path):
+    from topolux.vector import read_vector
+
+    return read_vector(path)
+
+
+def test_vector_cli(survey, tmp_path, capsys):
+    from topolux.cli import main
+
+    root, scene, project, ctx = survey
+    c = ["-c", str(root)]
+    assert main(["vector", "new", "Wells", "-g", "point", "--field", "depth:real", *c]) == 0
+    a, b = f"{E0 + 8.0},{N0 + 8.0}", f"{E0 + 12.0},{N0 + 9.0}"
+    assert main(["vector", "add", "Wells", a, b, "--attr", "depth=12.5", "--height", "dsm", *c]) == 0
+    wells = project.vectors().layer("Wells")
+    assert [f.props["depth"] for f in wells.features] == [12.5, 12.5] and all(f.has_z for f in wells.features)
+    assert main(["vector", "new", "Plot", "-g", "polygon", *c]) == 0
+    ring = [f"{E0 + x},{N0 + y}" for x, y in ((6, 6), (12, 6), (12, 12), (6, 12))]
+    assert main(["vector", "add", "Plot", *ring, *c]) == 0
+    capsys.readouterr()
+    assert main(["vector", "layers", "--features", *c]) == 0
+    out = capsys.readouterr().out
+    assert "Wells  (Point, 2 features" in out and "depth=12.500" in out
+    assert main(["vector", "stats", "Plot", "--index", "dsm", "--json", str(tmp_path / "s.json"), *c]) == 0
+    (row,) = json.loads((tmp_path / "s.json").read_text())
+    assert row["count"] > 0 and "dsm" in capsys.readouterr().out
+    assert main(["vector", "export", str(tmp_path / "w.shp"), "--layers", "Wells,Plot", *c]) == 0
+    assert (tmp_path / "w_Wells.shp").exists() and (tmp_path / "w_Plot.dbf").exists()
+    assert main(["vector", "import", str(tmp_path / "w_Wells.shp"), "--name", "Wells again", *c]) == 0
+    assert len(project.vectors().layer("Wells again").features) == 2
+    assert main(["vector", "rx", "Plot", "--index", "dtm", "--cell", "2", "--zones", "2", "--rates", "50,40",
+                 "--out", str(tmp_path / "rx.shp"), "--layer", "Rx", *c]) == 0
+    out = capsys.readouterr().out
+    assert "zone 1" in out and "zone 2" in out and "rate 50.000" in out
+    assert (tmp_path / "rx.shp").exists() and len(project.vectors().layer("Rx").features) == 9
+    assert main(["vector", "delete", "Wells", "1", *c]) == 0
+    assert [f.id for f in project.vectors().layer("Wells").features] == [2]
+    assert main(["vector", "delete", "Wells again", *c]) == 0
+    assert "Wells again" not in project.vectors().names()
+    assert main(["vector", "add", "Plot", a, *c]) == 1  # a polygon needs three vertices
