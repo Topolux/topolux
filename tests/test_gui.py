@@ -17,7 +17,11 @@ def test_field_specs_cover_config():
     assert by_key["positions.source"].choices == ("exif", "file", "gnss", "none")
     assert by_key["project.images"].kind == "path" and by_key["project.images"].folder
     assert by_key["mesh.backend"].kind == "plugin" and "dsm" in F.plugin_choices(by_key["mesh.backend"])
-    assert "auto" in F.plugin_choices(by_key["dense.backend"])
+    assert "auto" in F.plugin_choices(by_key["dense.backend"]) and "hybrid" in F.plugin_choices(by_key["dense.backend"])
+    assert F.plugin_choices(by_key["mesh.backend"])[0] == "auto"
+    rig = F.plugin_choices(by_key["rig.preset"])
+    assert rig[0] == "" and "oblique-5x45" in rig and "dji-m3e-oblique" in rig
+    assert by_key["rig.mode"].choices == ("auto", "on", "off") and by_key["rig.preset"].label == "Rig preset"
     assert "GSD" in by_key["dsm.resolution"].help or "ground sampling" in by_key["dsm.resolution"].help
     assert all(f"{a}.{b}" in by_key for a, b in F.BASIC)
     up = by_key["adjust.use_positions"]  # bool | "auto" becomes a choice

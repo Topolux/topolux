@@ -126,3 +126,41 @@ def test_pdf_with_coordinate_system_and_parameters(tmp_path):
             "software": info.software_versions({}), "timings": {"sfm": 1.0}}
     out = write_pdf(data, tmp_path / "report.pdf")
     assert out.read_bytes()[:4] == b"%PDF"
+
+
+RIG = {"enabled": True, "reference": "nadir", "frames": 6, "photos_tied": 24, "constants": "solved",
+       "preset": "oblique-5x45", "photos_own_pose": 9,
+       "sensors": [{"sensor": "left", "photos": 6, "angle_deg": 44.9, "rotation_deg": [-0.39, -44.89, 0.9],
+                    "offset_m": [-0.076, -0.058, 0.066],
+                    "spread_before": {"rotation_rms_deg": 0.05, "offset_rms": 0.04},
+                    "sigma": {"rotation_deg": [0.07, 0.07, 0.03], "offset_m": [0.02, 0.045, 0.044]}}]}
+MTP = [{"name": "MTP1", "views": 4, "reproj_px": 0.41, "max_px": 0.77, "x": 500010.123, "y": 4400020.5, "z": 101.25}]
+
+
+def test_rig_and_tie_points_in_the_report(tmp_path):
+    from topolux.report.build import render_html
+
+    cfg = Config.model_validate({"rig": {"preset": "oblique-5x45"}})
+    metrics = {"import": {"rig": {"active": True, "frames_by": "name"}},
+               "dense": {"engine": "hybrid", "nadir_images": 15, "oblique_images": 24, "pairs": 40,
+                         "depth_maps": 20, "points": 5}}
+    groups = {g["title"]: dict(g["rows"]) for g in info.processing_parameters(cfg, metrics, {"rig": RIG})}
+    r = groups["Camera rig"]
+    assert r["Preset"] == "oblique-5x45" and r["Cameras"] == "2" and r["Photos with their own pose"] == "9"
+    assert r["Photos of one moment by"] == "name"
+    d = groups["Dense matching"]
+    assert d["Method"] == "hybrid" and d["Nadir / oblique photos"] == "15 / 24" and d["Depth maps"] == "20"
+    assert "Camera rig" not in {g["title"] for g in info.processing_parameters(Config(), {}, {})}
+    data = {"project": "p", "version": "1", "created": "now", "metrics": {}, "warnings": [], "cameras": [],
+            "system": {}, "outputs": {}, "timings": {}, "local_frame": {}, "precision": {}, "figures": {},
+            "rasters": {}, "georef": {"adjusted": True, "rig": RIG, "mtp_residuals": MTP}}
+    html = render_html(data)
+    assert "Camera rig" in html and "9 photos outside the rig" in html and "-44.890" in html
+    assert "Manual tie points" in html and "MTP1" in html and "0.41 / 0.77" in html
+    pytest.importorskip("reportlab")
+    from topolux.report.pdf import rig_summary, write_pdf
+
+    assert "24 photos take their pose from the nadir camera" in rig_summary(RIG)
+    out = write_pdf({"project": "p", "version": "1", "created": "now", "figures": {},
+                     "georef": {"adjusted": True, "rig": RIG, "mtp_residuals": MTP}}, tmp_path / "r.pdf")
+    assert out.read_bytes().startswith(b"%PDF")

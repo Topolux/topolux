@@ -189,9 +189,16 @@ class HybridDense:
         rgb = None
         if all(c is not None for c in rgbs):
             rgb = np.concatenate([np.asarray(c, np.uint8).reshape(-1, 3) for c in rgbs])
-        return DenseResult(xyz, rgb, {"engine": "hybrid", "points": int(len(xyz)), "preset": cfg.preset,
-                                      "nadir_images": len(nadir), "oblique_images": len(oblique),
-                                      "parts": parts})
+        info = {"engine": "hybrid", "points": int(len(xyz)), "preset": cfg.preset,
+                "nadir_images": len(nadir), "oblique_images": len(oblique), "parts": parts}
+        if "colmap" in parts:
+            info["depth_maps"] = parts["colmap"].get("depth_maps")
+            info["image_size"] = parts["colmap"].get("image_size")
+            info["patchmatch_points"] = parts["colmap"].get("points")
+        if "sgm" in parts:
+            info["pairs"] = parts["sgm"].get("pairs")
+            info["sgm_points"] = parts["sgm"].get("points")
+        return DenseResult(xyz, rgb, {k: v for k, v in info.items() if v is not None})
 
 
 def _share(plan) -> float:
