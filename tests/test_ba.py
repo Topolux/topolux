@@ -23,7 +23,8 @@ def block_scene(nx=5, ny=4, n_points=400, seed=0, noise_px=0.3):
             t.append(-r @ c)
             C.append(c)
     R, t, C = np.array(R), np.array(t), np.array(C)
-    X = np.c_[rng.uniform(-20, 140, n_points), rng.uniform(-20, 110, n_points), rng.normal(0, 5, n_points)]
+    X = np.c_[rng.uniform(-20, 30 * nx - 10, n_points), rng.uniform(-20, 30 * ny - 10, n_points),
+              rng.normal(0, 5, n_points)]
     op, pt, uv = [], [], []
     for i in range(len(R)):
         n = len(X)
@@ -330,3 +331,94 @@ def test_fit_offsets_recovers_and_separates():
     P2 = A + np.einsum("nji,j->ni", R2, LEVER) - v * 0.05
     fit2 = fit_offsets(R2, A, P2, np.full((n, 3), 0.01), v)
     assert 0 in fit2.correlated and not fit2.lever_axes[0]
+
+
+# --- parameter precision (covariance of the adjusted parameters) -------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def adjusted(truth):
+    return solve(perturbed(truth), BundleOptions(huber=0)).problem
+
+
+def test_precision_matches_noise(truth, adjusted):
+    from topolux.ba.covariance import estimate, position_stats
+
+    est = estimate(adjusted, BundleOptions(huber=0))
+    assert est["datum"] == "positions or control points"
+    assert est["sigma0"] == pytest.approx(0.3, rel=0.1)  # the image noise of block_scene
+    cam = est["intrinsics"][0]
+    s = cam["sigma"]
+    assert set(s) == {"fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3"}
+    assert 0 < s["fx"] < 10
+    assert abs(adjusted.intr[0, 0] - TRUE_INTR[0]) < 4 * s["fx"]  # the true error lies inside the estimate
+    corr = np.asarray(cam["correlation"])
+    np.testing.assert_allclose(np.diag(corr), 1.0, atol=1e-9)
+    assert np.all(np.abs(corr) <= 1 + 1e-9)
+    assert all(abs(r) > 0.9 for _, _, r in cam["high_correlation"])
+    stats = position_stats(est["pose_rows"])
+    assert stats["n"] == len(adjusted.R)
+    err = np.abs(adjusted.centers() - truth.centers())
+    rows = np.asarray(est["pose_rows"])
+    sig = rows[:, 1:4]
+    assert 0 < stats["mean"]["x"] < 0.02  # the 2 cm position priors bound it
+    assert np.sqrt(np.mean((err / sig) ** 2)) < 4
+
+
+@pytest.mark.skipif(not accel.native_available(), reason="compiled core not built")
+def test_precision_native_matches_numpy(adjusted):
+    from topolux.ba.covariance import covariance_columns
+
+    cols = np.arange(0, 6 * len(adjusted.R) + 9)
+    a = covariance_columns(adjusted, cols, BundleOptions(huber=0), native=True)
+    b = covariance_columns(adjusted, cols, BundleOptions(huber=0), native=False)
+    assert a["valid_obs"] == b["valid_obs"]
+    np.testing.assert_allclose(a["columns"], b["columns"], rtol=1e-5, atol=1e-6 * np.abs(b["columns"]).max())
+    np.testing.assert_array_equal(a["free"], b["free"])
+
+
+@pytest.mark.skipif(not accel.native_available(), reason="compiled core not built")
+def test_precision_iterative_matches_dense(adjusted):
+    from topolux.ba.covariance import covariance_columns
+
+    cols = np.arange(0, 6 * len(adjusted.R) + 9)
+    pcg = covariance_columns(adjusted, cols, BundleOptions(huber=0, dense_max_dim=0), native=True)
+    dense = covariance_columns(adjusted, cols, BundleOptions(huber=0), native=True)
+    assert pcg["solver"] != dense["solver"]
+    scale = np.abs(dense["columns"]).max()
+    assert np.abs(pcg["columns"] - dense["columns"]).max() < 1e-4 * scale
+
+
+def test_precision_free_gauge(truth):
+    from topolux.ba.covariance import estimate
+
+    p = perturbed(truth, seed=6)
+    p.center_prior[:] = np.nan
+    p.center_sigma[:] = np.nan
+    est = estimate(solve(p, BundleOptions(huber=0)).problem, BundleOptions(huber=0))
+    assert est["datum"] == "first camera"
+    assert est["sigma0"] == pytest.approx(0.3, rel=0.15)
+    assert est["intrinsics"][0]["sigma"]["fx"] > 0
+
+
+def test_adjust_report_has_precision(perturbed_survey):
+    rep = json.loads(perturbed_survey.artifacts["accuracy_final"].read_text())
+    assert rep["precision"]["sigma0"] > 0 and rep["precision"]["positions"]["n"] > 0
+    assert len(rep["precision"]["cameras"]) == rep["precision"]["positions"]["n"]
+    row = rep["intrinsics"][0]
+    assert row["sigma"]["fx"] > 0 and len(row["correlation"]) == 9
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_precision_with_unseen_pose(adjusted, native):
+    from topolux.ba.covariance import estimate
+
+    if native and not accel.native_available():
+        pytest.skip("compiled core not built")
+    p = adjusted.copy()
+    keep = p.obs_pose != 3  # a pose with no tie points would make the system singular
+    p.obs_pose, p.obs_point, p.obs_uv = p.obs_pose[keep], p.obs_point[keep], p.obs_uv[keep]
+    p.obs_sigma = p.obs_sigma[keep] if np.ndim(p.obs_sigma) else p.obs_sigma
+    est = estimate(p, BundleOptions(huber=0), native=native)
+    assert est["weak_poses"] == 1 and "error" not in est
+    assert est["intrinsics"][0]["sigma"]["fx"] > 0

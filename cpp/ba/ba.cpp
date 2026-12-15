@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -180,6 +181,7 @@ class Solver {
   }
 
   BaSummary run();
+  BaCovariance covariance(const std::vector<int64_t>& cols);
   double evaluate(const double* R, const double* t, const double* intr, const double* X) const;
 
  private:
@@ -448,7 +450,8 @@ class Solver {
         if (!xf || pl.touch.empty()) continue;
         double Vd[9], Vi[9];
         std::memcpy(Vd, pl.V, sizeof Vd);
-        for (int a = 0; a < 3; ++a) Vd[4 * a] += lambda * pl.Dx[a];
+        const double ridge = v_ridge_ * (pl.V[0] + pl.V[4] + pl.V[8]) / 3.0;
+        for (int a = 0; a < 3; ++a) Vd[4 * a] += lambda * pl.Dx[a] + ridge;
         if (!inverse3(Vd, Vi)) continue;
         // T_a = W_a Vi  (dim x 3)
         const size_t nt = pl.touch.size();
@@ -525,8 +528,17 @@ class Solver {
 
   // -- linear solvers ------------------------------------------------------
   bool solve_dense(std::vector<double>& x) {
+    std::vector<double> A;
+    if (!factor_dense(A)) return false;
+    x = rhs_;
+    cholesky_solve(A.data(), (int)n_red_, x.data());
+    return true;
+  }
+
+  // Dense copy of the reduced system, Cholesky factorized in place.
+  bool factor_dense(std::vector<double>& A) const {
     const int n = (int)n_red_;
-    std::vector<double> A((size_t)n * n, 0.0);
+    A.assign((size_t)n * n, 0.0);
     for (const auto& pr : pair_list_) {
       const int da = block_dim(pr.a), db = block_dim(pr.b);
       const int64_t oa = block_offset(pr.a), ob = block_offset(pr.b);
@@ -537,10 +549,7 @@ class Solver {
           A[(ob + b) * n + (oa + a)] = S[db * a + b];
         }
     }
-    if (!cholesky(A.data(), n)) return false;
-    x = rhs_;
-    cholesky_solve(A.data(), n, x.data());
-    return true;
+    return cholesky(A.data(), n);
   }
 
   void matvec(const double* x, double* y) const {
@@ -570,10 +579,17 @@ class Solver {
   }
 
   bool solve_pcg(std::vector<double>& x, int& iters) {
-    const int64_t n = n_red_, nb = N_ + C_;
-    // block-Jacobi preconditioner: Cholesky factors of the diagonal blocks
-    std::vector<double> Pf(S_size_diag());
-    std::vector<int64_t> poff(nb);
+    std::vector<double> Pf;
+    std::vector<int64_t> poff;
+    block_jacobi(Pf, poff);
+    return pcg(rhs_.data(), x, iters, Pf, poff);
+  }
+
+  // block-Jacobi preconditioner: Cholesky factors of the diagonal blocks
+  void block_jacobi(std::vector<double>& Pf, std::vector<int64_t>& poff) const {
+    const int64_t nb = N_ + C_;
+    Pf.assign(S_size_diag(), 0.0);
+    poff.assign(nb, 0);
     {
       int64_t o = 0;
       for (int64_t b = 0; b < nb; ++b) {
@@ -589,6 +605,12 @@ class Solver {
         o += d * d;
       }
     }
+  }
+
+  // Preconditioned conjugate gradients for S x = b (b has n_red_ entries).
+  bool pcg(const double* b, std::vector<double>& x, int& iters, const std::vector<double>& Pf,
+           const std::vector<int64_t>& poff) const {
+    const int64_t n = n_red_, nb = N_ + C_;
     auto precond = [&](const double* r, double* z) {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -601,7 +623,7 @@ class Solver {
       }
     };
     x.assign(n, 0.0);
-    std::vector<double> r = rhs_, z(n), pv(n), q(n);
+    std::vector<double> r(b, b + n), z(n), pv(n), q(n);
     precond(r.data(), z.data());
     pv = z;
     double rz = 0, bn = 0;
@@ -663,7 +685,8 @@ class Solver {
         linearize_point(j, pl, false);
         double Vd[9], Vi[9];
         std::memcpy(Vd, pl.V, sizeof Vd);
-        for (int a = 0; a < 3; ++a) Vd[4 * a] += lambda * pl.Dx[a];
+        const double ridge = v_ridge_ * (pl.V[0] + pl.V[4] + pl.V[8]) / 3.0;
+        for (int a = 0; a < 3; ++a) Vd[4 * a] += lambda * pl.Dx[a] + ridge;
         if (!inverse3(Vd, Vi)) continue;
         double rhs[3] = {-pl.gx[0], -pl.gx[1], -pl.gx[2]};
         for (const auto& tt : pl.touch) {
@@ -731,6 +754,7 @@ class Solver {
   std::vector<int64_t> zero_dims_;
   std::unique_ptr<std::mutex[]> locks_;
   double gmax_ = 0;
+  double v_ridge_ = 0;
 };
 
 double Solver::evaluate(const double* R, const double* t, const double* intr, const double* X) const {
@@ -873,7 +897,66 @@ BaSummary Solver::run() {
   return s;
 }
 
+BaCovariance Solver::covariance(const std::vector<int64_t>& cols) {
+  BaCovariance out;
+  // A point seen by too few rays has a singular normal block; the tiny ridge
+  // acts as its pseudo-inverse (its coupling to the cameras lies in the range).
+  v_ridge_ = 1e-10;
+  out.cost = assemble(0.0);
+  v_ridge_ = 0.0;
+  out.free.assign(n_red_, 0);
+  for (int64_t u = 0; u < n_red_; ++u) out.free[u] = diag_[u] > 0 ? 1 : 0;
+  for (int64_t k = 0; k < p_.n_obs; ++k) {
+    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
+    const double* R = p_.R + 9 * i;
+    const double* X = p_.X + 3 * j;
+    const double z = R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + p_.t[3 * i + 2];
+    if (z > kMinDepth) out.valid_obs++;
+  }
+  const int64_t k = (int64_t)cols.size();
+  out.columns.assign((size_t)k * n_red_, 0.0);
+  const bool dense = n_red_ <= o_.dense_max_dim;
+  out.solver = dense ? "dense_cholesky" : "pcg";
+  std::vector<double> A;
+  if (dense && !factor_dense(A)) {
+    out.ok = false;
+    return out;
+  }
+  for (int64_t c = 0; c < k; ++c)
+    if (cols[c] < 0 || cols[c] >= n_red_) throw std::invalid_argument("bundle_covariance: column out of range");
+  std::vector<double> Pf;
+  std::vector<int64_t> poff;
+  if (!dense) block_jacobi(Pf, poff);
+  int64_t lin_iters = 0;
+  bool ok = true;
+  // the columns are independent: one per thread (the inner loops then run serially)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : lin_iters) reduction(&& : ok)
+#endif
+  for (int64_t c = 0; c < k; ++c) {
+    std::vector<double> e(n_red_, 0.0), x;
+    e[cols[c]] = 1.0;
+    if (dense) {
+      x = e;
+      cholesky_solve(A.data(), (int)n_red_, x.data());
+    } else {
+      int iters = 0;
+      if (!pcg(e.data(), x, iters, Pf, poff)) ok = false;
+      lin_iters += iters;
+    }
+    std::memcpy(out.columns.data() + (size_t)c * n_red_, x.data(), sizeof(double) * n_red_);
+  }
+  out.linear_iterations = lin_iters;
+  if (!ok) out.ok = false;
+  return out;
+}
+
 }  // namespace
+
+BaCovariance bundle_covariance(BaProblem& p, const BaOptions& opt, const std::vector<int64_t>& cols) {
+  Solver solver(p, opt);
+  return solver.covariance(cols);
+}
 
 BaSummary bundle_adjust(BaProblem& p, const BaOptions& opt) {
   Solver solver(p, opt);

@@ -272,6 +272,9 @@ class AdjustSection(_Section):
     rounds: int = 2
     max_iterations: int = 50
     dense_max_dim: int = 1500  # camera parameters solved with dense Cholesky; more uses PCG
+    # standard deviations and correlations of the intrinsics and camera poses
+    # for the quality report (inverse of the normal matrix)
+    precision: bool = True
 
 
 class DenseSection(_Section):
@@ -406,6 +409,8 @@ class SplatSection(_Section):
 
 class ReportSection(_Section):
     enabled: bool = True
+    pdf: bool = True  # also write report.pdf
+    overlap_cell_m: float = 0.0  # cell size of the overlap map; 0 = automatic (about 200 cells across)
 
 
 class ComputeSection(_Section):

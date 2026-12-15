@@ -37,6 +37,7 @@ OUTPUT_TITLES = {
     "mesh": ("Textured 3D mesh (OBJ)", "cube"),
     "mesh_ply": ("3D mesh (PLY)", "cube"),
     "report": ("Quality report (HTML)", "report"),
+    "report_pdf": ("Quality report (PDF)", "report"),
     "control": ("Control points (JSON)", "target"),
     "accuracy_final": ("Accuracy figures (JSON)", "check"),
     "accuracy": ("Accuracy before adjustment (JSON)", "check"),
@@ -77,6 +78,14 @@ def video_frames(outputs: dict) -> list[dict]:
     return rows
 
 
+def pdf_report(report_path) -> Path | None:
+    """The PDF written next to the HTML quality report, when there is one."""
+    if not report_path:
+        return None
+    p = Path(report_path).with_name("report.pdf")
+    return p if p.is_file() else None
+
+
 def _stats(metrics: dict, key: str) -> dict | None:
     for sec in ("adjust", "georef"):
         s = (metrics.get(sec) or {}).get(key)
@@ -90,6 +99,7 @@ class ReportPage(QWidget):
         super().__init__(parent)
         self.setObjectName("page")
         self.report_path: Path | None = None
+        self.pdf_path: Path | None = None
         self.workdir: Path | None = None
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -110,8 +120,10 @@ class ReportPage(QWidget):
         col.addWidget(self.sub)
         head.addLayout(col, 1)
         self.folder_btn = button(tr("Open output folder"), "flat", "folder", self.open_folder)
+        self.pdf_btn = button(tr("Open PDF report"), "flat", "report", self.open_pdf)
         self.html_btn = button(tr("Open full report"), "primary", "report", self.open_report)
         head.addWidget(self.folder_btn)
+        head.addWidget(self.pdf_btn)
         head.addWidget(self.html_btn)
         lay.addLayout(head)
         self.empty = label(tr("Results show here after the first processing run."), "muted")
@@ -169,6 +181,10 @@ class ReportPage(QWidget):
         self.volume.set_project(project, outputs)
         self.report_path = outputs.get("report")
         self.html_btn.setEnabled(self.report_path is not None)
+        self.pdf_path = pdf_report(self.report_path)
+        self.pdf_btn.setVisible(self.pdf_path is not None)
+        if self.pdf_path is not None:
+            outputs = {**outputs, "report_pdf": self.pdf_path}
         self.folder_btn.setEnabled(workdir is not None)
         rep = data.report_data(workdir) if workdir else {}
         m = rep.get("metrics", {})
@@ -291,6 +307,10 @@ class ReportPage(QWidget):
     def open_report(self):
         if self.report_path:
             self._open(self.report_path)
+
+    def open_pdf(self):
+        if self.pdf_path:
+            self._open(self.pdf_path)
 
     def open_folder(self):
         if self.workdir:

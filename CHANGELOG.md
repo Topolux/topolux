@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.13.0
+
+A quality report with the content of a Pix4D report, also as a PDF.
+
+- **Overlap map after alignment.** Every aligned photo is projected onto the
+  DSM with the orthomosaic kernel (hidden ground included) and the photos
+  seeing each spot are counted: red 1, orange 2, yellow 3 or 4, green 5 or
+  more. Median, share of the area with five or more photos, and a warning
+  when that share is under half. Saved as `report/overlap.png`, `.npy` and
+  `.json`; `[report] overlap_cell_m` sets the cell.
+- **Per photo counts:** keypoints, verified matches and matched photos from
+  the COLMAP database, and 3D tie points.
+- **Reprojection errors:** a histogram of the tie point residuals and, per
+  camera, the mean residual vectors in a grid over the sensor, to spot a
+  lens model that does not fit.
+- **Camera calibration with standard deviations.** Initial and adjusted
+  values of focal length, principal point and distortion with their
+  standard deviations and sigma0, from the inverse normal matrix of the
+  bundle adjustment. Correlations above 0.9 are listed; a focal length
+  strongly correlated with another parameter is a warning.
+- **Camera position and orientation uncertainty** (X, Y, Z in metres,
+  rotations in degrees) per camera when positions or control points fix the
+  datum. Computed in the compiled core, with a NumPy twin: dense for blocks
+  up to `[adjust] dense_max_dim` parameters (every camera), iterative and in
+  parallel for larger ones (24 sampled cameras, about 10 s for 900 photos on
+  four cores). `[adjust] precision` turns it off.
+- **Control point vector map:** horizontal residual arrows and vertical
+  bars of every control and check point.
+- **PDF report** (`report/report.pdf`) with the same content, made with
+  ReportLab (BSD, installed with Topolux). `[report] pdf` turns it off. The
+  Results page of the desktop window has an **Open PDF report** button.
+- The photo check summary of 1.12.0 is in both reports.
+- New page `docs/report.md`.
+
+Checked on a synthetic nadir flight with 75 % forward and 65 % side overlap:
+the overlap map gives 11.7 photos per spot in the middle of the block against
+11.4 from the flight plan, with the compiled core and with NumPy. On a
+simulated block with 0.3 px image noise sigma0 comes out at 0.30 px and the true focal length
+error lies inside the reported standard deviation; the iterative and dense
+solutions agree to 1e-9.
+
 ## 1.12.0
 
 Photo check before processing: problem photos are found before hours are

@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topolux"
-version = "1.12.0"
+version = "1.13.0"
 description = "Open-source photogrammetry suite for drone and aerial imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,6 +34,8 @@ dependencies = [
     "rawpy>=0.21",
     # DXF read and write (contours, boundary polygons) for CAD programs
     "ezdxf>=1.1",
+    # PDF quality report
+    "reportlab>=4.0",
     "tomli>=2; python_version < '3.11'",
     # COLMAP as a library, so SfM works without a separate COLMAP program
     "pycolmap>=4.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64')",

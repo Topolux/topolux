@@ -219,6 +219,7 @@ TR: dict[str, str] = {
     # results
     "Open output folder": "Çıktı klasörünü aç",
     "Open full report": "Tam raporu aç",
+    "Open PDF report": "PDF raporunu aç",
     "Results show here after the first processing run.": "Sonuçlar ilk işlemden sonra burada görünür.",
     "Processed {when} with Topolux {v}": "{when} tarihinde Topolux {v} ile işlendi",
     "Photos aligned": "Hizalanan fotoğraf",
@@ -255,6 +256,7 @@ TR: dict[str, str] = {
     "Textured 3D mesh (OBJ)": "Dokulu 3B model (OBJ)",
     "3D mesh (PLY)": "3B model (PLY)",
     "Quality report (HTML)": "Kalite raporu (HTML)",
+    "Quality report (PDF)": "Kalite raporu (PDF)",
     "Control points (JSON)": "Kontrol noktaları (JSON)",
     "Accuracy figures (JSON)": "Doğruluk değerleri (JSON)",
     "Accuracy before adjustment (JSON)": "Dengeleme öncesi doğruluk (JSON)",

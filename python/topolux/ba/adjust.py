@@ -66,6 +66,7 @@ class AdjustSettings:
     estimate_lever_arm: bool = False
     estimate_time_offset: bool = False
     time_offset_s: float = 0.0  # timing offset already applied to the positions (for the report)
+    precision: bool = True  # standard deviations of intrinsics and poses for the report
 
 
 @dataclass
@@ -336,7 +337,30 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
                            if len(out_p.lever_arm) else list(s.lever_arm)}
     if offsets is not None:
         report["offsets"] = offsets
+    if s.precision:
+        report_progress(0.95, "parameter precision")
+        _add_precision(report, out_p, lay, recon, s, native)
     return AdjustResult(out_recon, report)
+
+
+def _add_precision(report: dict, p: BundleProblem, lay: _Layout, recon: Reconstruction, s: AdjustSettings,
+                   native) -> None:
+    """Standard deviations of the intrinsics and camera poses (see :mod:`topolux.ba.covariance`)."""
+    from topolux.ba.covariance import estimate, position_stats
+
+    est = estimate(p, s.options, native)
+    for row, cam in zip(report.get("intrinsics", []), est.get("intrinsics", [])):
+        row["sigma"] = cam["sigma"]
+        row["correlation"] = cam["correlation"]
+        row["high_correlation"] = cam["high_correlation"]
+    rows = est.pop("pose_rows", [])
+    est.pop("intrinsics", None)
+    est["positions"] = position_stats(rows)
+    est["cameras"] = [{"image": recon.images[lay.image_ids[i]].name, "sx": r[0], "sy": r[1], "sz": r[2],
+                       "omega_deg": r[3], "phi_deg": r[4], "kappa_deg": r[5]} for i, *r in rows]
+    report["precision"] = est
+    log.info("parameter precision: sigma0 %.3f, %d poses evaluated in %.2f s", est.get("sigma0", float("nan")),
+             est.get("poses_evaluated", 0), est.get("seconds", 0.0))
 
 
 OFFSET_ROUNDS = 4

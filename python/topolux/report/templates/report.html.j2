@@ -20,14 +20,16 @@ th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:right;
 th:first-child, td:first-child { text-align:left; } th { font-weight:600; background:var(--panel); }
 .warn { border-left:4px solid var(--warn); background:#fffbeb; padding:8px 12px; margin:6px 0; }
 .figs { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:16px; }
-figure { margin:0; } figure img, svg.topview { max-width:100%; height:auto; border:1px solid var(--line);
+figure { margin:0; } figure img, svg.topview, svg.chart { max-width:100%; height:auto; border:1px solid var(--line);
   border-radius:6px; background:#fff; } figcaption { color:var(--muted); font-size:13px; }
+img.pixel { image-rendering:pixelated; }
+details summary { cursor:pointer; color:var(--muted); margin:8px 0; }
 code { font-size:13px; }
 </style>
 </head>
 <body>
 <h1>{{ project }}</h1>
-<div class="muted">Topolux {{ version }} · {{ created }} · {{ system.kernels }} kernels, {{ system.threads }} threads</div>
+<div class="muted">Topolux {{ version }} · {{ created }} · {{ system.kernels }} kernels, {{ system.threads }} threads{% if pdf_name %} · <a href="{{ pdf_name }}">PDF</a>{% endif %}</div>
 
 {% set sfm = metrics.get('sfm', {}) %}{% set dsm = metrics.get('dsm', {}) %}
 {% set cp = georef.get('cp_stats', {}) %}{% set gcp = georef.get('gcp_stats', {}) %}
@@ -49,6 +51,7 @@ code { font-size:13px; }
   {% if ortho_preview %}<figure><img src="{{ ortho_preview }}" alt="Orthomosaic preview"><figcaption>Orthomosaic, {{ ((metrics.get('ortho', {}).get('resolution_m') or 0) * 100) | num(2) }} cm per pixel.</figcaption></figure>{% endif %}
   {% if dsm_preview %}<figure><img src="{{ dsm_preview }}" alt="DSM preview"><figcaption>DSM, {{ dsm.get('z_min') | num(1) }} to {{ dsm.get('z_max') | num(1) }} m.</figcaption></figure>{% endif %}
   {% if dtm_preview %}{% set dtm = metrics.get('dtm', {}) %}<figure><img src="{{ dtm_preview }}" alt="DTM preview"><figcaption>DTM (ground only), {{ ((dtm.get('ground_fraction') or 0) * 100) | num(0) }} % of the points classified as ground.</figcaption></figure>{% endif %}
+  {% if overlap and overlap.get('png') %}<figure><img class="pixel" src="{{ overlap.png }}" alt="Overlap map"><figcaption>{% if overlap.method == 'visibility' %}Photos that see each spot of the surface{% else %}Photos per tie point (median in each cell, no surface model){% endif %}: red 1, orange 2, yellow 3 or 4, green 5 or more. Median {{ overlap.get('median') | num(0) }}, {{ ((overlap.get('good_fraction') or 0) * 100) | num(0) }} % of the area with 5 or more; cells of {{ overlap.cell_m | num(2) }} m.</figcaption></figure>{% endif %}
   {% set mesh = metrics.get('mesh') %}{% if mesh %}<p>Mesh ({{ mesh.backend }}): {{ mesh.faces }} faces, {{ mesh.area_m2 | num(0) }} m² surface{% if mesh.get('textured_faces') is not none %}, {{ (100 * mesh.textured_faces / (mesh.faces or 1)) | num(1) }} % textured from {{ mesh.views_used }} images on {{ mesh.pages }} atlas pages{% endif %}.</p>{% endif %}
 </div>
 
@@ -103,6 +106,7 @@ code { font-size:13px; }
 {% for r in georef[role] %}<tr><td>{{ r.name }}</td><td>{{ r.dx | num }}</td><td>{{ r.dy | num }}</td><td>{{ r.dz | num }}</td><td>{{ ((r.dx ** 2 + r.dy ** 2) ** 0.5) | num }}</td><td>{{ r.views }}</td><td>{{ r.reproj_px | num(2) }}</td></tr>{% endfor %}
 </table>
 {% endif %}{% endfor %}
+{% if svgs.get('control') %}<figure>{{ svgs.control | safe }}<figcaption>Residuals of the GCPs (red) and check points (green): arrows show the horizontal error, grey bars the vertical error (up is positive), both enlarged by the same factor.</figcaption></figure>{% endif %}
 {% if accuracy_csv %}<p class="muted">Residuals and RMSE as a table: <a href="{{ accuracy_csv }}">{{ accuracy_csv }}</a></p>{% endif %}
 
 {% if georef.get('adjusted') %}
@@ -114,10 +118,29 @@ code { font-size:13px; }
   {% for r in georef.get('rounds', []) %}<tr><th>Round {{ loop.index }}</th><td>{{ r.iterations }} iterations, {{ r.solver }} ({{ r.backend }}), {{ r.termination }}, {{ r.seconds | num(2) }} s</td></tr>{% endfor %}
 </table>
 {% if georef.get('intrinsics') %}
-<h3>Self-calibration</h3>
+<h3>Camera calibration</h3>
 <table><tr><th>Camera</th><th></th><th>fx</th><th>fy</th><th>cx</th><th>cy</th><th>k1</th><th>k2</th><th>k3</th><th>p1</th><th>p2</th></tr>
-{% for c in georef.intrinsics %}{% for tag in ('before', 'after') %}<tr><td>{{ c.label if tag == 'before' else '' }}</td><td>{{ tag }}</td>{% for k in ('fx', 'fy', 'cx', 'cy') %}<td>{{ c[tag][k] | num(2) }}</td>{% endfor %}{% for k in ('k1', 'k2', 'k3', 'p1', 'p2') %}<td>{{ c[tag][k] | num(5) }}</td>{% endfor %}</tr>{% endfor %}{% endfor %}
+{% for c in georef.intrinsics %}{% for tag, label in (('before', 'initial'), ('after', 'final'), ('sigma', 'sigma')) %}{% if c.get(tag) %}<tr><td>{{ c.label if tag == 'before' else '' }}</td><td>{{ label }}</td>{% for k in ('fx', 'fy', 'cx', 'cy') %}<td>{{ c[tag][k] | num(2) }}</td>{% endfor %}{% for k in ('k1', 'k2', 'k3', 'p1', 'p2') %}<td>{{ c[tag][k] | num(5) }}</td>{% endfor %}</tr>{% endif %}{% endfor %}{% endfor %}
 </table>
+<p class="muted">Focal length and principal point in pixels; sigma is the standard deviation from the adjustment{% if precision.get('sigma0') %} (a posteriori sigma0 {{ precision.sigma0 | num(3) }}){% endif %}.</p>
+{% for c in georef.intrinsics %}{% if c.get('high_correlation') %}<p class="warn">{{ c.label }}: correlation above 0.9 between {% for a, b, r in c.high_correlation %}{{ a }} and {{ b }} ({{ '%+.2f' | format(r) }}){{ ', ' if not loop.last }}{% endfor %}. The radial terms k1, k2 and k3 are nearly always coupled; a focal length coupled to another parameter can move heights.</p>{% endif %}{% endfor %}
+{% endif %}
+{% set pp = precision.get('positions') or {} %}
+{% if pp.get('mean') %}
+<h3>Camera position and orientation uncertainty</h3>
+<table><tr><th></th><th>X (m)</th><th>Y (m)</th><th>Z (m)</th><th>Omega (°)</th><th>Phi (°)</th><th>Kappa (°)</th></tr>
+{% for tag in ('mean', 'max') %}<tr><td>{{ 'mean sigma' if tag == 'mean' else 'largest sigma' }}</td>{% for k in ('x', 'y', 'z') %}<td>{{ pp[tag][k] | num(3) }}</td>{% endfor %}{% for k in ('omega', 'phi', 'kappa') %}<td>{{ pp[tag][k] | num(4) }}</td>{% endfor %}</tr>{% endfor %}
+</table>
+<p class="muted">From {{ pp.n }} of {{ precision.poses }} cameras{% if pp.n < precision.poses %} (an even sample){% endif %}; datum: {{ precision.datum }}. Rotation sigmas are about the X, Y and Z axes of the map.</p>
+{% elif precision.get('datum') == 'first camera' %}
+<p class="muted">Camera position uncertainties are not given: without camera positions or GCPs the model has no datum except its first camera.</p>
+{% endif %}
+{% if residuals %}
+<h3>Reprojection errors</h3>
+<div class="figs">
+  {% if svgs.get('histogram') %}<figure>{{ svgs.histogram | safe }}<figcaption>Length of the reprojection error of every tie point observation{% if residuals.histogram.above %}; {{ residuals.histogram.above | num }} above the last bin{% endif %}.</figcaption></figure>{% endif %}
+  {% for g in residuals.cameras %}{% if svgs.get('field_' ~ g.camera) %}<figure>{{ svgs['field_' ~ g.camera] | safe }}<figcaption>{{ g.label }}: mean residual in each part of the image (RMS {{ g.rms | num(2) }} px). Arrows that point the same way show a calibration that does not fit the lens.</figcaption></figure>{% endif %}{% endfor %}
+</div>
 {% endif %}
 {% endif %}
 
@@ -141,6 +164,19 @@ code { font-size:13px; }
 {% if photo_check.flagged %}<table><tr><th>Photo</th><th>Warnings</th></tr>
 {% for f in photo_check.flagged %}<tr><td>{{ f.name }}{% if f.excluded %} (left out){% endif %}</td><td>{{ f.texts | join('; ') }}</td></tr>{% endfor %}
 </table>{% if photo_check.more %}<p class="muted">and {{ photo_check.more }} more in check/check.json</p>{% endif %}{% endif %}
+{% endif %}
+
+{% if photos and photos.rows %}{% set ps = photos.summary %}
+<h2>Photos</h2>
+<table>
+  <tr><th>Keypoints per photo (median)</th><td>{{ ps.get('keypoints_median') | num(0) }}</td></tr>
+  {% if ps.get('matches_median') is not none %}<tr><th>Verified matches per photo (median)</th><td>{{ ps.matches_median | num(0) }}</td></tr>{% endif %}
+  <tr><th>3D tie points per photo (median)</th><td>{{ ps.get('tie_points_median') | num(0) }}</td></tr>
+</table>
+<details><summary>All {{ photos.rows | length }} photos</summary>
+<table><tr><th>Photo</th><th>Keypoints</th><th>Matches</th><th>Matched photos</th><th>3D tie points</th></tr>
+{% for r in photos.rows %}<tr><td>{{ r.name }}{% if not r.registered %} (not registered){% endif %}</td><td>{{ r.keypoints | num }}</td><td>{{ r.matches | num }}</td><td>{{ r.matched_photos | num }}</td><td>{{ r.tie_points | num }}</td></tr>{% endfor %}
+</table></details>
 {% endif %}
 
 <h2>Reconstruction</h2>

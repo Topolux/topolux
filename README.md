@@ -31,7 +31,7 @@ accuracy report, from the command line, Python or a desktop window.
 | `contours` | Contour lines from the terrain model as GeoPackage and DXF, with major and minor lines. |
 | `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
 | `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
-| `report`  | Self-contained HTML report and a JSON summary. |
+| `report`  | Quality report as HTML and PDF, and a JSON summary. |
 
 Photos from phones and cameras are read in any format they come in: JPEG,
 HEIC/HEIF, RAW (DNG, CR2, NEF, ...) and MP4/MOV video, with nothing to
@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.12.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.13.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -160,7 +160,7 @@ See [terrain products](docs/terrain.md).
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
 `dtm/cloud_classified.las`, `contours/contours.gpkg` and `.dxf`,
 `ortho/orthomosaic.tif`, `dense/cloud.las`,
-`mesh/mesh.obj` and `report/report.html`. See
+`mesh/mesh.obj`, `report/report.html` and `report/report.pdf`. See
 [getting started](docs/getting-started.md) and all options in
 [docs/configuration.md](docs/configuration.md).
 
