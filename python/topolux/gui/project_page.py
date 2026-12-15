@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from topolux.core.config import Config, dump_config
 from topolux.gui import fields as F
 from topolux.gui import presets, scan, theme
+from topolux.gui.check_card import CheckCard
 from topolux.gui.crs import CrsPicker
 from topolux.gui.crs import describe as crs_describe
 from topolux.gui.i18n import number, tr
@@ -176,6 +177,8 @@ class OverviewView(QWidget):
         self.notes = label("", "warn", wrap=True)
         self.notes.hide()
         lay.addWidget(self.notes)
+        self.check = CheckCard()
+        lay.addWidget(self.check)
         # kind of project
         m = Card(tr("Kind of project"), tr("Changes the outputs and how the photos are matched and scaled."))
         mrow = QHBoxLayout()
@@ -504,6 +507,7 @@ class ProjectPage(QStackedWidget):
         self.overview.preset_chosen.connect(self._preset)
         self.overview.mode_chosen.connect(self._mode)
         self.overview.output_toggled.connect(self._output)
+        self.overview.check.exclude_changed.connect(lambda names: self._edit("project.exclude", names))
         self.settings.changed.connect(self._from_settings)
         self.timer = QTimer(self)
         self.timer.setInterval(150)
@@ -520,6 +524,7 @@ class ProjectPage(QStackedWidget):
             self._start_scan(cfg)
         self.settings.set_config(cfg)
         self.overview.set_config(cfg, self.survey)
+        self.overview.check.request(cfg)
         if self.advanced.tabs.currentIndex() == 1:
             self._tab_changed(1)
 
@@ -552,6 +557,7 @@ class ProjectPage(QStackedWidget):
         self.cfg = new
         self.settings.set_config(new)
         self.overview.set_config(new, self.survey)
+        self.overview.check.request(new)
         self.changed.emit(new)
 
     def _edit(self, key, value):
@@ -587,6 +593,7 @@ class ProjectPage(QStackedWidget):
     def _from_settings(self, cfg):
         self.cfg = cfg
         self.overview.set_config(cfg, self.survey)
+        self.overview.check.request(cfg)
         self.changed.emit(cfg)
 
     def _open_folder(self):

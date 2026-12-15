@@ -95,6 +95,35 @@ class Project:
     def status(self) -> list[dict]:
         return self.pipeline.status()
 
+    def check(self, progress=None, threads: int = 0):
+        """Check the photos before processing: blur, exposure, copies, GPS, overlap.
+
+        Returns a :class:`topolux.check.CheckResult`; nothing is changed. See
+        :meth:`exclude` to leave photos out.
+        """
+        from topolux.check import check_project
+
+        return check_project(self.config, progress=progress, threads=threads or self.config.compute.threads)
+
+    def exclude(self, names, add: bool = True) -> list[str]:
+        """Leave photos out of processing (names relative to the image folder).
+
+        With ``add`` the names join those already left out; otherwise they
+        replace them (an empty list takes every photo back). The project file
+        is updated when the project has one. Returns the new list.
+        """
+        from topolux.check.exclude import set_excluded
+        from topolux.gui.fields import with_value
+
+        new = sorted(set(self.config.project.exclude if add else ()) | {str(n).replace("\\", "/") for n in names})
+        base = self.config.base_dir
+        self.config = with_value(self.config, "project.exclude", new)
+        self.config.base_dir = base
+        self._pipeline = None
+        if self.path is not None:
+            set_excluded(self.path, new)
+        return new
+
     def volume(self, polygons, surface: str | Path = "dsm", base: str = "triangulated", *,
                base_z: float | None = None, base_surface: str | Path | None = None,
                use_polygon_z: bool = False, sigma: float | None = None) -> list[dict]:

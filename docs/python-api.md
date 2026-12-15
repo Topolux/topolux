@@ -13,6 +13,11 @@ project.run(["ortho"], force=["ortho"])    # one stage again
 `project.config` is the validated configuration (pydantic); change it and
 call `project.save()` to write `topolux.toml`.
 
+`project.check()` runs the [photo check](check.md) and returns a
+`CheckResult` (per photo warnings in `.photos`, overlap and GSD in
+`.summary`); `project.exclude(result.flagged())` leaves the photos with
+warnings out, and `project.exclude(names, add=False)` puts them back.
+
 ## Background runs
 
 ```python

@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.12.0
+
+Photo check before processing: problem photos are found before hours are
+spent on them.
+
+- **`topolux check`** and a new `check` step list, for every photo:
+  - **blur**, by comparing the fine detail of the ground with the next two
+    overlapping photos (matched with a shift predicted from GPS and gimbal),
+    in four directions, so motion blur along the flight line is found and a
+    darker exposure is not taken for blur;
+  - **exposure**: clipped white or black pixels, and brightness against the
+    neighbouring photos in EV;
+  - **copies**: the same file twice, or a near-identical photo while hovering;
+  - **metadata**: missing GPS, another camera or zoom, long pauses, photos
+    taken near the ground at take-off or landing, stray positions.
+- **Overlap estimate** from GPS, height and gimbal: forward and side overlap
+  per photo, a coverage map (`check/coverage.png`) with the number of photos
+  seeing each spot, coverage gaps, and the ground sampling distance.
+- **Leaving photos out.** Nothing is removed by itself. `[project] exclude`
+  lists the photos left out; `topolux check --exclude`,
+  `Project.exclude()` and the boxes on the new Photo check card of the
+  desktop window write it, keeping the rest of the settings file. Leaving
+  photos out does not count as a change of the other settings.
+- The report has a new "Photo check" section with the coverage map and the
+  photos with warnings.
+- Settings in `[check]`: `min_sharpness` (0.5), `max_clipped`,
+  `max_exposure_ev`, `min_forward_overlap`, `min_side_overlap`,
+  `flight_height`. See `docs/check.md`.
+- Pixel results are cached in `check/pixels.json`; a check of 26 photos of
+  1200 x 900 takes about a second.
+
+Checked on the synthetic survey with added damage (Gaussian and motion
+blur, overexposure, a dark photo, a copy, a photo without GPS, a missing
+photo): each damaged photo is flagged with the right warning and the clean
+survey gives no warnings. Forward and side overlap come out at 75 % and 65 %
+as flown.
+
 ## 1.11.0
 
 Contour lines, cut and fill volumes, and a processing area. First step of the

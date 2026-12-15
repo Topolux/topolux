@@ -38,6 +38,7 @@ class ImageMeta:
     lon: float | None = None
     alt: float | None = None
     alt_ref: str = "unknown"  # "msl" for EXIF/DJI absolute altitude
+    relative_alt: float | None = None  # height above the take-off point (DJI XMP), m
     gimbal: tuple[float, float, float] | None = None  # yaw, pitch, roll
     rtk_flag: int | None = None
     rtk_std: tuple[float, float, float] | None = None  # east, north, up (m)
@@ -156,6 +157,7 @@ def read_image_meta(path: str | Path) -> ImageMeta:
         alt = _f(xmp, "AbsoluteAltitude")
         if alt is not None:
             meta.alt, meta.alt_ref = alt, "msl"
+        meta.relative_alt = _f(xmp, "RelativeAltitude")
         yaw = _f(xmp, "GimbalYawDegree")
         pitch = _f(xmp, "GimbalPitchDegree")
         roll = _f(xmp, "GimbalRollDegree")

@@ -18,6 +18,7 @@ accuracy report, from the command line, Python or a desktop window.
 | Stage     | What it does |
 |-----------|--------------|
 | `frames`  | Key frames from videos (phones, action cameras): sharp frames picked as the view moves, with camera tags and GPS. |
+| `check`   | Photo check before processing: blurred photos (against the overlapping photos), clipped or uneven exposure, copies, missing GPS, camera or zoom changes, forward and side overlap, coverage gaps and GSD. Warns only; see [photo check](docs/check.md). |
 | `import`  | Reads images, EXIF and DJI XMP tags (GPS, RTK flag and accuracy, gimbal, calibrated focal length). Camera positions can come from the EXIF, a CSV file by image name, or a trajectory (CSV with times or RTKLIB `.pos`) interpolated at the image times. |
 | `control` | Ground control and check points (CSV or ODM-style `gcp_list.txt`) with their image measurements. |
 | `targets` | Printed ArUco markers found in the images, for scale and axes in close-range projects. |
@@ -82,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.11.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.12.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -135,6 +136,15 @@ topolux run -c statue
 
 See [close range](docs/closerange.md) for scale bars, coded targets, masks
 and mixing drone and ground images.
+
+Check the photos before processing, and leave out the ones with problems:
+
+```
+topolux check -c survey             # blur, exposure, copies, GPS, overlap, GSD
+topolux check -c survey --exclude   # leave every photo with a warning out
+```
+
+See [photo check](docs/check.md).
 
 Cut and fill volume of stockpiles or pits drawn in QGIS, Google Earth or a
 CAD program, and a processing area that cuts every product to a polygon

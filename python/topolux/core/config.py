@@ -49,6 +49,8 @@ class ProjectSection(_Section):
     # processing area: polygon file (GeoPackage, GeoJSON, KML/KMZ or DXF); the point cloud,
     # DSM, DTM, orthomosaic and contours are cut to it. DXF is read in the project's system.
     boundary: Path | None = None
+    # photos left out of processing, as names relative to the image folder (e.g. from `topolux check`)
+    exclude: list[str] = Field(default_factory=list)
 
 
 class CrsSection(_Section):
@@ -328,6 +330,18 @@ class ContoursSection(_Section):
     min_length: float = 0.0  # drop lines shorter than this (m); 0 = five cells
 
 
+class CheckSection(_Section):
+    # Photo check before processing (`topolux check`): blur, exposure, copies, GPS and overlap.
+    # It only warns; photos are left out with [project] exclude.
+    enabled: bool = True
+    min_sharpness: float = 0.5  # flag photos with less than this share of the detail of overlapping photos
+    max_clipped: float = 0.05  # flag photos with more than this share of pure black or pure white pixels
+    max_exposure_ev: float = 1.0  # flag photos this many EV brighter or darker than the photos around them
+    min_forward_overlap: float = 0.6  # flag lower forward overlap (0.75 or more is recommended)
+    min_side_overlap: float = 0.3  # flag lower side overlap (0.6 or more is recommended)
+    flight_height: float = 0.0  # height above the ground (m) for photos that do not store it; 0 = from the photos
+
+
 class ClassifySection(_Section):
     # Point cloud classes (ASPRS): ground, low/medium/high vegetation, building, noise.
     enabled: bool = True
@@ -446,6 +460,7 @@ class Config(_Section):
     dsm: DsmSection = Field(default_factory=DsmSection)
     dtm: DtmSection = Field(default_factory=DtmSection)
     contours: ContoursSection = Field(default_factory=ContoursSection)
+    check: CheckSection = Field(default_factory=CheckSection)
     classify: ClassifySection = Field(default_factory=ClassifySection)
     ortho: OrthoSection = Field(default_factory=OrthoSection)
     mesh: MeshSection = Field(default_factory=MeshSection)
@@ -498,11 +513,12 @@ class Config(_Section):
     def section(self, name: str) -> dict:
         """JSON-ready dump of one section (used for stage fingerprints).
 
-        ``project.boundary`` is left out: the stages it affects add the polygon
-        file itself to their input signature, so drawing an area does not redo
-        the image alignment.
+        ``project.boundary`` and ``project.exclude`` are left out: the stages
+        they affect add the polygon file and the list of photos to their input
+        signature, so drawing an area does not redo the image alignment and
+        leaving out a photo redoes only what depends on the photos.
         """
-        exclude = {"boundary"} if name == "project" else None
+        exclude = {"boundary", "exclude"} if name == "project" else None
         return getattr(self, name).model_dump(mode="json", exclude=exclude)
 
 
@@ -569,6 +585,10 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "",
         "[contours]",
         "interval = 0   # contour step (m); 0 = chosen from the height range",
+        "",
+        "[check]",
+        "# photo check before processing (topolux check): blur, exposure, copies, GPS, overlap",
+        "min_sharpness = 0.5   # warn when a photo shows less than half the detail of the photos overlapping it",
         "",
         "[ortho]",
         "true_ortho = true",

@@ -21,6 +21,7 @@ them).
 | `masks` | none | Folder of PNG masks (`<image name>.png` or `<image stem>.png`), black where the image is to be ignored. |
 | `groups` | `[]` | Sub folders with their own settings: `{ folder = "ground", positions = "none" }` leaves the GPS of those images out. |
 | `boundary` | none | Processing area: a polygon file (GeoPackage, GeoJSON, KML/KMZ or DXF). The dense cloud, DSM, DTM, orthomosaic, mesh and contour lines are cut to it. Drawing or changing it reruns the steps from the dense cloud on, not the alignment. See [terrain products](terrain.md). |
+| `exclude` | `[]` | Photos left out of processing (names relative to `images`). Set by `topolux check --exclude` or the Photo check card; leaving photos out or putting them back does not count as a change of the other settings. See [photo check](check.md). |
 
 ## `[video]`
 
@@ -239,6 +240,20 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 
 3D Gaussian Splatting model (`splat/splats.ply`), off by default. See
 [Gaussian splatting](splat.md) for every key.
+
+## `[check]`
+
+Photo check before processing; see [photo check](check.md). It only warns.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | Run the `check` step with the project. |
+| `min_sharpness` | 0.5 | Warn when a photo shows less than this share of the fine detail of the overlapping photos over the same ground. |
+| `max_clipped` | 0.05 | Warn when more than this share of the pixels is pure white or pure black. |
+| `max_exposure_ev` | 1.0 | Warn when a photo is this many EV brighter or darker than the photos around it. |
+| `min_forward_overlap` | 0.6 | Warn below this forward overlap (along the flight line). |
+| `min_side_overlap` | 0.3 | Warn below this side overlap (with the neighbouring line). |
+| `flight_height` | 0 | Height above the ground in metres for the overlap estimate; 0 = from the photos (DJI `RelativeAltitude`). |
 
 ## `[report]`
 
