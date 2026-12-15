@@ -90,6 +90,7 @@ def strip_priors(recon: Reconstruction) -> Reconstruction:
 def georeference(recon: Reconstruction, control: ControlSet | None, target: str | None,
                  method: str = "auto", ransac_threshold_m: float = 3.0, ransac_iterations: int = 500,
                  positions: str = "auto") -> GeorefResult:
+    control = control.surveyed() if control is not None else None  # tie points carry no coordinates
     control = control if control is not None and control.points else None
     ignored = ""
     if method in ("auto", "positions", "both"):

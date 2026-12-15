@@ -47,6 +47,22 @@ struct BaProblem {
   const uint8_t* motion_free = nullptr;   // n_poses * 6 (may be null)
   const double* motion_prior = nullptr;   // n_poses * 6
   const double* motion_sigma = nullptr;   // n_poses * 6
+  // Camera rigs: a pose is then a rig frame (the pose of its reference
+  // camera), and an observation by another sensor s of the rig sees
+  // x = R_s (R X + t) + t_s. The sensor constants R_s, t_s are shared by all
+  // frames and, where sensor_free is set, solved as unknowns: 6 per sensor
+  // after the intrinsics in the reduced vector (rotation increment on the
+  // left, then translation). A prior ties them to sensor_prior_R/_t with
+  // sensor_sigma (rotation in rad, translation in m; NaN = no prior).
+  int64_t n_sensors = 0;
+  const int32_t* obs_sensor = nullptr;      // n_obs, -1 = the pose's own camera
+  double* sensor_R = nullptr;               // n_sensors * 9
+  double* sensor_t = nullptr;               // n_sensors * 3
+  const int32_t* sensor_cam = nullptr;      // n_sensors, camera (intrinsics) of each sensor
+  const uint8_t* sensor_free = nullptr;     // n_sensors * 6
+  const double* sensor_prior_R = nullptr;   // n_sensors * 9
+  const double* sensor_prior_t = nullptr;   // n_sensors * 3
+  const double* sensor_sigma = nullptr;     // n_sensors * 6
 };
 
 struct BaOptions {
@@ -90,7 +106,8 @@ BaSummary bundle_adjust(BaProblem& p, const BaOptions& opt);
 // matrix with the points eliminated, no damping) at the current parameters.
 // Scaled by the variance factor they are the covariance of the pose and
 // intrinsic parameters. ``cols`` are indices into the reduced vector
-// (6 per pose, 12 when motion is free, then 9 per camera). Dimensions that
+// (6 per pose, 12 when motion is free, then 9 per camera, then 6 per rig
+// sensor when any sensor is free). Dimensions that
 // are fixed or unobserved have free = 0 and carry no meaning.
 struct BaCovariance {
   std::vector<double> columns;  // cols.size() * reduced_dim, one column after another

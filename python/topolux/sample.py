@@ -15,12 +15,18 @@ taken in flight by a rolling shutter camera: each image row is rendered from
 where the drone was when that row was read out (33 ms readout of a DJI
 FC330), and the photos carry DJI flight speeds and sub-second times, so the
 correction of the bundle adjustment can be tried and seen in the report.
+
+With ``rig`` (``topolux sample --rig``) a five-camera oblique head flies over
+a small town: a nadir camera and four cameras tilted 45 degrees forward,
+backward, left and right, all fixed to each other and released together.
+Each camera writes into its own folder with the same file name per moment,
+as such heads do, and the rig constants are kept in ``truth/rig.json``.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -57,6 +63,8 @@ class SampleSpec:
     rolling_shutter: bool = False
     speed: float = 9.0  # flight speed along the lines (m/s)
     wind: float = 2.5  # drift across the lines (m/s)
+    # five-camera oblique head (see the module docs): "" or a rigid preset such as "oblique-5x45"
+    rig: str = ""
 
     @property
     def gsd(self) -> float:
@@ -155,13 +163,21 @@ class Scene:
             (np.abs(x - self.road_x) < 0.08) & ((y // 3) % 2 == 0))
         rgb = np.where(line[..., None], 235.0, rgb)
         g = self.ground(x, y)
-        for x0, y0, x1, y1, _, col in self.boxes:
-            inside = (x >= x0 - 1e-6) & (x < x1 + 1e-6) & (y >= y0 - 1e-6) & (y < y1 + 1e-6)
-            roof = inside & (z > g + 1.0)
+        # walls: points well above the ground and below the roof; brick-like texture along the wall and up
+        along = x + y
+        n_wall = fbm(along, z, (0.5, 0.2), s + 11)
+        bricks = 0.85 + 0.15 * (((along // 0.5) + (z // 0.25)) % 2)
+        win = ((along % 3.0) > 1.6) & ((z % 3.0) > 1.2) & ((z % 3.0) < 2.4)
+        for x0, y0, x1, y1, h, col in self.boxes:
+            inside = (x >= x0 - 0.05) & (x < x1 + 0.05) & (y >= y0 - 0.05) & (y < y1 + 0.05)
+            top = self.ground(np.array(x0), np.array(y0)) + h
+            roof = inside & (z > top - 0.15)
             tile = col * (0.8 + 0.35 * n_hi[..., None]) * (0.9 + 0.1 * (((x - x0) // 0.6) % 2))[..., None]
             rgb = np.where(roof[..., None], tile, rgb)
-            wall = (z > g + 0.3) & ~roof & (np.abs(z - g) > 0.3)
-            rgb = np.where((wall & inside)[..., None], col * 0.55, rgb)
+            wall = inside & ~roof & (z > g + 0.2)
+            face = col * 0.6 * (bricks * (0.75 + 0.5 * n_wall))[..., None]
+            face = np.where(win[..., None], np.array([60.0, 75.0, 95.0]) * (0.8 + 0.4 * n_wall[..., None]), face)
+            rgb = np.where(wall[..., None], face, rgb)
         for tx, ty in self.targets.values():  # 1 m checkerboard targets
             dx, dy = x - tx, y - ty
             on = (np.abs(dx) < 0.5) & (np.abs(dy) < 0.5)
@@ -287,8 +303,9 @@ def exif_bytes(lat: float, lon: float, h: float, focal_px: float, index: int, se
     return exif.tobytes()
 
 
-def xmp_bytes(yaw_deg: float, relative_altitude: float, speed_enu=None) -> bytes:
-    """DJI-style XMP with the gimbal angles of a nadir photo and, optionally, the flight speed (east, north, up)."""
+def xmp_bytes(yaw_deg: float, relative_altitude: float, speed_enu=None, pitch_deg: float = -90.0) -> bytes:
+    """DJI-style XMP with the gimbal angles of a photo (nadir by default) and, optionally, the flight speed
+    (east, north, up)."""
     speed = ""
     if speed_enu is not None:  # DJI: X north, Y east, Z down
         ve, vn, vu = speed_enu
@@ -297,7 +314,7 @@ def xmp_bytes(yaw_deg: float, relative_altitude: float, speed_enu=None) -> bytes
     return (
         '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
         '<rdf:Description xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
-        f'drone-dji:GimbalYawDegree="{yaw_deg:+.2f}" drone-dji:GimbalPitchDegree="-90.00" '
+        f'drone-dji:GimbalYawDegree="{yaw_deg:+.2f}" drone-dji:GimbalPitchDegree="{pitch_deg:+.2f}" '
         f'drone-dji:GimbalRollDegree="+0.00" {speed}drone-dji:RelativeAltitude="{relative_altitude:+.2f}"/>'
         "</rdf:RDF></x:xmpmeta>"
     ).encode()
@@ -313,6 +330,8 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     from topolux.georef.crs import transform
 
     spec = spec or SampleSpec()
+    if spec.rig:
+        return _make_rig_sample(Path(root), spec, progress, threads or os.cpu_count() or 1)
     threads = threads or os.cpu_count() or 1
     root = Path(root)
     (root / "images").mkdir(parents=True, exist_ok=True)
@@ -438,6 +457,179 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     return Sample(root, names, np.array(centers), gcps, info)
 
 
+def _write_control(root: Path, scene: Scene, grid: HeightGrid, shots, brown, w, h):
+    """gcp.csv and gcp_obs.csv from the targets and the photos (name, R, C)."""
+    gcps, obs = {}, []
+    for name, R, C in shots:
+        t = -R @ C
+        for gname, (gx, gy) in scene.targets.items():
+            gz = float(grid(np.array([gx]), np.array([gy]))[0])
+            uv, depth = project(np.array([[gx, gy, gz]]), R, t, brown)
+            u, v = uv[0]
+            if depth[0] > 0 and 20 < u < w - 20 and 20 < v < h - 20 and _visible(grid, C, np.array([gx, gy, gz])):
+                obs.append((gname, name, u, v))
+    with open(root / "gcp.csv", "w") as fh_:
+        fh_.write("name,x,y,z,role\n")
+        for gname, (gx, gy) in scene.targets.items():
+            gz = float(grid(np.array([gx]), np.array([gy]))[0])
+            gcps[gname] = np.array([gx, gy, gz])
+            role = "gcp" if gname.startswith("G") else "cp"
+            fh_.write(f"{gname},{ORIGIN[0] + gx:.4f},{ORIGIN[1] + gy:.4f},{gz:.4f},{role}\n")
+    with open(root / "gcp_obs.csv", "w") as fo:
+        fo.write("point,image,u,v\n")
+        for gname, name, u, v in obs:
+            fo.write(f"{gname},{name},{u:.3f},{v:.3f}\n")
+    return gcps
+
+
+def _visible(grid: HeightGrid, C: np.ndarray, X: np.ndarray) -> bool:
+    """Whether nothing in the height grid stands between the camera centre and a ground point."""
+    dist = float(np.linalg.norm(X - C))
+    n = max(2, int(dist / (0.5 * grid.res)))
+    s = np.linspace(0.0, 1.0, n)[1:-1]
+    s = s[s < 1.0 - 1.0 / dist]  # the last metre is the target's own surroundings
+    p = C + s[:, None] * (X - C)
+    return bool(np.all(p[:, 2] > grid(p[:, 0], p[:, 1]) + 0.05))
+
+
+def _place_targets(scene: Scene, rng, xs, ys, dx, dy):
+    cx, cy = (xs[0] + xs[-1]) / 2, (ys[0] + ys[-1]) / 2
+    hx, hy = (xs[-1] - xs[0]) / 2 - 0.25 * dx, (ys[-1] - ys[0]) / 2 - 0.25 * dy
+    cand = {"G1": (cx - hx, cy - hy), "G2": (cx + hx, cy - hy), "G3": (cx - hx, cy + hy),
+            "G4": (cx + hx, cy + hy), "C1": (cx + 0.3 * hx, cy - 0.2 * hy), "C2": (cx - 0.4 * hx, cy + 0.3 * hy)}
+    for name, (x, y) in cand.items():
+        for _ in range(50):
+            if all(not (b[0] - 2 < x < b[2] + 2 and b[1] - 2 < y < b[3] + 2) for b in scene.boxes):
+                break
+            x, y = x + rng.uniform(-4, 4), y + rng.uniform(-4, 4)
+        scene.targets[name] = (x, y)
+
+
+def _make_rig_sample(root: Path, spec: SampleSpec, progress, threads: int) -> Sample:
+    """Five-camera oblique head over a small town (see the module docs)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from topolux.core import rig as corerig
+    from topolux.georef.crs import transform
+
+    preset = corerig.PRESETS.get(spec.rig)
+    if preset is None or not preset.rigid:
+        raise ValueError(f"the rig sample needs a rigid preset, e.g. oblique-5x45; got {spec.rig!r}")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "truth").mkdir(exist_ok=True)
+    # one camera body per sensor; the nadir camera's footprint sets the flight pattern
+    fw, fh = spec.width * spec.gsd, spec.height * spec.gsd
+    dx = fh * (1 - spec.side_overlap)
+    dy = fw * (1 - spec.forward_overlap)
+    xs = np.arange(spec.nx) * dx
+    ys = np.arange(spec.ny) * dy
+    half_fov = np.arctan(0.5 * max(spec.width, spec.height) / spec.focal_px)
+    tilt = max(abs(v) for _, *a in preset.sensors for v in a[:2])
+    reach = spec.flight_height * np.tan(min(np.radians(tilt) + half_fov, np.radians(70.0)))
+    pad = max(fw, fh) / 2
+    extent = (xs[0] - pad, ys[0] - pad, xs[-1] + pad, ys[-1] + pad)
+    scene = Scene(extent, replace(spec, buildings=0))
+    # a small town around the flown area, where the tilted cameras look
+    rng = np.random.default_rng(spec.seed + 7)
+    town = (extent[0] - 0.5 * reach, extent[1] - 0.5 * reach, extent[2] + 0.5 * reach, extent[3] + 0.5 * reach)
+    tries = 0
+    while len(scene.boxes) < spec.buildings and tries < 5000:
+        tries += 1
+        w, d = rng.uniform(7, 13, 2)
+        x0 = rng.uniform(town[0], town[2] - w)
+        y0 = rng.uniform(town[1], town[3] - d)
+        box = (x0, y0, x0 + w, y0 + d)
+        if abs((y0 + d / 2) - scene.road_y) < d / 2 + 5 or abs((x0 + w / 2) - scene.road_x) < w / 2 + 5:
+            continue
+        if any(not (box[2] + 5 < b[0] or b[2] + 5 < box[0] or box[3] + 5 < b[1] or b[3] + 5 < box[1])
+               for b in scene.boxes):
+            continue
+        colour = np.array([[170, 70, 55], [150, 150, 155], [190, 120, 80], [110, 110, 120]][len(scene.boxes) % 4])
+        scene.boxes.append((*box, rng.uniform(6, 15), colour))
+    # control targets stay clear of the houses' shadow side: they are placed after the town
+    # the oblique cameras see the ground well outside the flown area
+    scene.xmin, scene.ymin = extent[0] - reach, extent[1] - reach
+    scene.xmax, scene.ymax = extent[2] + reach, extent[3] + reach
+    _place_targets(scene, rng, xs, ys, dx, dy)
+    grid = HeightGrid(scene, 0.12)
+    brown = np.array([spec.focal_px, spec.focal_px, spec.width / 2 + 3.2, spec.height / 2 - 2.1, spec.k1,
+                      0.008, 0.0004, -0.0003, 0, 0, 0, 0])
+    # rig constants, with a small mounting error on each camera
+    sensors = []
+    for name, o, p, k in preset.sensors:
+        err = rng.normal(0, 0.4, 3) if name != preset.reference else np.zeros(3)
+        off = np.zeros(3) if name == preset.reference else rng.normal(0, 0.06, 3)
+        Rs, ts = corerig.sensor_constants((o + err[0], p + err[1], k + err[2]), off)
+        sensors.append((name, Rs, ts, [o + err[0], p + err[1], k + err[2]], off))
+    frames, shots, names, centers = [], [], [], []
+    k = 0
+    for i, x in enumerate(xs):
+        line = ys if i % 2 == 0 else ys[::-1]
+        yaw = np.pi / 2 if i % 2 == 0 else -np.pi / 2
+        for y in line:
+            k += 1
+            C = np.array([x + rng.normal(0, 0.3), y + rng.normal(0, 0.3),
+                          GROUND + spec.flight_height + rng.normal(0, 0.3)])
+            R = look_down(yaw + rng.normal(0, 0.02))
+            t = rng.normal(0, 0.015, 2)
+            u, _, vt = np.linalg.svd(np.array([[1, 0, t[0]], [0, 1, t[1]], [-t[0], -t[1], 1]]) @ R)
+            Rf = u @ vt
+            frames.append((k, C, Rf, -np.degrees(yaw)))
+            for name, Rs, ts, *_ in sensors:
+                Ri = Rs @ Rf
+                Ci = -Ri.T @ (Rs @ (-Rf @ C) + ts)
+                nm = f"{name}/IMG_{k:04d}.JPG"
+                shots.append((nm, Ri, Ci))
+                names.append(nm)
+                centers.append(Ci)
+    for name, *_ in sensors:
+        (root / "images" / name).mkdir(parents=True, exist_ok=True)
+    gnss = np.array(spec.gnss_bias) + rng.normal(0, 1, (len(frames), 3)) * [
+        spec.gnss_noise_h, spec.gnss_noise_h, spec.gnss_noise_v]
+    llh = transform(np.array([[ORIGIN[0] + C[0], ORIGIN[1] + C[1], C[2]] for _, C, _, _ in frames]) + gnss,
+                    CRS, "EPSG:4979")
+    def shoot(n):
+        nm, R, C = shots[n]
+        f = n // len(sensors)
+        img, _ = render(scene, grid, R, C, brown, spec.width, spec.height, step=0.3)
+        lat, lon, h = llh[f]
+        exif = exif_bytes(lat, lon, h, spec.focal_px, f, float(f * 2.0), ("Topolux", "Oblique head"))
+        view = R[2]  # viewing direction in the world (east, north, up)
+        pitch = float(np.degrees(np.arcsin(np.clip(view[2], -1, 1))))
+        # gimbal heading: of the view for the tilted cameras, of the image top for the nadir camera
+        yaw = float(np.degrees(np.arctan2(view[0], view[1]))) if pitch > -80 else frames[f][3]
+        Image.fromarray(img).save(root / "images" / nm, quality=spec.jpeg_quality, exif=exif,
+                                  xmp=xmp_bytes(yaw, spec.flight_height, None, pitch))
+
+    with ThreadPoolExecutor(max_workers=max(1, min(threads, 8))) as ex:
+        for done, _ in enumerate(ex.map(shoot, range(len(shots))), 1):
+            if progress:
+                progress(done / len(shots))
+    gcps = _write_control(root, scene, grid, shots, brown, spec.width, spec.height)
+    with open(root / "truth" / "cameras.csv", "w") as ft:
+        ft.write("image,x,y,z\n")
+        for nm, _, C in shots:
+            ft.write(f"{nm},{ORIGIN[0] + C[0]:.4f},{ORIGIN[1] + C[1]:.4f},{C[2]:.4f}\n")
+    rig = {"preset": spec.rig, "reference": preset.reference,
+           "sensors": [{"name": n, "rotation_deg": [float(v) for v in opk], "offset_m": [float(v) for v in off]}
+                       for n, _, _, opk, off in sensors]}
+    (root / "truth" / "rig.json").write_text(json.dumps(rig, indent=2))
+    tres = max(0.1, 2 * spec.gsd)
+    tx = np.arange(extent[0], extent[2], tres) + tres / 2
+    ty = np.arange(extent[3], extent[1], -tres) - tres / 2
+    TX, TY = np.meshgrid(tx, ty)
+    from topolux.raster.geotiff import GeoInfo, write_geotiff
+
+    write_geotiff(root / "truth" / "dsm.tif", scene.height(TX, TY).astype(np.float32)[..., None],
+                  GeoInfo(ORIGIN[0] + extent[0], ORIGIN[1] + extent[3], tres, CRS, -9999.0))
+    info = {"images": len(names), "frames": len(frames), "cameras": len(sensors), "gsd_m": spec.gsd,
+            "extent_local": extent, "crs": CRS, "origin": ORIGIN, "buildings": len(scene.boxes),
+            "spec": spec.__dict__}
+    (root / "truth" / "info.json").write_text(json.dumps(info, indent=2))
+    (root / "topolux.toml").write_text(SAMPLE_TOML + SAMPLE_TOML_RIG.format(preset=spec.rig))
+    return Sample(root, names, np.array(centers), gcps, info)
+
+
 SAMPLE_TOML = """# Topolux sample survey (made with `topolux sample`)
 [project]
 name = "sample"
@@ -456,6 +648,17 @@ sigma_v = 3.0
 file = "gcp.csv"
 observations = "gcp_obs.csv"
 crs = "EPSG:32635"
+"""
+
+SAMPLE_TOML_RIG = """
+[rig]
+# five cameras fixed to each other, one folder per camera, the same file name per moment;
+# mode = "off" processes every photo on its own to compare
+mode = "on"
+preset = "{preset}"
+
+[dense]
+backend = "auto"
 """
 
 SAMPLE_TOML_RS = """

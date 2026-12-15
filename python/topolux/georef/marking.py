@@ -34,7 +34,7 @@ from topolux.core.model import ControlObservation, ControlPoint, ControlSet, Rec
 
 log = logging.getLogger(__name__)
 
-ROLES = ("gcp", "cp")
+ROLES = ("gcp", "cp", "mtp")
 NADIR_PITCH = -60.0  # gimbal pitch (deg) up to which a photo counts as looking down
 
 
@@ -171,8 +171,23 @@ class MarkingSession:
             raise ValueError(f"role must be one of {ROLES}")
         p = self.points[point]
         if p.role != role:
+            if role != "mtp" and not np.isfinite(p.xyz).all():
+                raise ValueError(f"{point} has no coordinates; a tie point cannot become a control or check point")
             self.points[point] = ControlPoint(p.name, p.xyz, tuple(p.sigma), role)
             self.dirty = True
+
+    def add_tie_point(self, name: str | None = None) -> str:
+        """New manual tie point (no coordinates); returns its name (MTP1, MTP2, ... when not given)."""
+        if not name:
+            k = 1
+            while f"MTP{k}" in self.points:
+                k += 1
+            name = f"MTP{k}"
+        if name in self.points:
+            raise ValueError(f"a point named {name} exists")
+        self.points[name] = ControlPoint(name, [np.nan] * 3, (0.0, 0.0, 0.0), "mtp")
+        self.dirty = True
+        return name
 
     def import_points(self, path, crs: str | None = None, fmt: str = "auto") -> int:
         """Add or replace points from a file; marks of points that stay are kept. Returns the count read."""
@@ -283,7 +298,7 @@ class MarkingSession:
 
     def _model_xyz(self, point: str) -> np.ndarray | None:
         """Surveyed coordinates of a point in the frame of a georeferenced model."""
-        if self.recon is None or not self.recon.frame.is_georeferenced:
+        if self.recon is None or not self.recon.frame.is_georeferenced or not self.points[point].surveyed:
             return None
         xyz = np.asarray(self.points[point].xyz, float).reshape(1, 3)
         src = self.crs or self.recon.frame.crs
@@ -316,7 +331,7 @@ class MarkingSession:
         return np.median(d, axis=0) if len(d) >= 3 else d.mean(axis=0)
 
     def _lat_lon_h(self, point: str):
-        if not self.crs:
+        if not self.crs or not self.points[point].surveyed:
             return None
         from topolux.georef import crs as crsmod
 
@@ -386,6 +401,7 @@ class MarkingSession:
         roles = [p.role for p in self.points.values()]
         n = {p: len(self.marks_of(p)) for p in self.points}
         return {"points": len(self.points), "gcp": roles.count("gcp"), "cp": roles.count("cp"),
+                "mtp": roles.count("mtp"),
                 "marks": sum(n.values()), "usable": sum(1 for v in n.values() if v >= 2)}
 
 
@@ -396,9 +412,9 @@ def write_points_csv(path, points) -> None:
         w = csv.writer(f)
         w.writerow(["name", "x", "y", "z", "sx", "sy", "sz", "role"])
         for p in points:
-            x, y, z = (float(c) for c in p.xyz)
+            x, y, z = (f"{float(c):.4f}" if np.isfinite(c) else "" for c in p.xyz)
             sx, sy, sz = (float(c) for c in p.sigma)
-            w.writerow([p.name, f"{x:.4f}", f"{y:.4f}", f"{z:.4f}", f"{sx:g}", f"{sy:g}", f"{sz:g}", p.role])
+            w.writerow([p.name, x, y, z, f"{sx:g}", f"{sy:g}", f"{sz:g}", p.role])
 
 
 def write_observations_csv(path, observations) -> None:

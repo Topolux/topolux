@@ -108,6 +108,59 @@ static void check_rows(const A& a, size_t rows, const char* name) {
   if (a.shape(0) != rows) throw std::invalid_argument(std::string("bundle_adjust: wrong length of ") + name);
 }
 
+// Rig sensor arrays (kept alive for the duration of the call).
+struct RigArrays {
+  CArray<const int32_t, nb::ndim<1>> obs_sensor;
+  CArray<double, nb::shape<-1, 3, 3>> R;
+  CArray<double, nb::shape<-1, 3>> t;
+  CArray<const int32_t, nb::ndim<1>> cam;
+  CArray<const uint8_t, nb::shape<-1, 6>> free;
+  CArray<const double, nb::shape<-1, 3, 3>> prior_R;
+  CArray<const double, nb::shape<-1, 3>> prior_t;
+  CArray<const double, nb::shape<-1, 6>> sigma;
+  bool used = false;
+};
+
+// ``rig`` is None or a tuple (obs_sensor, sensor_R, sensor_t, sensor_cam,
+// sensor_free, sensor_prior_R, sensor_prior_t, sensor_sigma).
+static void attach_rig(topolux::BaProblem& p, const nb::object& rig, RigArrays& ra) {
+  if (rig.is_none()) return;
+  nb::tuple tp = nb::cast<nb::tuple>(rig);
+  if (tp.size() != 8) throw std::invalid_argument("bundle_adjust: rig needs 8 arrays");
+  ra.obs_sensor = nb::cast<decltype(ra.obs_sensor)>(tp[0]);
+  ra.R = nb::cast<decltype(ra.R)>(tp[1]);
+  ra.t = nb::cast<decltype(ra.t)>(tp[2]);
+  ra.cam = nb::cast<decltype(ra.cam)>(tp[3]);
+  ra.free = nb::cast<decltype(ra.free)>(tp[4]);
+  ra.prior_R = nb::cast<decltype(ra.prior_R)>(tp[5]);
+  ra.prior_t = nb::cast<decltype(ra.prior_t)>(tp[6]);
+  ra.sigma = nb::cast<decltype(ra.sigma)>(tp[7]);
+  const int64_t S = (int64_t)ra.R.shape(0);
+  check_rows(ra.obs_sensor, p.n_obs, "obs_sensor");
+  check_rows(ra.t, S, "sensor_t");
+  check_rows(ra.cam, S, "sensor_cam");
+  check_rows(ra.free, S, "sensor_free");
+  check_rows(ra.prior_R, S, "sensor_prior_R");
+  check_rows(ra.prior_t, S, "sensor_prior_t");
+  check_rows(ra.sigma, S, "sensor_sigma");
+  for (int64_t s = 0; s < S; ++s)
+    if (ra.cam.data()[s] < 0 || ra.cam.data()[s] >= p.n_cams)
+      throw std::invalid_argument("bundle_adjust: sensor camera out of range");
+  for (int64_t k = 0; k < p.n_obs; ++k)
+    if (ra.obs_sensor.data()[k] < -1 || ra.obs_sensor.data()[k] >= S)
+      throw std::invalid_argument("bundle_adjust: observation sensor out of range");
+  p.n_sensors = S;
+  p.obs_sensor = ra.obs_sensor.data();
+  p.sensor_R = ra.R.data();
+  p.sensor_t = ra.t.data();
+  p.sensor_cam = ra.cam.data();
+  p.sensor_free = ra.free.data();
+  p.sensor_prior_R = ra.prior_R.data();
+  p.sensor_prior_t = ra.prior_t.data();
+  p.sensor_sigma = ra.sigma.data();
+  ra.used = true;
+}
+
 static topolux::BaProblem make_problem(CArray<double, nb::shape<-1, 3, 3>> R, CArray<double, nb::shape<-1, 3>> t,
                                  CArray<double, nb::shape<-1, 12>> intr, CArray<const int32_t, nb::ndim<1>> pose_cam,
                                  CArray<const uint8_t, nb::shape<-1, 6>> pose_free,
@@ -198,10 +251,12 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
                                  CArray<const double, nb::shape<-1, 6>> motion_prior,
                                  CArray<const double, nb::shape<-1, 6>> motion_sigma, int max_iterations, double huber,
                                  double function_tolerance, double parameter_tolerance, int dense_max_dim,
-                                 int pcg_max_iterations, double pcg_tolerance) {
+                                 int pcg_max_iterations, double pcg_tolerance, nb::object rig) {
   topolux::BaProblem p = make_problem(R, t, intr, pose_cam, pose_free, intr_free, X, point_free, obs_pose, obs_point,
                                       obs_uv, obs_sigma, center_prior, center_sigma, lever_arm, point_prior,
                                       point_sigma, obs_time, motion, motion_free, motion_prior, motion_sigma);
+  RigArrays ra;
+  attach_rig(p, rig, ra);
   topolux::BaOptions o;
   o.max_iterations = max_iterations;
   o.huber = huber;
@@ -262,10 +317,12 @@ static nb::dict py_bundle_covariance(CArray<double, nb::shape<-1, 3, 3>> R, CArr
                                  CArray<const uint8_t, nb::shape<-1, 6>> motion_free,
                                  CArray<const double, nb::shape<-1, 6>> motion_prior,
                                  CArray<const double, nb::shape<-1, 6>> motion_sigma, CArray<const int64_t, nb::ndim<1>> cols, double huber,
-                                     int dense_max_dim, int pcg_max_iterations, double pcg_tolerance) {
+                                     int dense_max_dim, int pcg_max_iterations, double pcg_tolerance, nb::object rig) {
   topolux::BaProblem p = make_problem(R, t, intr, pose_cam, pose_free, intr_free, X, point_free, obs_pose, obs_point,
                                       obs_uv, obs_sigma, center_prior, center_sigma, lever_arm, point_prior,
                                       point_sigma, obs_time, motion, motion_free, motion_prior, motion_sigma);
+  RigArrays ra;
+  attach_rig(p, rig, ra);
   topolux::BaOptions o;
   o.huber = huber;
   o.dense_max_dim = dense_max_dim;
@@ -496,12 +553,13 @@ NB_MODULE(_core, m) {
         "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "obs_time"_a, "motion"_a, "motion_free"_a,
         "motion_prior"_a, "motion_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
         "function_tolerance"_a = 1e-7, "parameter_tolerance"_a = 1e-9, "dense_max_dim"_a = 1500,
-        "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6);
+        "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6, "rig"_a = nb::none());
   m.def("bundle_covariance", &py_bundle_covariance, "R"_a, "t"_a, "intr"_a, "pose_cam"_a, "pose_free"_a,
         "intr_free"_a, "X"_a, "point_free"_a, "obs_pose"_a, "obs_point"_a, "obs_uv"_a, "obs_sigma"_a,
         "center_prior"_a, "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "obs_time"_a, "motion"_a,
         "motion_free"_a, "motion_prior"_a, "motion_sigma"_a, "cols"_a,
-        "huber"_a = 2.0, "dense_max_dim"_a = 1500, "pcg_max_iterations"_a = 1000, "pcg_tolerance"_a = 1e-10);
+        "huber"_a = 2.0, "dense_max_dim"_a = 1500, "pcg_max_iterations"_a = 1000, "pcg_tolerance"_a = 1e-10,
+        "rig"_a = nb::none());
   m.def("ortho_accumulate", &ortho_accumulate_impl<uint8_t>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0, "motion"_a = nb::none(), "readout"_a = 0.0);

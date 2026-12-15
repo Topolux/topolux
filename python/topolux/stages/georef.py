@@ -60,7 +60,7 @@ class GeorefStage(BaseStage):
         if control is not None and control.points and not control.crs and not cfg.crs.target \
                 and cfg.project.mode == "closerange":
             # control in a local system (e.g. a total station): no CRS, so no GPS in the same frame
-            local_ctrl = {n: p.xyz for n, p in control.points.items()}
+            local_ctrl = {n: p.xyz for n, p in control.points.items() if p.surveyed}
         try:
             res = georeference(recon, None if local_ctrl else control, cfg.crs.target, g.method,
                                g.ransac_threshold_m, g.ransac_iterations,

@@ -352,17 +352,29 @@ class Reconstruction:
 # ground control
 
 
+CONTROL_ROLES = ("gcp", "cp", "mtp")
+
+
 @dataclass
 class ControlPoint:
     name: str
     xyz: np.ndarray
     sigma: tuple[float, float, float] = (0.02, 0.02, 0.03)
-    role: str = "gcp"  # "gcp" (used in adjustment) or "cp" (check only)
+    # "gcp" (used in adjustment), "cp" (check only) or "mtp": a manual tie point, marked in
+    # the photos but without coordinates (xyz NaN), that ties photos the matching left loose
+    role: str = "gcp"
 
     def __post_init__(self):
-        self.xyz = np.asarray(self.xyz, dtype=np.float64).reshape(3)
-        if self.role not in ("gcp", "cp"):
-            raise ValueError(f"control point role must be 'gcp' or 'cp', got {self.role!r}")
+        xyz = [np.nan if v is None else v for v in np.asarray(self.xyz, dtype=object).reshape(3)]
+        self.xyz = np.asarray(xyz, dtype=np.float64)
+        if self.role not in CONTROL_ROLES:
+            raise ValueError(f"control point role must be one of {CONTROL_ROLES}, got {self.role!r}")
+        if self.role != "mtp" and not np.isfinite(self.xyz).all():
+            raise ValueError(f"control point {self.name} has no coordinates; only tie points (mtp) may")
+
+    @property
+    def surveyed(self) -> bool:
+        return self.role != "mtp"
 
 
 @dataclass
@@ -383,11 +395,21 @@ class ControlSet:
     def observations_of(self, name: str) -> list[ControlObservation]:
         return [o for o in self.observations if o.point == name]
 
+    def surveyed(self) -> "ControlSet":
+        """The points with coordinates (control and check points), without manual tie points."""
+        pts = {n: p for n, p in self.points.items() if p.surveyed}
+        return ControlSet(self.crs, pts, [o for o in self.observations if o.point in pts])
+
+    @property
+    def tie_points(self) -> list[str]:
+        return [n for n, p in self.points.items() if p.role == "mtp"]
+
     def save(self, path: Path) -> None:
         data = {
             "crs": self.crs,
             "points": [
-                {"name": p.name, "xyz": p.xyz.tolist(), "sigma": list(p.sigma), "role": p.role}
+                {"name": p.name, "xyz": [float(v) if np.isfinite(v) else None for v in p.xyz],
+                 "sigma": list(p.sigma), "role": p.role}
                 for p in self.points.values()
             ],
             "observations": [{"point": o.point, "image": o.image, "uv": list(o.uv)} for o in self.observations],

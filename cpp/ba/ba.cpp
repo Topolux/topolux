@@ -4,7 +4,9 @@
 // (R <- exp([w]x) R) and a translation increment, followed by the rolling
 // shutter motion when it is estimated; per camera group the intrinsics fx,
 // fy, cx, cy, k1, k2, p1, p2, k3; per point its position. Jacobians come
-// from forward-mode differentiation (Jet<18>, Jet<24> with motion).
+// from forward-mode differentiation (Jet<18> up to Jet<30> with motion and
+// rig sensors). With camera rigs a pose is a rig frame and every further
+// sensor adds 6 shared parameters (its rotation and offset in the frame).
 #include "ba.hpp"
 
 #include <algorithm>
@@ -29,8 +31,9 @@
 namespace topolux {
 namespace {
 
-constexpr int kJ = 24;  // largest jet: pose 0..5, motion 6..11, intrinsics 12..20, point 21..23
+constexpr int kJ = 30;  // largest jet: pose 0..5, motion 6..11, intrinsics 12..20, sensor 21..26, point 27..29
 constexpr int kMaxPose = 12;
+constexpr int kSensorDim = 6;
 constexpr double kMinDiag = 1e-6;
 constexpr double kMaxDiag = 1e32;
 constexpr double kMinDepth = 1e-9;
@@ -69,6 +72,15 @@ void rodrigues(const double w[3], double R[9]) {
 void matmul3(const double A[9], const double B[9], double C[9]) {
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) C[3 * i + j] = A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j];
+}
+
+// Rotation vector of R (inverse of rodrigues), for rotations below pi.
+void rot_log(const double R[9], double w[3]) {
+  const double c = std::clamp(0.5 * (R[0] + R[4] + R[8] - 1.0), -1.0, 1.0);
+  const double th = std::acos(c);
+  const double v[3] = {R[7] - R[5], R[2] - R[6], R[3] - R[1]};
+  const double k = th < 1e-8 ? 0.5 : th / (2.0 * std::sin(th));
+  for (int a = 0; a < 3; ++a) w[a] = k * v[a];
 }
 
 // Inverse of a symmetric 3x3 matrix; returns false if it is singular.
@@ -147,17 +159,30 @@ double huber_rho(double z, double k, double* weight) {
   return z;
 }
 
-// ``mo`` (angular velocity, velocity; may be null) and the row time ``s``
-// apply the rolling shutter model x = (I + s [omega]x) (x0 - s v).
-template <typename T>
-bool project_obs(const double* R, const double* t, const double* in, const T w[3], const T dt[3], const T f[9],
-                 const T X[3], const T* mo, double s, T uv[2]) {
+// x = exp([w]x) R X + t + dt to first order in w (w is zero at evaluation).
+template <typename T, typename U>
+void rigid(const double* R, const double* t, const T w[3], const T dt[3], const U X[3], T xc[3]) {
   T y[3];
   for (int i = 0; i < 3; ++i) y[i] = R[3 * i] * X[0] + R[3 * i + 1] * X[1] + R[3 * i + 2] * X[2];
-  T xc[3];
   xc[0] = y[0] + (w[1] * y[2] - w[2] * y[1]) + t[0] + dt[0];
   xc[1] = y[1] + (w[2] * y[0] - w[0] * y[2]) + t[1] + dt[1];
   xc[2] = y[2] + (w[0] * y[1] - w[1] * y[0]) + t[2] + dt[2];
+}
+
+// ``Rs``, ``ts`` (may be null) move the frame coordinates into a rig sensor
+// with the increments ``ws``, ``dts``; ``mo`` (angular velocity, velocity;
+// may be null) and the row time ``s`` apply the rolling shutter model
+// x = (I + s [omega]x) (x0 - s v).
+template <typename T>
+bool project_obs(const double* R, const double* t, const double* in, const T w[3], const T dt[3], const T f[9],
+                 const T X[3], const T* mo, double s, T uv[2], const double* Rs = nullptr,
+                 const double* ts = nullptr, const T* ws = nullptr, const T* dts = nullptr) {
+  T xc[3];
+  rigid(R, t, w, dt, X, xc);
+  if (Rs) {
+    T xf[3] = {xc[0], xc[1], xc[2]};
+    rigid(Rs, ts, ws, dts, xf, xc);
+  }
   if (mo && s != 0.0) {
     const T z0 = xc[0] - s * mo[3], z1 = xc[1] - s * mo[4], z2 = xc[2] - s * mo[5];
     const T o0 = s * mo[0], o1 = s * mo[1], o2 = s * mo[2];
@@ -189,23 +214,60 @@ class Solver {
     if (p.motion && p.motion_free && p.obs_time)
       for (int64_t u = 0; u < 6 * N_ && !motion_free; ++u) motion_free = p.motion_free[u] != 0;
     pd_ = motion_free ? kPoseDim + 6 : kPoseDim;
-    xo_ = pd_ + kIntrDim;
-    n_red_ = pd_ * N_ + kIntrDim * C_;
+    bool sensor_free = false;
+    if (p.n_sensors > 0 && p.sensor_free && p.obs_sensor)
+      for (int64_t u = 0; u < kSensorDim * p.n_sensors && !sensor_free; ++u) sensor_free = p.sensor_free[u] != 0;
+    sd_ = sensor_free ? kSensorDim : 0;
+    NS_ = sensor_free ? p.n_sensors : 0;
+    so_ = pd_ + kIntrDim;
+    xo_ = so_ + sd_;
+    if (p.n_sensors > 0) {
+      sensor_R_ = p.sensor_R;
+      sensor_t_ = p.sensor_t;
+    }
+    n_red_ = pd_ * N_ + kIntrDim * C_ + kSensorDim * NS_;
     build_point_index();
     build_structure();
   }
 
   BaSummary run();
   BaCovariance covariance(const std::vector<int64_t>& cols);
-  double evaluate(const double* R, const double* t, const double* intr, const double* X, const double* motion) const;
+  double evaluate(const double* R, const double* t, const double* intr, const double* X, const double* motion,
+                  const double* sR, const double* st) const;
 
  private:
   // -- structure ----------------------------------------------------------
+  int64_t n_blocks() const { return N_ + C_ + NS_; }
   int64_t block_of_pose(int64_t i) const { return i; }
   int64_t block_of_cam(int64_t c) const { return N_ + c; }
-  int block_dim(int64_t b) const { return b < N_ ? pd_ : kIntrDim; }
-  int64_t block_offset(int64_t b) const { return b < N_ ? pd_ * b : pd_ * N_ + kIntrDim * (b - N_); }
-  uint64_t key(int64_t a, int64_t b) const { return (uint64_t)a * (uint64_t)(N_ + C_) + (uint64_t)b; }
+  int64_t block_of_sensor(int64_t s) const { return N_ + C_ + s; }
+  int block_dim(int64_t b) const { return b < N_ ? pd_ : (b < N_ + C_ ? kIntrDim : kSensorDim); }
+  int64_t block_offset(int64_t b) const {
+    if (b < N_) return pd_ * b;
+    if (b < N_ + C_) return pd_ * N_ + kIntrDim * (b - N_);
+    return pd_ * N_ + kIntrDim * C_ + kSensorDim * (b - N_ - C_);
+  }
+  uint64_t key(int64_t a, int64_t b) const { return (uint64_t)a * (uint64_t)n_blocks() + (uint64_t)b; }
+  // rig sensor of observation k, or -1
+  int64_t sensor_of(int64_t k) const { return (p_.n_sensors > 0 && p_.obs_sensor) ? p_.obs_sensor[k] : -1; }
+  // camera (intrinsics) of observation k
+  int64_t cam_of(int64_t k) const {
+    const int64_t s = sensor_of(k);
+    return s >= 0 ? p_.sensor_cam[s] : p_.pose_cam[p_.obs_pose[k]];
+  }
+  // depth of observation k's point at the given parameters
+  double depth_of(int64_t k, const double* R, const double* t, const double* X, const double* sR,
+                  const double* st) const {
+    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k], s = sensor_of(k);
+    const double z0[3] = {0, 0, 0};
+    double xc[3];
+    rigid(R + 9 * i, t + 3 * i, z0, z0, X + 3 * j, xc);
+    if (s >= 0) {
+      double xf[3] = {xc[0], xc[1], xc[2]};
+      rigid(sR + 9 * s, st + 3 * s, z0, z0, xf, xc);
+    }
+    return xc[2];
+  }
 
   void build_point_index() {
     pt_start_.assign(P_ + 1, 0);
@@ -226,7 +288,7 @@ class Solver {
   }
 
   void build_structure() {
-    const int64_t nb = N_ + C_;
+    const int64_t nb = n_blocks();
     for (int64_t b = 0; b < nb; ++b) add_pair(b, b);
     std::vector<int64_t> blocks;
     for (int64_t j = 0; j < P_; ++j) {
@@ -235,7 +297,8 @@ class Solver {
         const int64_t k = pt_obs_[q];
         const int64_t i = p_.obs_pose[k];
         blocks.push_back(block_of_pose(i));
-        blocks.push_back(block_of_cam(p_.pose_cam[i]));
+        blocks.push_back(block_of_cam(cam_of(k)));
+        if (sd_ && sensor_of(k) >= 0) blocks.push_back(block_of_sensor(sensor_of(k)));
       }
       std::sort(blocks.begin(), blocks.end());
       blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
@@ -245,8 +308,13 @@ class Solver {
           for (size_t v = u; v < blocks.size(); ++v) add_pair(blocks[u], blocks[v]);
       } else {
         for (int64_t q = pt_start_[j]; q < pt_start_[j + 1]; ++q) {
-          const int64_t i = p_.obs_pose[pt_obs_[q]];
-          add_pair(block_of_pose(i), block_of_cam(p_.pose_cam[i]));
+          const int64_t k = pt_obs_[q];
+          const int64_t bp = block_of_pose(p_.obs_pose[k]), bc = block_of_cam(cam_of(k));
+          add_pair(bp, bc);
+          if (sd_ && sensor_of(k) >= 0) {
+            add_pair(bp, block_of_sensor(sensor_of(k)));
+            add_pair(bc, block_of_sensor(sensor_of(k)));
+          }
         }
       }
     }
@@ -261,24 +329,33 @@ class Solver {
   }
 
   // -- linearization --------------------------------------------------------
-  // D = 18 (pose, intrinsics, point) or 24 (pose, motion, intrinsics, point).
-  template <int D>
+  // Jacobian columns: pose (6, then 6 motion when PD = 12), intrinsics (9),
+  // rig sensor (SD = 6 when sensors are solved), point (3).
+  template <int PD, int SD>
   bool linearize_obs_t(int64_t k, const double* R, const double* t, const double* intr, const double* X,
                        ObsLin& out) const {
+    constexpr int D = PD + 9 + SD + 3;
     using JT = Jet<D>;
-    constexpr int pd = D - 12;
+    constexpr int pd = PD;
     const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
-    const int64_t c = p_.pose_cam[i];
+    const int64_t c = cam_of(k), sn = sensor_of(k);
     const uint8_t* pf = p_.pose_free + 6 * i;
     const uint8_t* cf = p_.intr_free + 9 * c;
     const bool xf = !p_.point_free || p_.point_free[j];
     const double* in = intr + 12 * c;
     const double s = p_.obs_time ? p_.obs_time[k] : 0.0;
-    JT w[3], dt[3], f[9], Xj[3], mo[6], uv[2];
+    JT w[3], dt[3], f[9], Xj[3], mo[6], uv[2], ws[3], dts[3];
     for (int a = 0; a < 3; ++a) {
       w[a] = pf[a] ? JT(0.0, a) : JT(0.0);
       dt[a] = pf[3 + a] ? JT(0.0, 3 + a) : JT(0.0);
-      Xj[a] = xf ? JT(X[3 * j + a], pd + 9 + a) : JT(X[3 * j + a]);
+      Xj[a] = xf ? JT(X[3 * j + a], pd + 9 + SD + a) : JT(X[3 * j + a]);
+    }
+    if (sn >= 0) {
+      const uint8_t* sf = p_.sensor_free + 6 * sn;
+      for (int a = 0; a < 3; ++a) {
+        ws[a] = (SD && sf[a]) ? JT(0.0, pd + 9 + a) : JT(0.0);
+        dts[a] = (SD && sf[3 + a]) ? JT(0.0, pd + 12 + a) : JT(0.0);
+      }
     }
     for (int a = 0; a < 9; ++a) f[a] = cf[a] ? JT(in[a], pd + a) : JT(in[a]);
     const bool moving = p_.motion && s != 0.0;
@@ -287,7 +364,10 @@ class Solver {
       const uint8_t* mf = p_.motion_free ? p_.motion_free + 6 * i : nullptr;
       for (int a = 0; a < 6; ++a) mo[a] = (pd == 12 && mf && mf[a]) ? JT(m[a], 6 + a) : JT(m[a]);
     }
-    out.valid = project_obs(R + 9 * i, t + 3 * i, in, w, dt, f, Xj, moving ? mo : nullptr, s, uv);
+    const double* Rs = sn >= 0 ? sensor_R_ + 9 * sn : nullptr;
+    const double* ts = sn >= 0 ? sensor_t_ + 3 * sn : nullptr;
+    out.valid = project_obs(R + 9 * i, t + 3 * i, in, w, dt, f, Xj, moving ? mo : nullptr, s, uv, Rs, ts,
+                            sn >= 0 ? ws : nullptr, sn >= 0 ? dts : nullptr);
     if (!out.valid) {
       out.cost = 0;
       return false;
@@ -309,7 +389,10 @@ class Solver {
 
   bool linearize_obs(int64_t k, const double* R, const double* t, const double* intr, const double* X,
                      ObsLin& out) const {
-    return pd_ == kMaxPose ? linearize_obs_t<24>(k, R, t, intr, X, out) : linearize_obs_t<18>(k, R, t, intr, X, out);
+    if (sd_) return pd_ == kMaxPose ? linearize_obs_t<12, 6>(k, R, t, intr, X, out)
+                                    : linearize_obs_t<6, 6>(k, R, t, intr, X, out);
+    return pd_ == kMaxPose ? linearize_obs_t<12, 0>(k, R, t, intr, X, out)
+                           : linearize_obs_t<6, 0>(k, R, t, intr, X, out);
   }
 
   struct Touch {
@@ -345,7 +428,8 @@ class Solver {
       if (!linearize_obs(k, p_.R, p_.t, p_.intr, p_.X, ol)) continue;
       pl.cost += ol.cost;
       const int64_t i = p_.obs_pose[k];
-      const int64_t bp = block_of_pose(i), bc = block_of_cam(p_.pose_cam[i]);
+      const int64_t bp = block_of_pose(i), bc = block_of_cam(cam_of(k));
+      const int64_t bs = (sd_ && sensor_of(k) >= 0) ? block_of_sensor(sensor_of(k)) : -1;
       // point terms
       const int xo = xo_, io = pd_;
       for (int a = 0; a < 3; ++a) {
@@ -360,7 +444,13 @@ class Solver {
       for (int a = 0; a < 9; ++a)
         for (int b = 0; b < 3; ++b)
           tc.W[3 * a + b] += ol.J[0][io + a] * ol.J[0][xo + b] + ol.J[1][io + a] * ol.J[1][xo + b];
-      if (global) add_camera_terms(bp, bc, ol);
+      if (bs >= 0) {
+        Touch& ts = touch_of(pl, bs);
+        for (int a = 0; a < kSensorDim; ++a)
+          for (int b = 0; b < 3; ++b)
+            ts.W[3 * a + b] += ol.J[0][so_ + a] * ol.J[0][xo + b] + ol.J[1][so_ + a] * ol.J[1][xo + b];
+      }
+      if (global) add_camera_terms(bp, bc, bs, ol);
     }
     // control point prior
     if (p_.point_prior) {
@@ -389,28 +479,64 @@ class Solver {
     for (int u = 0; u < da * db; ++u) S[u] += M[u];
   }
 
-  void add_camera_terms(int64_t bp, int64_t bc, const ObsLin& ol) {
-    const int pd = pd_, io = pd_;
-    double Upp[kMaxPose * kMaxPose], Upc[kMaxPose * 9], Ucc[81];
-    for (int a = 0; a < pd; ++a)
-      for (int b = 0; b < pd; ++b) Upp[pd * a + b] = ol.J[0][a] * ol.J[0][b] + ol.J[1][a] * ol.J[1][b];
-    for (int a = 0; a < pd; ++a)
-      for (int b = 0; b < 9; ++b) Upc[9 * a + b] = ol.J[0][a] * ol.J[0][io + b] + ol.J[1][a] * ol.J[1][io + b];
-    for (int a = 0; a < 9; ++a)
-      for (int b = 0; b < 9; ++b)
-        Ucc[9 * a + b] = ol.J[0][io + a] * ol.J[0][io + b] + ol.J[1][io + a] * ol.J[1][io + b];
-    add_block(bp, bp, Upp, pd, pd);
-    add_block(bp, bc, Upc, pd, 9);
-    add_block(bc, bc, Ucc, 9, 9);
-    const int64_t op = block_offset(bp), oc = block_offset(bc);
-    for (int a = 0; a < pd; ++a) {
-      atomic_add(gc_[op + a], ol.J[0][a] * ol.r[0] + ol.J[1][a] * ol.r[1]);
-      atomic_add(diag_[op + a], Upp[(pd + 1) * a]);
+  // Adds one observation's terms to the pose, camera and (bs >= 0) sensor
+  // blocks; the block indices increase in that order.
+  void add_camera_terms(int64_t bp, int64_t bc, int64_t bs, const ObsLin& ol) {
+    const int64_t blk[3] = {bp, bc, bs};
+    const int col[3] = {0, pd_, so_};
+    const int dim[3] = {pd_, kIntrDim, kSensorDim};
+    const int nblk = bs >= 0 ? 3 : 2;
+    double M[kMaxPose * kMaxPose];
+    for (int u = 0; u < nblk; ++u)
+      for (int v = u; v < nblk; ++v) {
+        const int du = dim[u], dv = dim[v], cu = col[u], cv = col[v];
+        for (int a = 0; a < du; ++a)
+          for (int b = 0; b < dv; ++b)
+            M[dv * a + b] = ol.J[0][cu + a] * ol.J[0][cv + b] + ol.J[1][cu + a] * ol.J[1][cv + b];
+        add_block(blk[u], blk[v], M, du, dv);
+        if (u == v) {
+          const int64_t ob = block_offset(blk[u]);
+          for (int a = 0; a < du; ++a) {
+            atomic_add(gc_[ob + a], ol.J[0][cu + a] * ol.r[0] + ol.J[1][cu + a] * ol.r[1]);
+            atomic_add(diag_[ob + a], M[(du + 1) * a]);
+          }
+        }
+      }
+  }
+
+  // Priors on the rig sensor constants (rotation residual from the rotation
+  // vector of R_s R0^T, Jacobian taken as the identity).
+  void add_sensor_priors(double& cost) {
+    if (!sd_ || !p_.sensor_sigma || !p_.sensor_prior_R || !p_.sensor_prior_t) return;
+    for (int64_t s = 0; s < NS_; ++s) {
+      double r[6];
+      sensor_residual(s, sensor_R_, sensor_t_, r);
+      const uint8_t* sf = p_.sensor_free + 6 * s;
+      double U[36] = {};
+      bool any = false;
+      const int64_t ob = block_offset(block_of_sensor(s));
+      for (int a = 0; a < 6; ++a) {
+        const double sg = p_.sensor_sigma[6 * s + a];
+        if (!sf[a] || !(sg > 0)) continue;
+        const double ra = r[a] / sg;
+        cost += 0.5 * ra * ra;
+        U[7 * a] = 1.0 / (sg * sg);
+        gc_[ob + a] += ra / sg;
+        diag_[ob + a] += U[7 * a];
+        any = true;
+      }
+      if (any) add_block(block_of_sensor(s), block_of_sensor(s), U, 6, 6);
     }
-    for (int a = 0; a < 9; ++a) {
-      atomic_add(gc_[oc + a], ol.J[0][io + a] * ol.r[0] + ol.J[1][io + a] * ol.r[1]);
-      atomic_add(diag_[oc + a], Ucc[10 * a]);
-    }
+  }
+
+  void sensor_residual(int64_t s, const double* sR, const double* st, double r[6]) const {
+    const double* R = sR + 9 * s;
+    const double* R0 = p_.sensor_prior_R + 9 * s;
+    double E[9];  // R R0^T
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) E[3 * a + b] = R[3 * a] * R0[3 * b] + R[3 * a + 1] * R0[3 * b + 1] + R[3 * a + 2] * R0[3 * b + 2];
+    rot_log(E, r);
+    for (int a = 0; a < 3; ++a) r[3 + a] = st[3 * s + a] - p_.sensor_prior_t[3 * s + a];
   }
 
   // Camera position priors and, with free motion, the motion priors.
@@ -484,6 +610,7 @@ class Solver {
     rhs_.assign(n_red_, 0.0);
     double cost = 0;
     add_pose_priors(cost);
+    add_sensor_priors(cost);
     double gmax = 0;
 #ifdef _OPENMP
 #pragma omp parallel reduction(+ : cost)
@@ -540,7 +667,7 @@ class Solver {
       gmax = std::max(gmax, gmax_local);
     }
     // damping, fixed or unobserved dimensions, right-hand side
-    for (int64_t b = 0; b < N_ + C_; ++b) {
+    for (int64_t b = 0; b < n_blocks(); ++b) {
       const int d = block_dim(b);
       const int64_t ob = block_offset(b);
       double* S = S_.data() + pairs_.at(key(b, b));
@@ -606,7 +733,7 @@ class Solver {
   }
 
   void matvec(const double* x, double* y) const {
-    const int64_t nb = N_ + C_;
+    const int64_t nb = n_blocks();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 16)
 #endif
@@ -640,7 +767,7 @@ class Solver {
 
   // block-Jacobi preconditioner: Cholesky factors of the diagonal blocks
   void block_jacobi(std::vector<double>& Pf, std::vector<int64_t>& poff) const {
-    const int64_t nb = N_ + C_;
+    const int64_t nb = n_blocks();
     Pf.assign(S_size_diag(), 0.0);
     poff.assign(nb, 0);
     {
@@ -663,7 +790,7 @@ class Solver {
   // Preconditioned conjugate gradients for S x = b (b has n_red_ entries).
   bool pcg(const double* b, std::vector<double>& x, int& iters, const std::vector<double>& Pf,
            const std::vector<int64_t>& poff) const {
-    const int64_t n = n_red_, nb = N_ + C_;
+    const int64_t n = n_red_, nb = n_blocks();
     auto precond = [&](const double* r, double* z) {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -714,7 +841,9 @@ class Solver {
     return true;
   }
 
-  size_t S_size_diag() const { return (size_t)pd_ * pd_ * N_ + (size_t)kIntrDim * kIntrDim * C_; }
+  size_t S_size_diag() const {
+    return (size_t)pd_ * pd_ * N_ + (size_t)kIntrDim * kIntrDim * C_ + (size_t)kSensorDim * kSensorDim * NS_;
+  }
 
   // -- back substitution -----------------------------------------------------
   // Computes point steps and the model's predicted reduction.
@@ -760,7 +889,7 @@ class Solver {
 
   void apply_step(const std::vector<double>& dc, const std::vector<double>& dx, std::vector<double>& R,
                   std::vector<double>& t, std::vector<double>& intr, std::vector<double>& X,
-                  std::vector<double>& M) const {
+                  std::vector<double>& M, std::vector<double>& SR, std::vector<double>& St) const {
     R.assign(p_.R, p_.R + 9 * N_);
     t.assign(p_.t, p_.t + 3 * N_);
     intr.assign(p_.intr, p_.intr + 12 * C_);
@@ -782,6 +911,16 @@ class Solver {
     for (int64_t c = 0; c < C_; ++c)
       for (int a = 0; a < kIntrDim; ++a) intr[12 * c + a] += dc[pd_ * N_ + kIntrDim * c + a];
     for (int64_t u = 0; u < 3 * P_; ++u) X[u] += dx[u];
+    SR.assign(sensor_R_, sensor_R_ + 9 * p_.n_sensors);
+    St.assign(sensor_t_, sensor_t_ + 3 * p_.n_sensors);
+    for (int64_t s = 0; s < NS_; ++s) {
+      const double* d = dc.data() + block_offset(block_of_sensor(s));
+      double dR[9], Rn[9];
+      rodrigues(d, dR);
+      matmul3(dR, sensor_R_ + 9 * s, Rn);
+      std::memcpy(SR.data() + 9 * s, Rn, sizeof Rn);
+      for (int a = 0; a < 3; ++a) St[3 * s + a] += d[3 + a];
+    }
   }
 
   double param_norm() const {
@@ -790,6 +929,7 @@ class Solver {
     for (int64_t c = 0; c < C_; ++c)
       for (int a = 0; a < kIntrDim; ++a) s += p_.intr[12 * c + a] * p_.intr[12 * c + a];
     for (int64_t u = 0; u < 3 * P_; ++u) s += p_.X[u] * p_.X[u];
+    for (int64_t u = 0; u < 3 * NS_; ++u) s += sensor_t_[u] * sensor_t_[u];
     return std::sqrt(s);
   }
 
@@ -804,9 +944,13 @@ class Solver {
 
   BaProblem& p_;
   BaOptions o_;
-  int64_t N_, C_, P_, n_red_;
+  int64_t N_, C_, P_, NS_ = 0, n_red_;
   int pd_ = kPoseDim;  // parameters per pose block
+  int sd_ = 0;         // parameters per sensor block (0 when no sensor is solved)
+  int so_ = kPoseDim + kIntrDim;  // first sensor derivative in the observation Jacobian
   int xo_ = kPoseDim + kIntrDim;  // first point derivative in the observation Jacobian
+  double* sensor_R_ = nullptr;
+  double* sensor_t_ = nullptr;
   std::vector<int64_t> pt_start_, pt_obs_;
   std::unordered_map<uint64_t, int64_t> pairs_;
   std::vector<Pair> pair_list_;
@@ -820,20 +964,22 @@ class Solver {
 };
 
 double Solver::evaluate(const double* R, const double* t, const double* intr, const double* X,
-                        const double* motion) const {
+                        const double* motion, const double* sR, const double* st) const {
   double cost = 0;
 #ifdef _OPENMP
 #pragma omp parallel for reduction(+ : cost) schedule(static)
 #endif
   for (int64_t k = 0; k < p_.n_obs; ++k) {
     const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
-    const int64_t c = p_.pose_cam[i];
+    const int64_t c = cam_of(k), sn = sensor_of(k);
     const double* in = intr + 12 * c;
     const double w[3] = {0, 0, 0};
     const double s = p_.obs_time ? p_.obs_time[k] : 0.0;
     const double* mo = motion ? motion + 6 * i : nullptr;
     double uv[2];
-    if (!project_obs<double>(R + 9 * i, t + 3 * i, in, w, w, in, X + 3 * j, mo, s, uv)) continue;
+    if (!project_obs<double>(R + 9 * i, t + 3 * i, in, w, w, in, X + 3 * j, mo, s, uv, sn >= 0 ? sR + 9 * sn : nullptr,
+                             sn >= 0 ? st + 3 * sn : nullptr, w, w))
+      continue;
     const double inv = 1.0 / p_.obs_sigma[k];
     const double r0 = (uv[0] - p_.obs_uv[2 * k]) * inv, r1 = (uv[1] - p_.obs_uv[2 * k + 1]) * inv;
     cost += 0.5 * huber_rho(r0 * r0 + r1 * r1, o_.huber, nullptr);
@@ -870,6 +1016,17 @@ double Solver::evaluate(const double* R, const double* t, const double* intr, co
       cost += 0.5 * r * r;
     }
   }
+  if (sd_ && p_.sensor_sigma && p_.sensor_prior_R && p_.sensor_prior_t) {
+    for (int64_t s = 0; s < NS_; ++s) {
+      double r[6];
+      sensor_residual(s, sR, st, r);
+      for (int a = 0; a < 6; ++a) {
+        const double sg = p_.sensor_sigma[6 * s + a];
+        if (!p_.sensor_free[6 * s + a] || !(sg > 0)) continue;
+        cost += 0.5 * (r[a] / sg) * (r[a] / sg);
+      }
+    }
+  }
   return cost;
 }
 
@@ -882,9 +1039,9 @@ BaSummary Solver::run() {
   s.solver = dense ? "dense_schur" : "iterative_schur";
   double lambda = o_.initial_lambda;
   double nu = 2.0;
-  double cost = evaluate(p_.R, p_.t, p_.intr, p_.X, p_.motion);
+  double cost = evaluate(p_.R, p_.t, p_.intr, p_.X, p_.motion, sensor_R_, sensor_t_);
   s.initial_cost = cost;
-  std::vector<double> dc, dx, Rn, tn, In, Xn, Mn;
+  std::vector<double> dc, dx, Rn, tn, In, Xn, Mn, SRn, Stn;
   s.termination = "max_iterations";
   for (int it = 0; it < o_.max_iterations; ++it) {
     const double lin_cost = assemble(lambda);
@@ -921,8 +1078,9 @@ BaSummary Solver::run() {
       s.termination = "parameter_tolerance";
       break;
     }
-    apply_step(dc, dx, Rn, tn, In, Xn, Mn);
-    const double new_cost = evaluate(Rn.data(), tn.data(), In.data(), Xn.data(), p_.motion ? Mn.data() : nullptr);
+    apply_step(dc, dx, Rn, tn, In, Xn, Mn, SRn, Stn);
+    const double new_cost = evaluate(Rn.data(), tn.data(), In.data(), Xn.data(), p_.motion ? Mn.data() : nullptr,
+                                     SRn.data(), Stn.data());
     const double actual = cost - new_cost;
     const double rho = pred > 0 ? actual / pred : -1.0;
     s.iterations++;
@@ -932,6 +1090,10 @@ BaSummary Solver::run() {
       std::memcpy(p_.intr, In.data(), sizeof(double) * In.size());
       std::memcpy(p_.X, Xn.data(), sizeof(double) * Xn.size());
       if (p_.motion) std::memcpy(p_.motion, Mn.data(), sizeof(double) * Mn.size());
+      if (NS_ > 0) {
+        std::memcpy(p_.sensor_R, SRn.data(), sizeof(double) * SRn.size());
+        std::memcpy(p_.sensor_t, Stn.data(), sizeof(double) * Stn.size());
+      }
       rec.accepted = true;
       rec.cost = new_cost;
       s.accepted++;
@@ -959,13 +1121,8 @@ BaSummary Solver::run() {
   s.final_cost = cost;
   // observations behind the camera at the end
   int64_t skipped = 0;
-  for (int64_t k = 0; k < p_.n_obs; ++k) {
-    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
-    const double* R = p_.R + 9 * i;
-    const double* X = p_.X + 3 * j;
-    const double z = R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + p_.t[3 * i + 2];
-    if (!(z > kMinDepth)) skipped++;
-  }
+  for (int64_t k = 0; k < p_.n_obs; ++k)
+    if (!(depth_of(k, p_.R, p_.t, p_.X, sensor_R_, sensor_t_) > kMinDepth)) skipped++;
   s.skipped_observations = skipped;
   s.seconds = std::chrono::duration<double>(clock::now() - t0).count();
   return s;
@@ -980,13 +1137,8 @@ BaCovariance Solver::covariance(const std::vector<int64_t>& cols) {
   v_ridge_ = 0.0;
   out.free.assign(n_red_, 0);
   for (int64_t u = 0; u < n_red_; ++u) out.free[u] = diag_[u] > 0 ? 1 : 0;
-  for (int64_t k = 0; k < p_.n_obs; ++k) {
-    const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
-    const double* R = p_.R + 9 * i;
-    const double* X = p_.X + 3 * j;
-    const double z = R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + p_.t[3 * i + 2];
-    if (z > kMinDepth) out.valid_obs++;
-  }
+  for (int64_t k = 0; k < p_.n_obs; ++k)
+    if (depth_of(k, p_.R, p_.t, p_.X, sensor_R_, sensor_t_) > kMinDepth) out.valid_obs++;
   const int64_t k = (int64_t)cols.size();
   out.columns.assign((size_t)k * n_red_, 0.0);
   const bool dense = n_red_ <= o_.dense_max_dim;
@@ -1043,12 +1195,14 @@ void reprojection_errors(const BaProblem& p, double* out) {
 #endif
   for (int64_t k = 0; k < p.n_obs; ++k) {
     const int64_t i = p.obs_pose[k], j = p.obs_point[k];
-    const double* in = p.intr + 12 * p.pose_cam[i];
+    const int64_t sn = (p.n_sensors > 0 && p.obs_sensor) ? p.obs_sensor[k] : -1;
+    const double* in = p.intr + 12 * (sn >= 0 ? p.sensor_cam[sn] : p.pose_cam[i]);
     const double w[3] = {0, 0, 0};
     const double s = p.obs_time ? p.obs_time[k] : 0.0;
     const double* mo = p.motion ? p.motion + 6 * i : nullptr;
     double uv[2];
-    if (!project_obs<double>(p.R + 9 * i, p.t + 3 * i, in, w, w, in, p.X + 3 * j, mo, s, uv)) {
+    if (!project_obs<double>(p.R + 9 * i, p.t + 3 * i, in, w, w, in, p.X + 3 * j, mo, s, uv,
+                             sn >= 0 ? p.sensor_R + 9 * sn : nullptr, sn >= 0 ? p.sensor_t + 3 * sn : nullptr, w, w)) {
       out[k] = std::numeric_limits<double>::quiet_NaN();
       continue;
     }

@@ -4,7 +4,8 @@ Two formats are built in:
 
 ``csv``
     Points file with header ``name, x, y, z`` and optional ``sx, sy, sz``
-    and ``role`` (``gcp`` or ``cp``) columns, plus an observations file
+    and ``role`` (``gcp``, ``cp`` or ``mtp`` for a manual tie point, whose
+    coordinates stay empty) columns, plus an observations file
     with header ``point, image, u, v`` (pixel coordinates, origin at the
     top-left corner of the image).
 
@@ -23,7 +24,8 @@ from topolux.core.model import ControlObservation, ControlPoint, ControlSet
 from topolux.core.registry import CONTROL_READERS
 from topolux.io.positions import _sniff_rows
 
-_ROLE_WORDS = {"gcp": "gcp", "control": "gcp", "cp": "cp", "check": "cp", "checkpoint": "cp", "chk": "cp"}
+_ROLE_WORDS = {"gcp": "gcp", "control": "gcp", "cp": "cp", "check": "cp", "checkpoint": "cp", "chk": "cp",
+               "mtp": "mtp", "tie": "mtp", "tiepoint": "mtp", "manual": "mtp"}
 
 
 def _col(header, *names):
@@ -64,7 +66,8 @@ def read_points_csv(path) -> dict[str, ControlPoint]:
         sy = _num(r, isy, sx)
         sz = _num(r, isz, 1.5 * sx)
         role = _ROLE_WORDS.get(r[irole].strip().lower(), "gcp") if irole is not None and irole < len(r) else "gcp"
-        pts[r[i_name]] = ControlPoint(r[i_name], [float(r[ix]), float(r[iy]), float(r[iz])], (sx, sy, sz), role)
+        xyz = [_num(r, i, float("nan")) for i in (ix, iy, iz)]
+        pts[r[i_name]] = ControlPoint(r[i_name], xyz, (sx, sy, sz), role)
     return pts
 
 

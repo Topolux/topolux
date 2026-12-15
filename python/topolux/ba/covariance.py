@@ -47,7 +47,8 @@ def covariance_columns(problem: BundleProblem, cols, options: BundleOptions | No
             p.R, p.t, p.intr, p.pose_cam, p.pose_free, p.intr_free, p.X, p.point_free, p.obs_pose, p.obs_point,
             p.obs_uv, p.obs_sigma, p.center_prior, p.center_sigma, p.lever_arm, p.point_prior, p.point_sigma,
             p.obs_time, p.motion, p.motion_free, p.motion_prior, p.motion_sigma, cols, huber=o.huber,
-            dense_max_dim=o.dense_max_dim, pcg_max_iterations=max(1000, o.pcg_max_iterations), pcg_tolerance=1e-10))
+            dense_max_dim=o.dense_max_dim, pcg_max_iterations=max(1000, o.pcg_max_iterations), pcg_tolerance=1e-10,
+            rig=p.rig_args()))
         d["backend"] = "native"
     else:
         from topolux.ba import _numpy
@@ -64,6 +65,8 @@ def _redundancy(p: BundleProblem, free: np.ndarray, valid_obs: int) -> int:
     n_obs += int(np.sum(np.isfinite(p.center_sigma) & (p.center_sigma > 0)))
     pf = p.point_free.astype(bool)
     n_obs += int(np.sum((np.isfinite(p.point_sigma) & (p.point_sigma > 0))[pf]))
+    if p.sensor_dim:
+        n_obs += int(np.sum(np.isfinite(p.sensor_sigma) & (p.sensor_sigma > 0) & p.sensor_free.astype(bool)))
     n_par = int(free.sum()) + 3 * int(np.count_nonzero(np.bincount(p.obs_point[pf[p.obs_point]],
                                                                     minlength=len(p.X))))
     return n_obs - n_par
@@ -104,7 +107,8 @@ def estimate(p: BundleProblem, options: BundleOptions | None = None, native: boo
         p = p.copy()
         p.pose_free[weak] = 0  # a pose without enough points makes the system singular
         p.motion_free[:] = 0  # rolling shutter motion counts as known here
-    n_red = POSE_DIM * N + INTR_DIM * C
+    NS = p.n_sensor_blocks
+    n_red = POSE_DIM * N + INTR_DIM * C + 6 * NS
     dense = n_red <= o.dense_max_dim
     want = pose_sample if pose_sample is not None else (N if dense and N <= MAX_POSES_DENSE else POSE_SAMPLE)
     poses = np.unique(np.linspace(0, N - 1, min(N, want)).round().astype(int)) if want > 0 and N else np.zeros(0, int)
@@ -112,7 +116,9 @@ def estimate(p: BundleProblem, options: BundleOptions | None = None, native: boo
         poses = poses[:0]
     intr_cols = POSE_DIM * N + np.arange(INTR_DIM * C)
     pose_cols = (POSE_DIM * poses[:, None] + np.arange(POSE_DIM)).ravel()
-    cols = np.concatenate([intr_cols[p.intr_free.ravel().astype(bool)], pose_cols]).astype(np.int64)
+    sensor_cols = POSE_DIM * N + INTR_DIM * C + np.arange(6 * NS)
+    cols = np.concatenate([intr_cols[p.intr_free.ravel().astype(bool)], pose_cols,
+                           sensor_cols[p.sensor_free.ravel().astype(bool)] if NS else sensor_cols]).astype(np.int64)
     out: dict = {"datum": "positions or control points" if absolute(p) else "first camera",
                  "poses_evaluated": int(len(poses)), "poses": int(N)}
     if len(cols) == 0:
@@ -170,6 +176,14 @@ def estimate(p: BundleProblem, options: BundleOptions | None = None, native: boo
                      "correlation": [[(round(float(v), 4) if np.isfinite(v) else None) for v in row] for row in corr],
                      "high_correlation": pairs})
     out["intrinsics"] = cams
+    if NS:  # rig sensors: rotation (deg) and offset (m) relative to the reference camera
+        sens = []
+        for s_ in range(NS):
+            d6 = np.diag(block(POSE_DIM * N + INTR_DIM * C + 6 * s_ + np.arange(6)))
+            sd6 = np.sqrt(np.where(d6 > 0, d6, np.nan))
+            sens.append({"rotation_deg": [float(np.degrees(v)) if np.isfinite(v) else None for v in sd6[:3]],
+                         "offset_m": [float(v) if np.isfinite(v) else None for v in sd6[3:]]})
+        out["sensors"] = sens
     rows = []
     for i in poses:
         idx = POSE_DIM * i + np.arange(POSE_DIM)

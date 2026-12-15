@@ -39,6 +39,72 @@ def spatial_pairs(xyz: np.ndarray, k: int, max_distance: float | None = None, ch
     return np.unique(p, axis=0)
 
 
+OBLIQUE_DEG = 15.0  # a photo tilted more than this from straight down counts as oblique
+MAX_VIEW_ANGLE_DEG = 120.0  # photos looking in more different directions share little and are not paired
+
+
+def footprints(xyz: np.ndarray, view: np.ndarray, height: np.ndarray, max_tilt_deg: float = 70.0) -> np.ndarray:
+    """Centre of the ground each photo sees: where its view ray meets the ground ``height`` below.
+
+    Photos without a view direction (NaN) or height keep their own position.
+    """
+    xyz = np.asarray(xyz, float)
+    view = np.asarray(view, float)
+    h = np.asarray(height, float)
+    down = np.maximum(-view[:, 2], np.cos(np.radians(max_tilt_deg)))
+    ok = np.isfinite(view).all(axis=1) & np.isfinite(h) & (h > 0)
+    out = xyz.copy()
+    out[ok] = xyz[ok] + view[ok] * (h[ok] / down[ok])[:, None]
+    return out
+
+
+def view_angle_ok(pairs: np.ndarray, view: np.ndarray, max_deg: float = MAX_VIEW_ANGLE_DEG) -> np.ndarray:
+    """Pairs whose view directions are within ``max_deg``, or unknown."""
+    if not len(pairs):
+        return np.ones(0, bool)
+    a, b = view[pairs[:, 0]], view[pairs[:, 1]]
+    c = np.einsum("ij,ij->i", a, b)
+    return ~np.isfinite(c) | (c >= np.cos(np.radians(max_deg)))
+
+
+def oblique_pairs(xyz: np.ndarray, view: np.ndarray, height: np.ndarray, k: int,
+                  frame: np.ndarray | None = None, frame_neighbors: int = 4,
+                  max_distance: float | None = None) -> np.ndarray:
+    """Pairs for nadir and oblique photos in one block.
+
+    Photos are paired by the ground they see (:func:`footprints`), not by
+    where they were taken, so a camera looking forward is matched with the
+    photos that see the same ground from elsewhere; pairs looking in very
+    different directions are dropped. With rig ``frame`` numbers (-1: none)
+    every photo of a frame is also paired with every photo of the
+    ``frame_neighbors`` nearest frames that looks the same way.
+    """
+    xyz = np.asarray(xyz, float)
+    view = np.asarray(view, float)
+    fp = footprints(xyz, view, height)
+    known = np.isfinite(view).all(axis=1) & np.isfinite(np.asarray(height, float))
+    kk = k if known.all() else 2 * k  # without directions the footprints are only the positions
+    p = spatial_pairs(fp, kk, max_distance)
+    parts = [p[view_angle_ok(p, view)]]
+    if frame is not None:
+        frame = np.asarray(frame)
+        ids = np.unique(frame[frame >= 0])
+        if len(ids) >= 2:
+            centre = np.array([xyz[frame == f].mean(axis=0) for f in ids])
+            fpairs = spatial_pairs(centre, min(frame_neighbors, len(ids) - 1))
+            fpairs = np.r_[fpairs, np.stack([np.arange(len(ids))] * 2, axis=1)]
+            members = [np.flatnonzero(frame == f) for f in ids]
+            rows = []
+            for a, b in fpairs:
+                i, j = np.meshgrid(members[a], members[b], indexing="ij")
+                rows.append(np.stack([i.ravel(), j.ravel()], axis=1))
+            q = np.sort(np.concatenate(rows), axis=1)
+            q = q[q[:, 0] != q[:, 1]]
+            parts.append(q[view_angle_ok(q, view, 90.0)])
+    out = np.concatenate(parts)
+    return np.unique(np.sort(out, axis=1), axis=0) if len(out) else np.zeros((0, 2), np.int64)
+
+
 def sequential_pairs(n: int, overlap: int) -> np.ndarray:
     i = np.repeat(np.arange(n), overlap)
     j = i + np.tile(np.arange(1, overlap + 1), n)
