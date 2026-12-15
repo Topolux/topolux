@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.17.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.18.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -181,6 +181,18 @@ topolux vector rx Fields --index ndvi --zones 3 --rates 120,100,80 --out rx.shp 
 
 See [vector digitizing](docs/digitize.md).
 
+Building outlines, roof edges, walls and parcel corners drawn in 3D on the
+textured mesh or on the oblique photos, with snapping to corners and edges,
+right angles, rectangles and shared walls, on ready-made cadastre layers:
+
+```
+topolux draw template --lang tr -c survey
+topolux draw add BINA --px DJI_0123.JPG:2210,1407 --px DJI_0123.JPG:2630,1390 --px DJI_0123.JPG:2655,1810 --square -c survey
+topolux vector export kadastro.dxf --layers BINA -c survey
+```
+
+See [3D drawing](docs/draw3d.md).
+
 Drone cameras with a rolling shutter (Phantom 3 and 4, Inspire, Mavic 2 Pro,
 Mavic 3 and others) are corrected in the bundle adjustment: the motion of each
 photo during the sensor readout is solved, with readout times from a sourced
@@ -271,7 +283,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    processing area (1.11), image pre-check (1.12), a PDF quality report (1.13),
    measuring (1.14), vector digitizing in the map (1.15), rolling shutter correction (1.16), oblique and
    multi-camera rigs with mixed flying heights (1.17), drawing on the textured mesh and oblique
-   photos, semi-automatic building extraction, large data with CUDA SGM and COPC, glTF and 3D Tiles,
+   photos (1.18), semi-automatic building extraction, large data with CUDA SGM and COPC, glTF and 3D Tiles,
    and orthomosaic seamline editing.
 
 ## Repository layout

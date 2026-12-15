@@ -221,3 +221,80 @@ def points_in_polygon(points, xy, ring_offsets):
     if _use_native:
         return _core.points_in_polygon(pts, xy, ro)
     return _numpy.points_in_polygon(pts, xy, ro)
+
+
+def mesh_bvh(V, F):
+    """Ray casting index of a triangle mesh: ``.intersect(origins, directions, tmin, tmax)``
+    returns the ray parameter, face and barycentric (u, v) of the nearest hit
+    (NaN and -1 for a miss); ``.faces_near(point, radius)`` the faces whose
+    bounding box comes within ``radius`` of ``point``."""
+    V = np.ascontiguousarray(V, np.float64).reshape(-1, 3)
+    F = np.ascontiguousarray(F, np.int32).reshape(-1, 3)
+    if _use_native and hasattr(_core, "MeshBvh"):
+        return _NativeBvh(_core.MeshBvh(V, F))
+    return _numpy.MeshRays(V, F)
+
+
+class _NativeBvh:
+    def __init__(self, impl):
+        self._b = impl
+
+    @property
+    def n_faces(self) -> int:
+        return self._b.n_faces
+
+    def intersect(self, origins, directions, tmin, tmax):
+        t, f, uv = self._b.intersect(np.ascontiguousarray(origins, np.float64).reshape(-1, 3),
+                                     np.ascontiguousarray(directions, np.float64).reshape(-1, 3),
+                                     float(tmin), float(tmax))
+        return np.asarray(t), np.asarray(f), np.asarray(uv).reshape(-1, 2)
+
+    def faces_near(self, point, radius):
+        return np.asarray(self._b.faces_near(np.ascontiguousarray(point, np.float64).reshape(3), float(radius)))
+
+
+class PackedPages:
+    """Texture pages packed once for :func:`render_mesh` (saves copying them on every frame)."""
+
+    def __init__(self, pages):
+        self.pages = [np.ascontiguousarray(p, np.uint8) for p in (pages or [])]
+        sizes = [p.shape[0] * p.shape[1] * 3 for p in self.pages]
+        self.data = np.concatenate([p.reshape(-1) for p in self.pages]) if self.pages else np.zeros(1, np.uint8)
+        self.offset = np.cumsum([0, *sizes[:-1]]).astype(np.int64) if self.pages else np.zeros(0, np.int64)
+        self.width = np.array([p.shape[1] for p in self.pages], np.int32)
+        self.height = np.array([p.shape[0] for p in self.pages], np.int32)
+
+    def __len__(self):
+        return len(self.pages)
+
+
+def render_mesh(V, F, uv, page, pages, face_rgb, cam, R, f, cx, cy, near_z, background, width, height):
+    """Colour (h, w, 3), depth and face id of a mesh seen from ``cam`` with rotation ``R``
+    (rows: right, down, forward), focal ``f`` and principal point ``cx, cy`` in pixels.
+
+    ``uv`` (faces, 3, 2) and ``page`` (faces,) map faces to the RGB ``pages``
+    (a list, or :class:`PackedPages`) of a texture atlas; without them, or for
+    a face whose page is -1, the face is drawn in ``face_rgb`` (or grey),
+    shaded by its angle to the view.
+    """
+    V = np.ascontiguousarray(V, np.float64).reshape(-1, 3)
+    F = np.ascontiguousarray(F, np.int32).reshape(-1, 3)
+    uv = None if uv is None else np.ascontiguousarray(uv, np.float32).reshape(-1, 3, 2)
+    page = None if page is None else np.ascontiguousarray(page, np.int32).reshape(-1)
+    face_rgb = None if face_rgb is None else np.ascontiguousarray(face_rgb, np.uint8).reshape(-1, 3)
+    packed = pages if isinstance(pages, PackedPages) else None
+    if not (_use_native and hasattr(_core, "render_mesh")):
+        plain = packed.pages if packed is not None else [np.ascontiguousarray(p, np.uint8) for p in (pages or [])]
+        return _numpy.render_mesh(V, F, uv, page, plain, face_rgb, cam, R, f, cx, cy, near_z, background,
+                                  width, height)
+    if packed is None:
+        packed = PackedPages(pages)
+    rgb = np.empty((int(height), int(width), 3), np.uint8)
+    depth = np.empty((int(height), int(width)), np.float32)
+    face = np.empty((int(height), int(width)), np.int32)
+    _core.render_mesh(V, F, uv, page, packed.data, packed.offset, packed.width, packed.height, face_rgb,
+                      np.ascontiguousarray(cam, np.float64).reshape(3),
+                      np.ascontiguousarray(R, np.float64).reshape(3, 3),
+                      float(f), float(cx), float(cy), float(near_z), np.asarray(background, np.uint8).reshape(3),
+                      rgb, depth, face)
+    return rgb, depth, face

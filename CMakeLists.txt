@@ -32,6 +32,8 @@ if(TOPOLUX_BUILD_CORE)
     cpp/dense/fusion.cpp
     cpp/dsm/morph.cpp
     cpp/dsm/rasterize.cpp
+    cpp/mesh/raycast.cpp
+    cpp/mesh/render.cpp
     cpp/mesh/views.cpp
     cpp/ortho/ortho.cpp
     cpp/vector/contour.cpp)

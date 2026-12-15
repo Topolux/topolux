@@ -87,6 +87,9 @@ def test_every_text_has_a_turkish_translation():
     texts |= {t for _, t in digitize_panel.GEOMETRY_TITLES} | {t for _, t in digitize_panel.COLORS}
     texts |= {t for _, t in digitize_panel.FIELD_TYPES} | set(digitize_panel.HINTS.values())
     texts |= set(digitize_panel.RASTER_TITLES.values()) | {digitize_panel.IMPORT_FILTER}
+    from topolux.gui import draw_page
+
+    texts |= set(draw_page.GEOMETRY.values())
     missing = sorted(t for t in texts if t not in TR)
     assert not missing, missing
     for en, tr_text in TR.items():  # the same {fields} on both sides

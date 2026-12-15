@@ -167,6 +167,16 @@ positions. Drag to orbit, right-drag to pan, wheel to zoom, double-click to
 reset. **Measure distance** picks points on the cloud and shows the 3D
 length and height difference between them.
 
+## 3D drawing
+
+**3D drawing** opens the textured mesh, all of it, the processing area or
+the current view, and draws points, lines and polygons on it or on the
+photos that see it, with snapping to corners and edges, right angles,
+rectangles, shared walls and heights from the mesh, DSM or DTM. The shapes
+go into the vector layers of the map page; **Cadastre layers** adds
+building, parcel, wall, fence, road and point layers in Turkish or
+English (see [3D drawing](draw3d.md)).
+
 ## Results
 
 ![Results](assets/gui-results.png)

@@ -32,6 +32,14 @@ write GeoPackage, Shapefile, GeoJSON, KML and DXF,
 `project.prescription_map(layer, "ndvi", rates=[...])` makes an application
 map. See [vector digitizing](digitize.md).
 
+`project.pick(photo, u, v)` turns a pixel of a photo into a 3D point on the
+mesh (snapped to a corner or edge nearby), `project.views(xyz)` lists the
+photos that see a point with its pixel in each, `project.draw(layer,
+coords, square=True, share=0.3)` adds a 3D shape with the building tools,
+`project.add_cadastre_layers("tr")` adds the cadastre layers and
+`project.mesh_index(region="boundary")` opens part of the mesh for ray
+casting and snapping. See [3D drawing](draw3d.md).
+
 ## Background runs
 
 ```python
