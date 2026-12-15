@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from topolux import accel
+from topolux.core import memory
 from topolux.core.camera import pixel_to_normalized, scale_brown
 from topolux.core.events import report_progress
 from topolux.core.model import Reconstruction
@@ -26,6 +27,8 @@ from topolux.raster.grid import GridSpec
 from topolux.raster.tiles import resample_window
 
 log = logging.getLogger(__name__)
+# working bytes per output cell of one tile besides its bands: heights, best view angle, view masks
+ORTHO_BYTES_PER_CELL = 48
 
 
 @dataclass
@@ -130,7 +133,7 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
     same = not resolution or abs(resolution - dsm_spec.res) < 1e-12
     spec = dsm_spec if same else dsm_spec.with_resolution(resolution)
     z_min, z_max = _height_range(dsm)
-    t = tiles.tile_size(tile)
+    t = tiles.budget_tile(tile, ORTHO_BYTES_PER_CELL + 4 * bands)
     ids = []
     for i in recon.registered_ids:
         fp = footprint(recon, i, z_min, z_max)
@@ -145,9 +148,9 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
     if sink is not None:
         full = None
     elif floating:
-        full = np.full((spec.nrows, spec.ncols, bands), np.nan, np.float32)
+        full = memory.array((spec.nrows, spec.ncols, bands), np.float32, fill=np.nan)
     else:
-        full = np.zeros((spec.nrows, spec.ncols, 4), np.uint8)
+        full = memory.array((spec.nrows, spec.ncols, 4), np.uint8)
     used: dict[int, int] = {}
 
     def path_of(i):

@@ -56,10 +56,34 @@ def _claim(d: Path, retry_failed: bool) -> bool:
     return True
 
 
+def run_one(d: Path, threads: int = 0, on_event=None, cancel=None, force=()):
+    """Run the submodel in ``d`` and leave ``done.json`` (or ``failed.json`` and re-raise); returns the context."""
+    from topolux.api import Project
+    from topolux.core.events import Cancelled
+
+    t0 = time.time()
+    try:
+        project = Project(d / "topolux.toml")
+        if threads:
+            project.config.compute.threads = threads
+        log.info("submodel %s: running", d.name)
+        ctx = project.run(force=force, on_event=on_event, cancel=cancel)
+    except Cancelled:
+        raise
+    except Exception as exc:
+        log.error("submodel %s failed: %s", d.name, exc)
+        write_json(d / "failed.json", {"host": socket.gethostname(), "error": str(exc),
+                                       "trace": traceback.format_exc()[-4000:]})
+        raise
+    summary = {k: ctx.metrics.get(k, {}) for k in ("adjust", "dsm", "ortho") if k in ctx.metrics}
+    write_json(d / "done.json", {"host": socket.gethostname(), "seconds": time.time() - t0,
+                                 "metrics": json.loads(json.dumps(summary, default=str))})
+    (d / "failed.json").unlink(missing_ok=True)
+    return ctx
+
+
 def work(split_dir, threads: int = 0, retry_failed: bool = False, unlock: bool = False) -> list[str]:
     """Process unclaimed submodels until none is left; returns the names this worker finished."""
-    from topolux.api import Project
-
     dirs = _dirs(split_dir)
     if unlock:
         for d in dirs:
@@ -68,22 +92,11 @@ def work(split_dir, threads: int = 0, retry_failed: bool = False, unlock: bool =
     for d in dirs:
         if not _claim(d, retry_failed):
             continue
-        t0 = time.time()
         try:
-            project = Project(d / "topolux.toml")
-            if threads:
-                project.config.compute.threads = threads
-            log.info("submodel %s: running", d.name)
-            ctx = project.run()
-            summary = {k: ctx.metrics.get(k, {}) for k in ("adjust", "dsm", "ortho") if k in ctx.metrics}
-            write_json(d / "done.json", {"host": socket.gethostname(), "seconds": time.time() - t0,
-                                         "metrics": json.loads(json.dumps(summary, default=str))})
-            (d / "failed.json").unlink(missing_ok=True)
+            run_one(d, threads)
             finished.append(d.name)
-        except Exception as exc:  # the worker goes on with the next submodel
-            log.error("submodel %s failed: %s", d.name, exc)
-            write_json(d / "failed.json", {"host": socket.gethostname(), "error": str(exc),
-                                           "trace": traceback.format_exc()[-4000:]})
+        except Exception:  # noqa: BLE001 - logged and written to failed.json; the worker goes on
+            pass
         finally:
             shutil.rmtree(d / ".lock", ignore_errors=True)
     return finished

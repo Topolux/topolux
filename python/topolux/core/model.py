@@ -333,11 +333,13 @@ class Reconstruction:
     def load(cls, directory: Path) -> "Reconstruction":
         d = Path(directory)
         meta = json.loads((d / "reconstruction.json").read_text())
-        a = np.load(d / "arrays.npz")
+        with np.load(d / "arrays.npz") as f:
+            a = {k: f[k] for k in f.files}  # each f[k] reads the array from the file again: once only
         obs = {}
         start = 0
+        xy, pid = a["obs_xy"], a["obs_point_ids"]
         for i, n in zip(a["obs_image_ids"], a["obs_lengths"]):
-            obs[int(i)] = Observations(a["obs_xy"][start : start + n], a["obs_point_ids"][start : start + n])
+            obs[int(i)] = Observations(xy[start : start + n], pid[start : start + n])
             start += n
         return cls(
             cameras={c["id"]: Camera.from_dict(c) for c in meta["cameras"]},

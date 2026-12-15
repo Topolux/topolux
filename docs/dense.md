@@ -33,7 +33,7 @@ is kept when enough pairs agree on it (the voxels just above and below
 count too), which removes most wrong matches. The voxel size is about two
 matching pixels on the ground, or `resolution` when it is set. Three pairs
 are matched at the same time (OpenCV and the image loading release Python's
-lock), and the results are fused in a fixed order, so a run gives the same
+lock; fewer when `[compute] max_memory_gb` would be exceeded), and the results are fused in a fixed order, so a run gives the same
 cloud every time.
 
 | | `fast` | `balanced` | `quality` |
@@ -48,6 +48,28 @@ pair in about 0.7 s on four CPU cores, with half of the points within 0.6
 pixels of the true surface. For the 86-image test flight below that should
 come to a few minutes against 44 minutes of PatchMatch on a laptop GPU; this
 estimate is not yet measured on the real images.
+
+### Census SGM on the GPU
+
+With an NVIDIA GPU, SGM matches with its own census matcher in CUDA
+(`[dense] sgm_matcher`, `auto` by default): a 9 x 7 census transform,
+Hamming costs summed over 5 x 5 pixels, aggregation along 8 paths,
+sub-pixel winner-takes-all with a uniqueness test and a left-right check.
+The same kernels are compiled for the CPU (OpenMP) and have a NumPy twin;
+the CPU and NumPy results are equal bit for bit, and the GPU is checked
+against the CPU each time it starts. A GPU that fails the check, runs out of
+memory on a pair or is not there leaves the pair to OpenCV on the CPU, so
+the result never depends on the GPU being present. `TOPOLUX_CUDA=0` turns the
+GPU off. The kernels ship as PTX and are loaded through the NVIDIA driver,
+so neither the CUDA toolkit nor a CUDA build of COLMAP is needed; `topolux
+doctor` shows whether the GPU is used.
+
+On a synthetic 640 x 480 pair with known depth, census SGM and OpenCV give:
+
+| Matcher | Valid pixels | Within 1 px | Within 0.5 px | Median error | RMSE |
+|---|---|---|---|---|---|
+| OpenCV SGBM | 99.7 % | 99.65 % | 92.3 % | 0.181 px | 0.458 px |
+| Census SGM | 98.6 % | 99.49 % | 90.7 % | 0.188 px | 0.407 px |
 
 SGM needs texture. Water, snow, glass and very smooth or repeating
 surfaces stay empty or noisy; PatchMatch (`backend = "colmap"`) handles them

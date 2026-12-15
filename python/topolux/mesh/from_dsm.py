@@ -9,12 +9,18 @@ import numpy as np
 from topolux.mesh.mesh import Mesh
 from topolux.raster.grid import GridSpec
 
+# working bytes per mesh node: vertex, index, heights, masks and two triangles
+NODE_BYTES = 160
+
 
 def step_for(spec: GridSpec, max_faces: int | None) -> int:
-    """Grid step (in cells) that keeps the mesh under ``max_faces`` triangles."""
-    if not max_faces:
-        return 1
-    return max(1, math.ceil(math.sqrt(2.0 * spec.nrows * spec.ncols / max_faces)))
+    """Grid step (in cells) that keeps the mesh under ``max_faces`` triangles and within the memory budget."""
+    from topolux.core import memory
+
+    nodes = memory.count_for(NODE_BYTES, 0.5)
+    if max_faces:
+        nodes = min(nodes, max(max_faces // 2, 1))
+    return max(1, math.ceil(math.sqrt(spec.nrows * spec.ncols / max(nodes, 1))))
 
 
 def mesh_from_dsm(grid: np.ndarray, spec: GridSpec, step: int = 1, max_faces: int | None = None) -> Mesh:

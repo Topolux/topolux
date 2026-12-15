@@ -109,17 +109,9 @@ class Cloud:
     total: int
 
 
-def _las_header(path):
-    import struct
-
-    with open(path, "rb") as fh:
-        head = fh.read(227)
-    vals = struct.unpack("<4sHHIHH8sBB32s32sHHHIIBHI5I3d3d6d", head)
-    return vals[14], vals[16], vals[17], vals[18], np.array(vals[24:27]), np.array(vals[27:30])
-
-
 def load_cloud(path: Path, max_points: int = 1_500_000, offset=None) -> Cloud:
-    """A point cloud thinned to at most ``max_points`` (memory-mapped, so large files open quickly)."""
+    """A point cloud thinned to at most ``max_points`` (memory-mapped or read piece by piece, so large
+    files open quickly): a saved reconstruction folder, PLY, LAS (point formats 0 to 10) or LAZ."""
     path = Path(path)
     if path.is_dir():  # a saved reconstruction: its sparse points
         meta = json.loads((path / "reconstruction.json").read_text())
@@ -129,19 +121,25 @@ def load_cloud(path: Path, max_points: int = 1_500_000, offset=None) -> Cloud:
         n = len(xyz)
         k = max(1, int(np.ceil(n / max_points)))
         return Cloud(xyz[::k], rgb[::k], None, n)
-    if path.suffix.lower() == ".las":
-        start, fmt, rec_len, n, scale, off = _las_header(path)
-        if fmt != 2:
-            raise ValueError("only LAS point format 2 is supported")
-        dt = np.dtype([("X", "<i4"), ("Y", "<i4"), ("Z", "<i4"), ("intensity", "<u2"), ("flags", "u1"),
-                       ("classification", "u1"), ("rest", f"V{rec_len - 12 - 4 - 6}"),
-                       ("red", "<u2"), ("green", "<u2"), ("blue", "<u2")])
-        rec = np.memmap(path, dtype=dt, mode="r", offset=start, shape=(n,))
+    with open(path, "rb") as fh:
+        las = fh.read(4) == b"LASF"
+    if las:
+        from topolux.io.cloudsource import PointSource, las_dtype, las_header
+
+        h = las_header(path)
+        n = h["count"]
         k = max(1, int(np.ceil(n / max_points)))
+        if h["compressed"]:
+            src = PointSource.open(path)
+            xyz, rgb = src.sample(min(n, max_points), with_rgb=True)
+            return Cloud(xyz, rgb, None, n)
+        dt = las_dtype(h["format"], h["record_length"])
+        rec = np.memmap(path, dtype=dt, mode="r", offset=h["start"], shape=(n,))
         r = np.array(rec[::k])
-        xyz = np.stack([r["X"], r["Y"], r["Z"]], axis=1) * scale + off
-        rgb = (np.stack([r["red"], r["green"], r["blue"]], axis=1) // 257).astype(np.uint8)
-        cls = r["classification"] & 0x1F
+        xyz = np.stack([r["X"], r["Y"], r["Z"]], axis=1) * h["scale"] + h["offset"]
+        rgb = (np.stack([r["red"], r["green"], r["blue"]], axis=1) // 257).astype(np.uint8) \
+            if "red" in dt.names else None
+        cls = np.asarray(r["classification"]) & (0xFF if h["format"] >= 6 else 0x1F)
         return Cloud(xyz, rgb, cls if cls.any() else None, n)
     from topolux.io.pointcloud import read_ply
 

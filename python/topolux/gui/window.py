@@ -543,6 +543,12 @@ class MainWindow(QMainWindow):
         k = ev.kind
         p = self.process
         if k == "run_start":
+            if ev.data.get("parts"):  # the block runs in parts: split, submodels, merge
+                p.set_stages([{"stage": s, "enabled": True, "done": False} for s in ev.data.get("stages", [])])
+                part = ev.data["parts"]
+                self.log(tr("The block needs about {e} GB of memory, {b} GB are allowed: it is processed in "
+                            "parts of about {n} photos.", e=part["estimate_gb"], b=part["budget_gb"],
+                            n=part["per_part"]))
             for name in ev.data.get("stages", []):
                 p.set_stage(name, "pending", 0.0)
         elif k == "stage_skip":
@@ -552,12 +558,18 @@ class MainWindow(QMainWindow):
             p.set_stage(ev.stage, "running", 0.0)
             p.step_label.setText(stage_title(ev.stage)[0] + "…")
         elif k == "stage_progress":
-            p.set_stage(ev.stage, "running", ev.fraction, None, ev.message or None)
-            if ev.message:
-                p.step_label.setText(f"{stage_title(ev.stage)[0]}: {ev.message}")
+            msg = ev.message
+            if ev.data.get("part_stage"):  # a step inside one part of a run in parts
+                inner = stage_title(ev.data["part_stage"])[0]
+                pos = (tr("Part {k} of {n}", k=ev.data["part"], n=ev.data["parts"]) + ": "
+                       if ev.data.get("parts") else "")
+                msg = pos + inner + (f": {ev.data['part_message']}" if ev.data.get("part_message") else "")
+            p.set_stage(ev.stage, "running", ev.fraction, None, msg or None)
+            if msg:
+                p.step_label.setText(f"{stage_title(ev.stage)[0]}: {msg}")
         elif k == "stage_done":
             p.set_stage(ev.stage, "done", 1.0, ev.data.get("seconds"))
-            if ev.stage in ("dsm", "dtm", "ortho", "dense", "classify", "report"):
+            if ev.stage in ("dsm", "dtm", "ortho", "dense", "classify", "report", "merge"):
                 self._refresh_outputs()
         elif k == "stage_error":
             p.set_stage(ev.stage, "failed", None, None, ev.message or None)

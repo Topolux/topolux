@@ -121,25 +121,70 @@ def _merge_raster(sources: list[tuple[GeoTiffReader, Box]], kind: str, path: Pat
             "coverage": covered / max(rows * cols, 1), "submodels": len(sources)}
 
 
-def _merge_clouds(parts: list[tuple[Path, Box]], path: Path) -> dict:
-    xyzs, rgbs, classes = [], [], []
-    from topolux.io.pointcloud import read_las, write_las
+def _merge_clouds(parts: list[tuple[Path, Box]], path: Path, crs: str | None = None, formats=(),
+                  memory: int | None = None, max_points_per_node: int = 100_000) -> dict:
+    """One LAS from the core boxes of the submodel clouds, written one submodel at a time.
 
-    for las, box in parts:
-        xyz, rgb, cls = read_las(las, with_classification=True)
-        keep = box.contains(xyz[:, 0], xyz[:, 1])
-        xyzs.append(xyz[keep])
-        rgbs.append(rgb[keep])
-        classes.append(cls[keep])
-    xyz = np.concatenate(xyzs) if xyzs else np.zeros((0, 3))
-    off = np.floor(xyz.min(axis=0)) if len(xyz) else np.zeros(3)
-    write_las(path, xyz - off, np.concatenate(rgbs) if rgbs else None, offset=off,
-              classification=np.concatenate(classes) if classes else None)
-    return {"path": str(path), "points": int(len(xyz)), "submodels": len(parts)}
+    With ``formats``, also a COPC file (when the merged cloud fits in ``memory``) and a LAZ file. A
+    merged cloud too large for one COPC file is written as LAZ; the COPC files of the submodels
+    (``clouds`` step) stay usable side by side.
+    """
+    from topolux.core.memory import COPC_BYTES_PER_POINT, budget
+    from topolux.io.pointcloud import LasAppender, las_info, read_las
+
+    infos = [las_info(las) for las, _ in parts]
+    lows = [i["min"] for i in infos if i["points"]]
+    offset = np.floor(np.min(lows, axis=0)) if lows else np.zeros(3)
+    with LasAppender(path, offset) as out:
+        for las, box in parts:
+            xyz, rgb, cls = read_las(las, with_classification=True)
+            keep = box.contains(xyz[:, 0], xyz[:, 1])
+            out.add(xyz[keep], rgb[keep], cls[keep])
+            del xyz, rgb, cls
+    n = out.n
+    info: dict = {"path": str(path), "points": int(n), "submodels": len(parts)}
+    memory = budget() if memory is None else memory
+    want_copc = "copc" in formats
+    if want_copc and n * COPC_BYTES_PER_POINT <= memory:
+        from topolux.io.laz import write_copc
+
+        xyz, rgb, cls = read_las(path, with_classification=True)
+        copc = path.with_suffix(".copc.laz")
+        write_copc(copc, xyz - offset, rgb, offset, classification=cls, crs=crs,
+                   max_points_per_leaf=max_points_per_node)
+        info["copc"] = str(copc)
+    elif want_copc:
+        log.warning("the merged cloud (%d points) needs about %.1f GB for one COPC file, more than the %.1f GB "
+                    "allowed; writing LAZ, the submodels keep their own COPC files", n,
+                    n * COPC_BYTES_PER_POINT / 2**30, memory / 2**30)
+        info["copc_skipped"] = "memory"
+    if "laz" in formats or (want_copc and "copc" not in info):
+        from topolux.io.laz import las_to_laz
+
+        laz = path.with_suffix(".laz")
+        las_to_laz(path, laz, crs)
+        info["laz"] = str(laz)
+    return info
 
 
-def merge(target, out_dir=None, blend: float | None = None, threads: int = 4) -> dict:
+def _parent_config(meta: dict):
+    """The parent project's settings, or None when the split folder has no readable parent."""
+    parent = meta.get("parent")
+    if not parent or not Path(parent).exists():
+        return None
+    try:
+        from topolux.core.config import load_config
+
+        return load_config(parent)
+    except Exception:  # noqa: BLE001 - the merge still runs with the defaults
+        return None
+
+
+def merge(target, out_dir=None, blend: float | None = None, threads: int = 4, config=None) -> dict:
     """Merge the finished submodels of a split; ``target`` is the split folder or the parent project file.
+
+    ``config`` is the parent project's :class:`~topolux.core.config.Config`; by default it is read from
+    the project file named in ``split.json``.
 
     Returns the merge metrics, also written to ``merged/metrics.json``.
     """
@@ -169,6 +214,14 @@ def merge(target, out_dir=None, blend: float | None = None, threads: int = 4) ->
         if las is not None:
             clouds.append((las, box))
     if clouds:
-        metrics["cloud"] = _merge_clouds(clouds, out / "cloud.las")
+        cfg = config if config is not None else _parent_config(meta)
+        formats = cfg.cloud.formats if cfg is not None else ["copc"]
+        mem = None
+        if cfg is not None:
+            from topolux.core.memory import config_budget
+
+            mem = config_budget(cfg)
+        metrics["cloud"] = _merge_clouds(clouds, out / "cloud.las", meta.get("crs"), formats, mem,
+                                         cfg.cloud.max_points_per_node if cfg is not None else 100_000)
     write_json(out / "metrics.json", metrics)
     return metrics

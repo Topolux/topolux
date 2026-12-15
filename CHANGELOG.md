@@ -1,5 +1,57 @@
 # Changelog
 
+## 1.20.0
+
+Large data: one memory budget for every step, blocks of any size in one run,
+dense matching on the GPU, streamable point clouds, mixed photo sets and
+fast 3D views.
+
+- **Memory budget:** `[compute] max_memory_gb` (or `TOPOLUX_MAX_MEMORY_GB`),
+  by default 75 % of the memory available to Topolux, including container
+  and job limits. Raster bands and tiles, chunks of points and SGM pairs are
+  sized from it, parallel steps share it, a step that runs out of memory runs
+  again in smaller pieces, and each step hands its memory back when it ends.
+  Point clouds are read in chunks and sorted into tiles on disk, large grids
+  go to file-backed arrays, so DSM, DTM, classification, LAS writing,
+  orthomosaic, contours, volumes and GeoTIFF writing give the same result
+  under any budget. Developer rules are in `docs/memory.md`.
+- **Blocks in parts:** `[compute] split = "auto"` estimates the peak memory of
+  the block and, when it is above the budget, splits it into overlapping
+  parts, processes them one after another and merges their products in one
+  `topolux run`. Loading a saved model no longer grows with photos times
+  observations.
+- **Census SGM on the GPU:** with an NVIDIA GPU the SGM engine matches with
+  its own CUDA census matcher (`[dense] sgm_matcher`), and falls back to the
+  CPU when there is no GPU or a pair does not fit.
+- **COPC and LAZ:** `[cloud] formats` writes Cloud Optimized Point Clouds and
+  LAZ next to the LAS files. LAS 1.0 to 1.4 with point formats 0 to 10 and
+  LAZ are read piece by piece.
+- **Every aligned part kept:** all models of the alignment are kept and
+  listed (`sfm/models.json`). Further models are joined to the main one
+  through three or more shared control, check or tie point marks, or placed
+  in the CRS on their own from their control points or camera positions, so
+  ground photos with control points on facades join an RTK flight in the same
+  datum. Joins and left-out photos are reported in `georef/accuracy.json`.
+- **Pairing for mixed sets:** besides positions, photos are paired by visual
+  words learned from their SIFT features, in shooting order within each
+  folder, and by bridge pairs between photos with and without positions.
+  Photos under non-ASCII folder or file names are linked under plain names
+  for COLMAP.
+- **Point cloud comparison:** `topolux compare` measures a cloud against a
+  reference (PLY, LAS or LAZ) with nearest point (C2C) or M3C2 with a level of
+  detection, in tiles sized from the budget, and writes a coloured PLY with
+  the distances and a JSON summary.
+- **Fast 3D views:** the 3D view sorts a cloud once into an octree kept in
+  `.topolux-view/` and reads its nodes from disk within a point budget; the
+  3D drawing tab draws a simplified mesh above a face budget and while the
+  view moves. Both draw with OpenGL 3.3 when it works and on the processor
+  otherwise (`TOPOLUX_RENDERER`). Picking, measuring and snapping use the
+  full cloud and mesh. **View settings** chooses the renderer, detail, point
+  and face budgets, shading, texture and graphics memory; the defaults are
+  the fastest settings.
+- Documentation: `docs/large-data.md`, `docs/memory.md`,
+  `docs/mixed-photos.md`, `docs/compare.md`, `docs/viewing.md`.
+
 ## 1.19.1
 
 Fixes from the first field tests: photos in several folders, a stop for

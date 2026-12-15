@@ -41,7 +41,7 @@ FOLDER_FIELDS = {("project", "images"), ("project", "workdir")}
 BASIC = [("project", "name"), ("project", "images"), ("project", "workdir"), ("crs", "target"),
          ("positions", "source"), ("positions", "file"), ("control", "file"), ("control", "observations"),
          ("dense", "preset"), ("dsm", "resolution"), ("ortho", "resolution"), ("mesh", "backend"),
-         ("compute", "threads")]
+         ("compute", "threads"), ("compute", "max_memory_gb")]
 
 BASIC_LABELS = {
     ("positions", "source"): "Camera positions", ("positions", "file"): "Positions file",
@@ -49,6 +49,7 @@ BASIC_LABELS = {
     ("dsm", "resolution"): "DSM resolution (m)", ("ortho", "resolution"): "Ortho resolution (m)",
     ("mesh", "backend"): "Mesh type", ("dense", "preset"): "Dense speed",
     ("compute", "threads"): "Threads (0 = all)", ("project", "name"): "Project name",
+    ("compute", "max_memory_gb"): "Memory limit (GB, 0 = 75 % of the RAM)",
 }
 
 SECTION_TITLES = {
@@ -62,7 +63,7 @@ SECTION_TITLES = {
     "dense": "Dense matching", "dsm": "Surface model (DSM)", "dtm": "Terrain model (DTM)",
     "contours": "Contour lines", "check": "Photo check",
     "ortho": "Orthomosaic", "mesh": "Mesh", "report": "Report", "compute": "Compute",
-    "rig": "Camera rig (oblique heads)",
+    "rig": "Camera rig (oblique heads)", "cloud": "Point cloud files",
 }
 ABBREVIATIONS = {"crs": "CRS", "obs": "observations", "gnss": "GNSS",
                  "gcp": "GCP", "gpu": "GPU", "dsm": "DSM", "dtm": "DTM", "m": "(m)", "px": "(px)",
@@ -81,6 +82,11 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
           ("rig", "reference"): "Reference camera", ("rig", "constants"): "Rig constants",
           ("rig", "rotation_sigma_deg"): "Rotation sigma (deg)", ("rig", "offset_sigma_m"): "Offset sigma (m)",
           ("rig", "sensors"): "Cameras of the rig",
+          ("compute", "max_memory_gb"): "Memory limit (GB, 0 = 75 % of the RAM)",
+          ("compute", "split"): "Large blocks in parts", ("compute", "images_per_submodel"):
+              "Photos per part (0 = from the memory)", ("compute", "submodel_overlap"): "Overlap of the parts (m)",
+          ("dense", "sgm_matcher"): "SGM matcher", ("cloud", "formats"): "Cloud formats",
+          ("cloud", "max_points_per_node"): "COPC points per node",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
 
 
@@ -183,6 +189,9 @@ def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
                 spec.kind, spec.folder = "path", (sec, name) in FOLDER_FIELDS
             elif typing.get_origin(tp) is list and typing.get_args(tp) in ((str,), (Path,), (float,)):
                 spec.kind = "list"
+            elif typing.get_origin(tp) is list and typing.get_origin(typing.get_args(tp)[0]) is Literal:
+                spec.kind = "list"  # e.g. cloud formats: "copc, laz"; the values are checked on input
+                spec.choices = tuple(str(a) for a in typing.get_args(typing.get_args(tp)[0]))
             specs.append(spec)
         out[sec] = specs
     return out

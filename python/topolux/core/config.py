@@ -348,6 +348,10 @@ class DenseSection(_Section):
     workers: int = 0  # PatchMatch jobs per GPU; 0 picks from the free GPU memory
     pairs_per_image: int | None = None  # SGM: stereo partners per image (fast 1, balanced 2, quality 3)
     min_pairs: int | None = None  # SGM: pairs that must agree on a point (fast 1, otherwise 2)
+    # SGM matcher: "auto" runs census SGM on an NVIDIA GPU when one passes the start check and
+    # OpenCV's SGBM on the CPU otherwise; "opencv" always the CPU; "census" census SGM on the
+    # GPU, or on the CPU when there is none
+    sgm_matcher: Literal["auto", "opencv", "census"] = "auto"
     reuse: bool = True  # keep finished depth maps when the settings did not change (resume)
 
 
@@ -462,19 +466,44 @@ class ReportSection(_Section):
     overlap_cell_m: float = 0.0  # cell size of the overlap map; 0 = automatic (about 200 cells across)
 
 
+class CloudSection(_Section):
+    # Files written next to each LAS point cloud (dense cloud, ground points, classes):
+    # "copc" is a Cloud Optimized Point Cloud (.copc.laz) that QGIS, CloudCompare and web viewers
+    # open at once and read by area and level of detail; "laz" is compressed LAS (.laz).
+    formats: list[Literal["copc", "laz"]] = Field(default_factory=lambda: ["copc"])
+    max_points_per_node: int = 100_000  # COPC: about this many points in the deepest nodes
+
+
 class ComputeSection(_Section):
     threads: int = 0  # 0 = all cores
     native: bool = True  # use the compiled core when it is installed
-    tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = whole grid at once
+    tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = as large as the memory allows
     # steps that do not depend on each other (e.g. mesh, orthomosaic, ground filter) run at the
     # same time, up to this many; 1 runs one step after the other
     parallel_stages: int = 3
+    # memory Topolux may use, in GB; 0 = 75 % of the memory available (computer, container or job
+    # limit). Every heavy step sizes its pieces from it (raster bands and tiles, chunks of points,
+    # images matched at once) and steps running side by side share it; it also decides whether a
+    # large block is processed in parts ("split") and whether a cloud fits in one COPC file.
+    max_memory_gb: float = 0.0
+    # "auto": a block too large for the memory is processed in parts (submodels), each adjusted on
+    # its own and merged at the end; "off": always as one block (needs the memory)
+    split: Literal["auto", "off"] = "auto"
+    images_per_submodel: int = 0  # 0 = from the memory
+    submodel_overlap: float = 50.0  # m
 
-    @field_validator("threads")
+    @field_validator("threads", "images_per_submodel")
     @classmethod
     def _non_negative(cls, v: int) -> int:
         if v < 0:
             raise ValueError("threads must be >= 0")
+        return v
+
+    @field_validator("max_memory_gb", "submodel_overlap")
+    @classmethod
+    def _not_negative(cls, v: float) -> float:
+        if v < 0:
+            raise ValueError("must be >= 0")
         return v
 
     @field_validator("parallel_stages")
@@ -521,6 +550,7 @@ class Config(_Section):
     mesh: MeshSection = Field(default_factory=MeshSection)
     splat: SplatSection = Field(default_factory=SplatSection)
     report: ReportSection = Field(default_factory=ReportSection)
+    cloud: CloudSection = Field(default_factory=CloudSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)
 
     base_dir: Path = Field(default=Path("."), exclude=True)

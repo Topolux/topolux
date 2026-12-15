@@ -145,3 +145,48 @@ def test_model_names_keep_spaces(tmp_path):
     f.write_text(text)
     _, names = read_model_txt(tmp_path / "txt")
     assert sorted(names.values()) == sorted(f"a  b {n}" for n in scene.names)
+
+
+def test_photos_with_letters_outside_ascii(tmp_path, monkeypatch):
+    """COLMAP sees plain names (links to the photos); the model comes back with the real names."""
+    from dataclasses import replace
+
+    from topolux.sfm.ascii import plain, plain_names
+
+    monkeypatch.setenv("TOPOLUX_ASCII_PATHS", "1")
+    assert plain("Çatı katı/İç_ğüşö.JPG") == "Cati kati/Ic_guso.JPG"
+    assert len(set(plain_names(["ş.jpg", "s.jpg", "ș.jpg"]).values())) == 3
+    scene = make_scene(tmp_path / "s", 2, 2)
+    real = {n: f"Çatı/{n.replace('IMG', 'İç')}" for n in scene.names}
+    (tmp_path / "s/images/Çatı").mkdir()
+    for a, b in real.items():
+        (tmp_path / "s/images" / a).rename(tmp_path / "s/images" / b)
+    iset = ImageSet({1: Camera(1, "PINHOLE", 320, 240, BROWN[:4])},
+                    {i + 1: ImageRecord(i + 1, real[n], real[n], 1, 320, 240,
+                                        prior=PositionPrior(41.0 + 1e-4 * i, 29.0, 100.0))
+                     for i, n in enumerate(scene.names)})
+    FakeSfm.scene = replace(scene, names=[real[n] for n in scene.names])
+    truth = FakeSfm().run(iset, None, None, None, 1).recon
+    seen = []
+
+    def run(args, capture):
+        if capture:
+            return HELP.get(args[1] if len(args) > 2 else "", "")
+        if args[1] == "feature_extractor":
+            lst = args[args.index("--image_list_path") + 1]
+            seen.append((args[args.index("--image_path") + 1], open(lst).read().split()))
+        if args[1] == "model_converter":  # the model as COLMAP writes it: with the names it was given
+            m = truth.transform(1.0, np.eye(3), np.zeros(3), truth.frame)
+            m.images = {i: replace(im, name=plain(im.name)) for i, im in truth.images.items()}
+            write_model_txt(m, args[args.index("--output_path") + 1])
+        if args[1] == "global_mapper":
+            (tmp_path / "w/sparse/0").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "w/sparse/0/images.txt").write_text("")
+        return ""
+
+    res = ColmapBackend(ColmapRunner("colmap", run=run, gpus=lambda: 0)).run(
+        iset, tmp_path / "s/images", tmp_path / "w", SfmSection(), threads=1)
+    root, listed = seen[0]
+    assert all(n.isascii() for n in listed) and root.endswith("photos")
+    assert all((tmp_path / "w/photos" / n).exists() for n in listed)
+    assert sorted(im.name for i, im in res.recon.images.items() if i in res.recon.poses) == sorted(real.values())

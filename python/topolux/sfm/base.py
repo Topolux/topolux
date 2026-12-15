@@ -19,6 +19,8 @@ from topolux.core.model import ImageSet, Reconstruction
 class SfmResult:
     recon: Reconstruction
     info: dict = field(default_factory=dict)  # engine-specific (e.g. "colmap_model": Path)
+    # further models of photos the matching did not connect to the main one, largest first
+    others: list[Reconstruction] = field(default_factory=list)
 
 
 @runtime_checkable

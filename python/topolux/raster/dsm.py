@@ -9,12 +9,16 @@ from dataclasses import dataclass
 import numpy as np
 
 from topolux import accel
+from topolux.core import memory
 from topolux.core.events import report_progress
 from topolux.core.model import Reconstruction
+from topolux.io.cloudsource import WORK_BYTES_PER_POINT, Buckets, PointSource
 from topolux.raster import tiles
 from topolux.raster.grid import GridSpec
 
 log = logging.getLogger(__name__)
+# working bytes per cell of one tile: grid, counts and the hole filling
+DSM_BYTES_PER_CELL = 24
 
 
 @dataclass
@@ -60,36 +64,67 @@ def nice_resolution(value: float) -> float:
     return float(10 ** (exp + 1))
 
 
-def robust_bounds(xyz: np.ndarray, q: float = 0.1, margin: float = 0.02):
-    """XY bounds that ignore the outermost ``q`` percent of points."""
+def robust_bounds(xyz, q: float = 0.1, margin: float = 0.02, keep=None):
+    """XY bounds that ignore the outermost ``q`` percent of points.
+
+    ``xyz`` may be a :class:`~topolux.io.cloudsource.PointSource`; its bounds come from an even sample.
+    ``keep(xyz) -> bool`` limits them to the points it keeps.
+    """
+    if isinstance(xyz, PointSource):
+        xyz = xyz.sample()
+    xyz = np.asarray(xyz, np.float64)
+    if keep is not None:
+        xyz = xyz[keep(xyz)]
+    xyz = xyz[np.isfinite(xyz).all(axis=1)]
+    if len(xyz) == 0:
+        raise ValueError("no points to grid")
     lo = np.percentile(xyz[:, :2], q, axis=0)
     hi = np.percentile(xyz[:, :2], 100 - q, axis=0)
     pad = (hi - lo) * margin
     return lo[0] - pad[0], lo[1] - pad[1], hi[0] + pad[0], hi[1] + pad[1]
 
 
-def build_dsm(xyz: np.ndarray, resolution: float, reducer: str = "max", fill_iterations: int = 32,
-              bounds=None, gsd: float | None = None, tile: int | None = None, out=None) -> DsmResult:
+def _finite(keep):
+    def k(xyz):
+        ok = np.isfinite(xyz).all(axis=1)
+        return ok & keep(xyz) if keep is not None else ok
+    return k
+
+
+def build_dsm(points, resolution: float, reducer: str = "max", fill_iterations: int = 32,
+              bounds=None, gsd: float | None = None, tile: int | None = None, out=None,
+              keep=None, workdir=None) -> DsmResult:
     """Grid point heights, then fill small holes.
 
+    ``points`` is an (N, 3) array or a :class:`~topolux.io.cloudsource.PointSource`;
+    ``keep(xyz) -> bool`` drops points (e.g. outside the processing area).
     With ``tile`` the grid is built tile by tile (each tile with a halo as
     wide as the hole filling reaches, so the result equals the one-pass
-    grid). ``out`` is an optional ``(nrows, ncols)`` array to write into,
+    grid). A cloud larger than the memory budget is always built tile by
+    tile, with tiles small enough that the points around one tile fit.
+    ``out`` is an optional ``(nrows, ncols)`` array to write into,
     e.g. a memory map from :func:`topolux.raster.tiles.create_grid`; pass a
     callable ``out(spec)`` to create it once the grid size is known.
     """
-    xyz = np.asarray(xyz, dtype=np.float64)
-    xyz = xyz[np.isfinite(xyz).all(axis=1)]
-    if len(xyz) == 0:
-        raise ValueError("no points to grid")
+    src = points if isinstance(points, PointSource) else PointSource.from_arrays(points)
+    keep = _finite(keep)
     if bounds is None:
-        bounds = robust_bounds(xyz)
+        bounds = robust_bounds(src, keep=keep)
     spec = GridSpec.from_bounds(*bounds, resolution)
     if callable(out):
         out = out(spec)
-    t = tiles.tile_size(tile)
-    if t >= max(spec.nrows, spec.ncols):
+    t = tiles.budget_tile(tile, DSM_BYTES_PER_CELL)
+    halo = max(fill_iterations, 0)
+    whole = src.fits()
+    if not whole:
+        t = min(t, _budget_tile(src, keep, spec, halo))
+    if whole and t >= max(spec.nrows, spec.ncols):
+        xyz = src.load()[0]
+        xyz = xyz[keep(xyz)]
+        if len(xyz) == 0:
+            raise ValueError("no points to grid")
         grid, count = accel.rasterize(xyz, spec.x_left, spec.y_top, spec.res, spec.nrows, spec.ncols, reducer)
+        del xyz
         before = int(np.isnan(grid).sum())
         if fill_iterations > 0 and before:
             grid = accel.fill_nodata(grid, fill_iterations)
@@ -98,51 +133,75 @@ def build_dsm(xyz: np.ndarray, resolution: float, reducer: str = "max", fill_ite
             out[:] = grid
             grid = out
     else:
-        grid = out if out is not None else np.full((spec.nrows, spec.ncols), np.nan, np.float32)
-        filled = _build_tiled(xyz, spec, reducer, fill_iterations, t, grid)
+        grid = out if out is not None else memory.array((spec.nrows, spec.ncols), np.float32, fill=np.nan)
+        filled = _build_tiled(src, keep, spec, reducer, fill_iterations, t, grid, workdir)
         count = None
     log.info("DSM %d x %d at %.3f m, %d cells filled", spec.nrows, spec.ncols, spec.res, filled)
     return DsmResult(grid, spec, count, gsd, filled)
 
 
-def _build_tiled(xyz, spec: GridSpec, reducer: str, fill_iterations: int, t: int, out) -> int:
-    col = np.floor((xyz[:, 0] - spec.x_left) / spec.res).astype(np.int64)
-    row = np.floor((spec.y_top - xyz[:, 1]) / spec.res).astype(np.int64)
-    ok = (col >= 0) & (col < spec.ncols) & (row >= 0) & (row < spec.nrows)
-    xyz, row, col = xyz[ok], row[ok], col[ok]
+def _budget_tile(src: PointSource, keep, spec: GridSpec, halo: int) -> int:
+    """Largest tile whose 3 x 3 neighbourhood of points and grid window fit one piece of the budget."""
+    sample = src.sample()
+    share = float(keep(sample).mean()) if len(sample) else 1.0
+    density = max(src.n * share / max(spec.nrows * spec.ncols, 1), 1e-9)  # points per cell
+    piece = memory.piece()
+    t = 64
+    while t < max(spec.nrows, spec.ncols):
+        nt = t * 2
+        need = 9 * nt * nt * density * WORK_BYTES_PER_POINT + (nt + 2 * halo) ** 2 * 32
+        if need > piece:
+            break
+        t = nt
+    return t
+
+
+def _build_tiled(src: PointSource, keep, spec: GridSpec, reducer: str, fill_iterations: int, t: int, out,
+                 workdir=None) -> int:
+    t = tiles.tile_size(t)
     across = -(-spec.ncols // t)
     down = -(-spec.nrows // t)
-    tid = (row // t) * across + col // t
-    order = np.argsort(tid, kind="stable")
-    xyz, row, col, tid = xyz[order], row[order], col[order], tid[order]
-    starts = np.searchsorted(tid, np.arange(across * down + 1))
+
+    def key(xyz):
+        col = np.floor((xyz[:, 0] - spec.x_left) / spec.res).astype(np.int64)
+        row = np.floor((spec.y_top - xyz[:, 1]) / spec.res).astype(np.int64)
+        ok = (col >= 0) & (col < spec.ncols) & (row >= 0) & (row < spec.nrows) & keep(xyz)
+        return np.where(ok, (row // t) * across + col // t, -1)
+
     halo = min(max(fill_iterations, 0), t)
     filled = 0
     n_tiles = across * down
-    for k, w in enumerate(tiles.windows(spec.nrows, spec.ncols, t, halo)):
-        report_progress(k / n_tiles, "")
-        tr, tc = w.r0 // t, w.c0 // t
-        parts = []
-        for r in range(max(0, tr - 1), min(down, tr + 2)):
-            for c in range(max(0, tc - 1), min(across, tc + 2)):
-                k = r * across + c
-                parts.append(np.arange(starts[k], starts[k + 1]))
-        idx = np.concatenate(parts) if parts else np.zeros(0, np.int64)
-        sel = idx[(row[idx] >= w.hr0) & (row[idx] < w.hr1) & (col[idx] >= w.hc0) & (col[idx] < w.hc1)]
-        ws = w.spec(spec)
-        grid, _ = accel.rasterize(xyz[sel], ws.x_left, ws.y_top, ws.res, ws.nrows, ws.ncols, reducer)
-        core = grid[w.inner]
-        before = int(np.isnan(core).sum())
-        if fill_iterations > 0 and before:
-            grid = accel.fill_nodata(grid, fill_iterations)
+    with Buckets(src, key, n_tiles, workdir=workdir) as buckets:
+        if buckets.count == 0:
+            raise ValueError("no points to grid")
+        for k, w in enumerate(tiles.windows(spec.nrows, spec.ncols, t, halo)):
+            report_progress(k / n_tiles, "")
+            tr, tc = w.r0 // t, w.c0 // t
+            near = [r * across + c for r in range(max(0, tr - 1), min(down, tr + 2))
+                    for c in range(max(0, tc - 1), min(across, tc + 2))]
+            xyz, _ = buckets.get(near)
+            ws = w.spec(spec)
+            if len(xyz):
+                col = np.floor((xyz[:, 0] - spec.x_left) / spec.res)
+                row = np.floor((spec.y_top - xyz[:, 1]) / spec.res)
+                xyz = xyz[(row >= w.hr0) & (row < w.hr1) & (col >= w.hc0) & (col < w.hc1)]
+            grid, _ = accel.rasterize(xyz, ws.x_left, ws.y_top, ws.res, ws.nrows, ws.ncols, reducer)
+            del xyz
             core = grid[w.inner]
-        filled += before - int(np.isnan(core).sum())
-        out[w.core] = core
+            before = int(np.isnan(core).sum())
+            if fill_iterations > 0 and before:
+                grid = accel.fill_nodata(grid, fill_iterations)
+                core = grid[w.inner]
+            filled += before - int(np.isnan(core).sum())
+            out[w.core] = core
     return filled
 
 
-def default_resolution(recon: Reconstruction, xyz: np.ndarray) -> tuple[float, float | None]:
-    """DSM resolution: twice the median GSD, or a grid of about 4 points per cell."""
+def default_resolution(recon: Reconstruction, xyz) -> tuple[float, float | None]:
+    """DSM resolution: twice the median GSD, or a grid of about 4 points per cell.
+
+    ``xyz`` is an array or a :class:`~topolux.io.cloudsource.PointSource`.
+    """
     gsd = ground_sampling_distance(recon)
     if gsd:
         return nice_resolution(2 * gsd), gsd

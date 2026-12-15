@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from topolux.core.memory import config_budget
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage
 from topolux.core.registry import DENSE_BACKENDS, STAGES
@@ -141,8 +142,9 @@ def build_input(cfg, artifacts: dict, workdir: Path, threads: int, extra: dict |
     sfm_info = artifacts.get("sfm_info")
     info = read_json(Path(sfm_info)) if sfm_info and Path(sfm_info).exists() else {}
     engine_model = Path(info["colmap_model"]) if info.get("colmap_model") else None
-    if acc.get("adjusted"):
-        # the adjusted model replaces the SfM model: export it, no transform needed
+    if acc.get("adjusted") or info.get("models", 1) > 1:
+        # the adjusted model, or the main model with further models joined, replaces the SfM model:
+        # export it, no transform needed
         sim = Similarity.identity()
         if engine_model is not None:
             engine_model = Path(workdir) / "oriented_model"
@@ -150,5 +152,5 @@ def build_input(cfg, artifacts: dict, workdir: Path, threads: int, extra: dict |
     else:
         sim = Similarity.from_dict(acc["transform"])
     inp = DenseInput(recon, sim, image_root(cfg), Path(workdir), engine_model, threads,
-                     {"colmap": cfg.sfm.colmap, **(extra or {})})
+                     {"colmap": cfg.sfm.colmap, "memory_budget": config_budget(cfg), **(extra or {})})
     return inp, recon

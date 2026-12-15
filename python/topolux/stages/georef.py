@@ -19,6 +19,7 @@ from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import STAGES
 from topolux.georef.solve import georeference
 from topolux.stages._util import write_json
+from topolux.stages.sfm import load_models
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +40,40 @@ def scale_inputs(cfg, artifacts: dict) -> tuple[list, list[dict], ControlSet | N
     return obs, dists, control
 
 
+def join_further_models(recon, others, obs, control, place, target, local_ctrl):
+    """The main model with the further models of the SfM step that can be placed in its frame."""
+    from topolux.core.model import ControlPoint
+    from topolux.sfm.blocks import join_models
+
+    marks = ControlSet(control.crs if control else None, dict(control.points) if control else {}, list(obs))
+    for o in obs:
+        if o.point not in marks.points:
+            marks.points[o.point] = ControlPoint(o.point, np.full(3, np.nan), role="mtp")
+    main_res = None
+    if not local_ctrl:
+        # the largest model that can be placed in the CRS on its own leads (for example the
+        # air photos with RTK positions when a larger set of ground photos has none)
+        for k, r in enumerate([recon, *others]):
+            try:
+                res_k = place(r, target)
+            except ValueError:
+                continue
+            if res_k.method != "none" and res_k.frame.is_georeferenced:
+                if k:
+                    log.info("the SfM model of %d photos leads: it is placed by %s", len(r.registered_ids),
+                             res_k.method)
+                    others = [recon, *others[: k - 1], *others[k:]]
+                    recon = r
+                main_res = res_k
+                break
+    res = join_models(recon, others, marks, main_res, None if local_ctrl else place)
+    return res.recon, res
+
+
 @STAGES.register("georef")
 class GeorefStage(BaseStage):
     name = "georef"
-    version = "2"
+    version = "3"
     requires = ("sparse",)
     optional_requires = ("control", "targets")
     provides = ("georef", "accuracy")
@@ -61,10 +92,17 @@ class GeorefStage(BaseStage):
                 and cfg.project.mode == "closerange":
             # control in a local system (e.g. a total station): no CRS, so no GPS in the same frame
             local_ctrl = {n: p.xyz for n, p in control.points.items() if p.surveyed}
+
+        def place(r, target):
+            return georeference(r, None if local_ctrl else control, target, g.method, g.ransac_threshold_m,
+                                g.ransac_iterations, "ignore" if local_ctrl else g.positions)
+
+        joined = None
+        others = load_models(ctx.artifact("sparse"))
+        if others:
+            recon, joined = join_further_models(recon, others, obs, control, place, cfg.crs.target, local_ctrl)
         try:
-            res = georeference(recon, None if local_ctrl else control, cfg.crs.target, g.method,
-                               g.ransac_threshold_m, g.ransac_iterations,
-                               "ignore" if local_ctrl else g.positions)
+            res = place(recon, cfg.crs.target)
         except ValueError as exc:
             raise PipelineError(str(exc)) from exc
         out = ctx.stage_dir(self.name)
@@ -100,5 +138,11 @@ class GeorefStage(BaseStage):
                                                              "gcp_stats", "cp_stats", "check_stats",
                                                              "positions_ignored") if k in report}
             log.info("georeferenced with %s in %s", res.method, report.get("target_crs"))
+        if joined is not None:
+            report["models"] = joined.joined
+            report["photos_left_out"] = joined.left_out
+            ctx.metrics[self.name]["models_joined"] = sum(1 for m in joined.joined if m.get("joined"))
+            ctx.metrics[self.name]["models_left_out"] = sum(1 for m in joined.joined if not m.get("joined"))
+            ctx.metrics[self.name]["photos_left_out"] = len(joined.left_out)
         acc = write_json(out / "accuracy.json", report)
         return {"georef": model, "accuracy": acc}

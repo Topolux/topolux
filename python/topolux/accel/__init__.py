@@ -201,6 +201,46 @@ def contour_lines(grid, levels):
     return _numpy.contour_lines(grid, levels)
 
 
+def nearest_distances(ref, query, cell, max_dist=np.inf):
+    """Distance from each query point to the nearest reference point and its index.
+
+    ``cell`` is the side of the search grid (about the reference spacing or a
+    few times it). Beyond ``max_dist`` the distance is NaN and the index -1.
+    Centre the coordinates near the origin for precision.
+    """
+    ref = np.ascontiguousarray(ref, dtype=np.float64).reshape(-1, 3)
+    query = np.ascontiguousarray(query, dtype=np.float64).reshape(-1, 3)
+    if _use_native:
+        d, i = _core.nearest_distances(ref, query, float(cell), float(max_dist))
+        return np.asarray(d).reshape(-1), np.asarray(i).reshape(-1)
+    return _numpy.nearest_distances(ref, query, float(cell), float(max_dist))
+
+
+def normals_at(pts, core, radius):
+    """Unit normal (z >= 0) of the points within ``radius`` of each core point and their number.
+
+    A zero normal where fewer than 3 points are in reach.
+    """
+    pts = np.ascontiguousarray(pts, dtype=np.float64).reshape(-1, 3)
+    core = np.ascontiguousarray(core, dtype=np.float64).reshape(-1, 3)
+    if _use_native:
+        n, c = _core.normals_at(pts, core, float(radius))
+        return np.asarray(n).reshape(-1, 3), np.asarray(c).reshape(-1)
+    return _numpy.normals_at(pts, core, float(radius))
+
+
+def cylinder_stats(pts, core, normal, radius, half_length):
+    """Number, mean and standard deviation of the positions along each normal of the
+    points in the cylinder of ``radius`` and half length ``half_length`` around it."""
+    pts = np.ascontiguousarray(pts, dtype=np.float64).reshape(-1, 3)
+    core = np.ascontiguousarray(core, dtype=np.float64).reshape(-1, 3)
+    normal = np.ascontiguousarray(normal, dtype=np.float64).reshape(-1, 3)
+    if _use_native:
+        c, m, s = _core.cylinder_stats(pts, core, normal, float(radius), float(half_length))
+        return np.asarray(c).reshape(-1), np.asarray(m).reshape(-1), np.asarray(s).reshape(-1)
+    return _numpy.cylinder_stats(pts, core, normal, float(radius), float(half_length))
+
+
 def segment_planes(xyz, radius, max_angle, max_dist, min_points):
     """Planes of a point cloud by region growing (roofs, walls).
 
@@ -317,3 +357,34 @@ def render_mesh(V, F, uv, page, pages, face_rgb, cam, R, f, cx, cy, near_z, back
                       float(f), float(cx), float(cy), float(near_z), np.asarray(background, np.uint8).reshape(3),
                       rgb, depth, face)
     return rgb, depth, face
+
+
+def census_sgm(left, right, dmin, nd, p1=200, p2=3200, uniqueness=10, max_diff=1):
+    """Census semi-global matching of rectified grey images on the CPU.
+
+    Disparity (left column minus right column) in 1/16 pixel as int16,
+    -32768 where invalid, searched over ``dmin .. dmin + nd - 1``. Costs are
+    census (9 x 7) Hamming distances summed over a 5 x 5 window. The GPU
+    path (:mod:`topolux.dense.cuda`) runs the same kernels and gives the same
+    values.
+    """
+    left = np.ascontiguousarray(left, dtype=np.uint8)
+    right = np.ascontiguousarray(right, dtype=np.uint8)
+    args = (int(dmin), int(nd), int(p1), int(p2), int(uniqueness), int(max_diff))
+    if _use_native:
+        return np.asarray(_core.census_sgm(left, right, *args))
+    return _numpy.census_sgm(left, right, *args)
+
+
+def octree_levels(cells, max_depth):
+    """COPC octree level (uint8) of each point.
+
+    ``cells`` (n, 3) are integer cells of the finest grid (``128 * 2**max_depth``
+    per axis), in the order in which points claim cells: a point stays at the
+    first level whose node still has its cell free (128^3 cells per node), the
+    rest stay at ``max_depth``.
+    """
+    cells = np.ascontiguousarray(cells, dtype=np.int32).reshape(-1, 3)
+    if _use_native:
+        return np.asarray(_core.octree_levels(cells, int(max_depth)))
+    return _numpy.octree_levels(cells, int(max_depth))

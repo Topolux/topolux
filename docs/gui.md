@@ -181,6 +181,11 @@ positions. Drag to orbit, right-drag to pan, wheel to zoom, double-click to
 reset. **Measure distance** picks points on the cloud and shows the 3D
 length and height difference between them.
 
+Large clouds and meshes are drawn on the graphics card when it works,
+otherwise on the processor, with levels of detail so the view stays smooth;
+**View settings** (the sliders button) chooses the renderer, detail, point
+and face budgets, shading and texture (see [viewing](viewing.md)).
+
 ## 3D drawing
 
 **3D drawing** opens the textured mesh, all of it, the processing area or

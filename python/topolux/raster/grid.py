@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from topolux.core import memory
+
 
 @dataclass
 class GridSpec:
@@ -57,16 +59,24 @@ class GridSpec:
         return cls(**json.loads(Path(path).read_text()))
 
 
-def resample_nearest(grid: np.ndarray, src: GridSpec, dst: GridSpec) -> np.ndarray:
-    """Nearest-neighbour resampling of ``grid`` onto ``dst``."""
+def resample_nearest(grid: np.ndarray, src: GridSpec, dst: GridSpec, out: np.ndarray | None = None) -> np.ndarray:
+    """Nearest-neighbour resampling of ``grid`` onto ``dst``, in bands of rows."""
     xs, ys = dst.cell_centers()
     cols = np.floor((xs - src.x_left) / src.res).astype(np.int64)
     rows = np.floor((src.y_top - ys) / src.res).astype(np.int64)
     okc = (cols >= 0) & (cols < src.ncols)
     okr = (rows >= 0) & (rows < src.nrows)
-    out = np.full((dst.nrows, dst.ncols), np.nan, dtype=np.float32)
-    sub = grid[np.ix_(rows[okr], cols[okc])]
-    out[np.ix_(np.nonzero(okr)[0], np.nonzero(okc)[0])] = sub
+    if out is None:
+        out = memory.array((dst.nrows, dst.ncols), np.float32, fill=np.nan)
+    else:
+        out[:] = np.nan
+    cin = np.nonzero(okc)[0]
+    step = band_rows(dst.ncols, cell_bytes=16)
+    for b0 in range(0, dst.nrows, step):
+        b1 = min(dst.nrows, b0 + step)
+        rin = np.nonzero(okr[b0:b1])[0]
+        if len(rin) and len(cin):
+            out[np.ix_(rin + b0, cin)] = grid[np.ix_(rows[b0:b1][rin], cols[cin])]
     return out
 
 
@@ -80,21 +90,26 @@ def sample_bilinear(grid: np.ndarray, spec: GridSpec, x: np.ndarray, y: np.ndarr
     r1 = np.minimum(r0 + 1, spec.nrows - 1)
     ax = np.clip(fc - c0, 0.0, 1.0)
     ay = np.clip(fr - r0, 0.0, 1.0)
-    g = np.asarray(grid, np.float64)
-    top = g[r0, c0] * (1 - ax) + g[r0, c1] * ax
-    bot = g[r1, c0] * (1 - ax) + g[r1, c1] * ax
+    g = grid  # indexed first and converted after, so a float32 grid is never copied whole
+    top = g[r0, c0].astype(np.float64) * (1 - ax) + g[r0, c1].astype(np.float64) * ax
+    bot = g[r1, c0].astype(np.float64) * (1 - ax) + g[r1, c1].astype(np.float64) * ax
     out = top * (1 - ay) + bot * ay
     outside = (fc < -0.5) | (fr < -0.5) | (fc > spec.ncols - 0.5) | (fr > spec.nrows - 0.5)
     out[outside] = np.nan
     return out
 
 
-BAND_CELLS = 4_000_000  # cells per band when a whole grid is worked through row by row
+BAND_CELLS: int | None = None  # fixed cells per band (tests); None: sized from the memory budget
+CELL_BYTES = 128  # working memory per cell while a band is resampled (coordinates, indices, weights)
 
 
-def band_rows(ncols: int, cells: int | None = None) -> int:
-    """Rows per band so a band holds about ``cells`` cells (default :data:`BAND_CELLS`)."""
-    return max(1, int(BAND_CELLS if cells is None else cells) // max(1, int(ncols)))
+def band_rows(ncols: int, cells: int | None = None, cell_bytes: float = CELL_BYTES) -> int:
+    """Rows per band when a whole grid is worked through row by row: ``cells`` (or :data:`BAND_CELLS`)
+    cells per band, else as many as fit a quarter of the memory budget at ``cell_bytes`` per cell."""
+    c = cells if cells is not None else BAND_CELLS
+    if c:
+        return max(1, int(c) // max(1, int(ncols)))
+    return memory.rows_for(max(1, int(ncols)) * cell_bytes)
 
 
 def resample_rows(grid: np.ndarray, src: GridSpec, dst: GridSpec, r0: int, r1: int) -> np.ndarray:
@@ -109,7 +124,7 @@ def resample_bilinear(grid: np.ndarray, src: GridSpec, dst: GridSpec, out: np.nd
     """Bilinear resampling of ``grid`` onto the cell centres of ``dst``, in bands of rows so large
     grids need little memory; ``out`` (e.g. a memory-mapped grid) receives the result."""
     if out is None:
-        out = np.empty((dst.nrows, dst.ncols), np.float32)
+        out = memory.array((dst.nrows, dst.ncols), np.float32)
     step = band_rows(dst.ncols)
     for r0 in range(0, dst.nrows, step):
         r1 = min(dst.nrows, r0 + step)

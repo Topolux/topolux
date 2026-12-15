@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import logging
 
-import numpy as np
-
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage
 from topolux.core.registry import STAGES
-from topolux.io.pointcloud import read_ply
+from topolux.io.cloudsource import PointSource
 from topolux.raster import tiles
 from topolux.raster.dsm import build_dsm, default_resolution, robust_bounds
 from topolux.raster.geotiff import GeoInfo
@@ -41,28 +39,29 @@ class DsmStage(BaseStage):
         cfg = ctx.config.dsm
         recon = Reconstruction.load(ctx.artifact("oriented"))
         source = "sparse"
-        xyz = recon.points
+        points = PointSource.from_arrays(recon.points)
         if cfg.source == "dense" and ctx.has("dense_cloud"):
-            xyz, _, _ = read_ply(ctx.artifact("dense_cloud"))
-            xyz = np.asarray(xyz, np.float64)
+            # read piece by piece: a dense cloud can be larger than the memory budget
+            points = PointSource.open(ctx.artifact("dense_cloud"))
             source = "dense"
-        res, gsd = default_resolution(recon, xyz)
-        if cfg.resolution:
-            res = cfg.resolution
         area = project_boundary(ctx.config, recon.frame)
+        keep = area.contains if area is not None else None
         bounds = None
         if area is not None:
-            xyz = xyz[area.contains(xyz)]
-            if len(xyz) == 0:
+            sample = points.sample()
+            if not area.contains(sample).any():
                 raise ValueError("no points inside the processing area ([project] boundary)")
             # the area's box, cut to where the points are
-            a, b = area.bounds, robust_bounds(xyz)
+            a, b = area.bounds, robust_bounds(sample, keep=keep)
             bounds = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+        res, gsd = default_resolution(recon, points)
+        if cfg.resolution:
+            res = cfg.resolution
         out = ctx.stage_dir(self.name)
         grid_path = out / "dsm_grid.npy"
         tile = ctx.config.compute.tile_size
-        dsm = build_dsm(xyz, res, cfg.reducer, cfg.fill_iterations, bounds=bounds, gsd=gsd, tile=tile,
-                        out=lambda spec: tiles.create_grid(grid_path, spec))
+        dsm = build_dsm(points, res, cfg.reducer, cfg.fill_iterations, bounds=bounds, gsd=gsd, tile=tile,
+                        out=lambda spec: tiles.create_grid(grid_path, spec), keep=keep, workdir=out)
         off = recon.frame.offset
         spec = dsm.spec
         if area is not None:

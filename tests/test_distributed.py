@@ -135,6 +135,29 @@ def test_merged_cloud_has_no_doubles(split_survey):
     boxes = [Box(*e["core"]) for e in meta["submodels"]]
     hits = sum(b.contains(xyz[:, 0], xyz[:, 1]).astype(int) for b in boxes)
     assert (hits == 1).all()
+    from topolux.io.laz import read_laz
+
+    copc, _ = read_laz(metrics["cloud"]["copc"])
+    assert len(copc) == len(xyz) and np.allclose(np.sort(copc[:, 2]), np.sort(xyz[:, 2]), atol=1e-6)
+
+
+def test_merged_cloud_too_large_for_copc_becomes_laz(tmp_path):
+    from topolux.distributed.merge import _merge_clouds
+    from topolux.io.laz import read_laz
+    from topolux.io.pointcloud import read_las, write_las
+
+    rng = np.random.default_rng(0)
+    parts = []
+    for i in range(3):
+        xyz = np.column_stack([rng.uniform(i * 10, i * 10 + 12, 500), rng.uniform(0, 10, 500), rng.normal(0, 1, 500)])
+        write_las(tmp_path / f"p{i}.las", xyz, rng.integers(0, 255, (500, 3)), offset=(400000, 4400000, 50))
+        parts.append((tmp_path / f"p{i}.las", Box(400000 + i * 10, 4400000, 400000 + i * 10 + 10, 4400010)))
+    info = _merge_clouds(parts, tmp_path / "cloud.las", None, ["copc"], memory=1000)
+    assert info["copc_skipped"] == "memory" and "copc" not in info
+    xyz, _ = read_las(tmp_path / "cloud.las")
+    laz, _ = read_laz(info["laz"])
+    assert len(xyz) == info["points"] == len(laz)
+    assert np.allclose(np.sort(laz[:, 0]), np.sort(xyz[:, 0]))
 
 
 def test_split_refuses_to_overwrite(split_survey):
@@ -173,3 +196,35 @@ def test_parallel_workers(tmp_path, monkeypatch, split_survey):
     out = split(topolux.Project(tmp_path), max_images=6, overlap=12.0)
     st = run_submodels(out, workers=2, threads=1)
     assert [s["state"] for s in st.values()] == ["done", "done"]
+
+
+def test_split_with_photos_in_two_folders(tmp_path):
+    """Photos of a second folder keep its name in front in the parts, and each part finds them."""
+    import topolux
+    from synthetic import make_scene
+    from test_pipeline_e2e import write_config
+    from topolux.core.config import load_config
+    from topolux.distributed import split
+    from topolux.stages.importer import image_names, project_images
+
+    scene = make_scene(tmp_path, nx=4, ny=3)
+    second = tmp_path / "flight2"
+    second.mkdir()
+    moved = set(scene.names[6:])
+    for name in moved:
+        (tmp_path / "images" / name).rename(second / name)
+    csv = tmp_path / "positions.csv"
+    rows = csv.read_text().splitlines()
+    rows[1:] = ["flight2/" + r if r.split(",")[0] in moved else r for r in rows[1:]]
+    csv.write_text("\n".join(rows) + "\n")
+    write_config(tmp_path)
+    toml = tmp_path / "topolux.toml"
+    toml.write_text(toml.read_text().replace('images = "images"', 'images = "images"\nextra_images = ["flight2"]'))
+    out = split(topolux.Project(tmp_path), max_images=6, overlap=12.0)
+    found = set()
+    for e in json.loads((out / "split.json").read_text())["submodels"]:
+        cfg = load_config(f"{e['dir']}/topolux.toml")
+        listed = set(cfg.project.image_list.read_text().split())
+        assert set(image_names(cfg, project_images(cfg))) == listed
+        found |= listed
+    assert found == {("flight2/" + n if n in moved else n) for n in scene.names}

@@ -55,10 +55,30 @@ MAX_DISPARITIES = 512
 MIN_ANGLE = math.radians(2.0)
 MAX_ANGLE = math.radians(45.0)
 MAX_VIEW_ANGLE = math.radians(45.0)  # pairs looking in more different directions are not rectified well
+# memory of one pair being matched, per pixel of the matching size: images, rectification maps, masks and
+# disparities, plus the cost volumes of census SGM on the CPU (two uint16 volumes of up to 256 disparities)
+PAIR_BYTES_PER_PX = 120
+PAIR_BYTES_PER_PX_CENSUS = PAIR_BYTES_PER_PX + 4 * 256
 MAX_SCALE_RATIO = 1.5  # nor pairs whose ground resolution differs more (mixed flying heights)
 
 
 # --- pair selection ---------------------------------------------------------------------------------
+
+def _aspect(recon: Reconstruction) -> float:
+    """Short side over long side of the largest camera."""
+    cams = [c for c in recon.cameras.values() if c.width and c.height]
+    if not cams:
+        return 0.75
+    c = max(cams, key=lambda c: c.width * c.height)
+    return min(c.width, c.height) / max(c.width, c.height)
+
+
+def pairs_in_memory(budget: int, image_size: int, aspect: float, census_cpu: bool) -> int:
+    """How many pairs may be matched at once in half of ``budget`` bytes (at least one)."""
+    px = image_size * image_size * aspect
+    each = px * (PAIR_BYTES_PER_PX_CENSUS if census_cpu else PAIR_BYTES_PER_PX)
+    return max(1, int(0.5 * budget / each))
+
 
 def view_dirs(recon: Reconstruction, ids) -> np.ndarray:
     """Viewing direction (camera z axis) of each image in the world frame."""
@@ -261,11 +281,7 @@ def sgbm_disparity(left: np.ndarray, right: np.ndarray, lo: float, hi: float, bl
     """Disparity (float32, NaN where invalid) of rectified grey images; left minus right column."""
     import cv2
 
-    span = hi - lo
-    margin = max(8.0, 0.15 * span)
-    dmin = int(math.floor(lo - margin))
-    ndisp = int(math.ceil((span + 2 * margin) / 16.0)) * 16
-    ndisp = max(16, min(ndisp, MAX_DISPARITIES))
+    dmin, ndisp = disparity_search(lo, hi)
     m = cv2.StereoSGBM_create(minDisparity=dmin, numDisparities=ndisp, blockSize=block,
                               P1=8 * block * block, P2=32 * block * block, disp12MaxDiff=1,
                               uniquenessRatio=10, speckleWindowSize=100, speckleRange=2,
@@ -273,6 +289,34 @@ def sgbm_disparity(left: np.ndarray, right: np.ndarray, lo: float, hi: float, bl
     raw = m.compute(left, right)
     d = raw.astype(np.float32) / 16.0
     d[raw < (dmin * 16)] = np.nan  # SGBM marks invalid pixels (and the left border) with dmin - 1
+    return d
+
+
+CENSUS_P1, CENSUS_P2 = 200, 3200  # path penalties for census costs summed over 5 x 5 pixels
+SPECKLE_SIZE, SPECKLE_RANGE = 100, 2  # same as the OpenCV matcher
+
+
+def disparity_search(lo: float, hi: float) -> tuple[int, int]:
+    """(first disparity, number of disparities) searched for the range ``lo .. hi`` of the tie points."""
+    span = hi - lo
+    margin = max(8.0, 0.15 * span)
+    dmin = int(math.floor(lo - margin))
+    ndisp = int(math.ceil((span + 2 * margin) / 16.0)) * 16
+    return dmin, max(16, min(ndisp, MAX_DISPARITIES))
+
+
+def census_disparity(left: np.ndarray, right: np.ndarray, lo: float, hi: float, gpu=None) -> np.ndarray:
+    """Disparity (float32, NaN where invalid) by census SGM, on ``gpu`` when given, else on the CPU."""
+    import cv2
+
+    from topolux.accel import census_sgm
+
+    dmin, nd = disparity_search(lo, hi)
+    args = (dmin, nd, CENSUS_P1, CENSUS_P2, 10, 1)
+    disp16 = gpu.match(left, right, *args) if gpu is not None else census_sgm(left, right, *args)
+    cv2.filterSpeckles(disp16, -32768, SPECKLE_SIZE, 16 * SPECKLE_RANGE)
+    d = disp16.astype(np.float32) / 16.0
+    d[disp16 == -32768] = np.nan
     return d
 
 
@@ -324,7 +368,7 @@ def fusion_params(recon: Reconstruction, rect: Rectified):
 
 @DENSE_BACKENDS.register("sgm")
 class SgmDense:
-    """Semi-global matching of image pairs on the CPU; built for nadir surveys."""
+    """Semi-global matching of image pairs (CPU, or census SGM on an NVIDIA GPU); built for nadir surveys."""
 
     name = "sgm"
 
@@ -362,8 +406,11 @@ class SgmDense:
             cell = 2.0 * _median_pixel_footprint(recon) / scale
         origin = recon.points.min(axis=0) - 2000 * cell if len(recon.points) else np.full(3, -1e5 * cell)
         fusion = accel.voxel_fusion(origin, cell)
-        log.info("SGM: %d pairs, images %d px, cell %.3f, support %d", len(pairs), plan.max_image_size, cell,
-                 support)
+        setting = getattr(cfg, "sgm_matcher", "auto")
+        matcher, gpu = pick_matcher(setting)
+        cpu_census = setting == "census"  # on the CPU when there is no GPU or a pair does not fit
+        log.info("SGM: %d pairs, images %d px, cell %.3f, support %d, matcher %s", len(pairs), plan.max_image_size,
+                 cell, support, matcher)
 
         def path_of(i):
             rec = recon.images[i]
@@ -419,7 +466,19 @@ class SgmDense:
             if rect.vertical:
                 gl, gr = np.ascontiguousarray(gl.T), np.ascontiguousarray(gr.T)
             t2 = time.perf_counter()
-            disp = sgbm_disparity(gl, gr, *rng, block=p["block"])
+            disp = None
+            if gpu is not None:
+                try:
+                    disp = census_disparity(gl, gr, *rng, gpu=gpu)
+                except (MemoryError, RuntimeError) as exc:  # too large for the GPU: this pair on the CPU
+                    log.warning("pair %d-%d matched on the CPU: %s", pair.left, pair.right, exc)
+                    with lock:
+                        stats["cpu_pairs"] += 1
+            if disp is None:
+                if cpu_census:
+                    disp = census_disparity(gl, gr, *rng)
+                else:
+                    disp = sgbm_disparity(gl, gr, *rng, block=p["block"])
             if rect.vertical:
                 disp = np.ascontiguousarray(disp.T)
             drop_invalid(disp, valid_l, valid_r, rect.vertical)
@@ -429,6 +488,12 @@ class SgmDense:
         # Pairs are matched in worker threads (OpenCV and NumPy release the GIL) while this
         # thread fuses the finished ones, in pair order so the result does not depend on timing.
         workers = max(1, min(self.workers, inp.threads or os.cpu_count() or 1, len(pairs)))
+        budget = inp.extra.get("memory_budget")
+        if budget:
+            fit = pairs_in_memory(budget, plan.max_image_size, _aspect(recon), cpu_census and gpu is None)
+            if fit < workers:
+                log.info("SGM: %d pairs at once to stay within the memory limit (%.1f GB)", fit, budget / 2**30)
+                workers = fit
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sgm") as ex:
             queue: deque = deque()
             todo = iter(pairs)
@@ -457,7 +522,11 @@ class SgmDense:
         t0 = time.perf_counter()
         xyz, rgb, _support = fusion.result(support)
         seconds["fuse_s"] += time.perf_counter() - t0
-        info = {"voxels": int(fusion.voxels), "fusion": accel.backend_name()}
+        info = {"voxels": int(fusion.voxels), "fusion": accel.backend_name(), "matcher": matcher}
+        if gpu is not None:
+            info["gpu"] = gpu.name
+            if stats["cpu_pairs"]:
+                info["pairs_on_cpu"] = int(stats["cpu_pairs"])
         if stats["pairs"] == 0:
             raise RuntimeError("SGM dense matching could not match any image pair")
         info.update({"engine": "sgm", "points": int(len(xyz)), "preset": cfg.preset,
@@ -467,6 +536,18 @@ class SgmDense:
                      "total_s": round(time.perf_counter() - t_start, 1),
                      **{k: round(v, 1) for k, v in seconds.items()}})
         return DenseResult(xyz, rgb, info)
+
+
+def pick_matcher(setting: str = "auto"):
+    """(matcher name, GPU matcher or None) for the ``dense.sgm_matcher`` setting."""
+    if setting == "opencv":
+        return "opencv", None
+    from topolux.dense.cuda import get_gpu
+
+    gpu = get_gpu()
+    if gpu is not None:
+        return "census-gpu", gpu
+    return ("census-cpu", None) if setting == "census" else ("opencv", None)
 
 
 def _median_pixel_footprint(recon: Reconstruction) -> float:

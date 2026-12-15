@@ -4,6 +4,11 @@ A flight with thousands of images can be cut into submodels that run on
 their own, in parallel on one machine or on several machines, and are merged
 into one DSM, DTM, orthomosaic and point cloud at the end.
 
+On one machine nothing of this is needed: `topolux run` (and **Process** in
+the interface) splits, runs and merges by itself when the block needs more
+memory than allowed. See [Large data](large-data.md). The commands below are
+for several machines, or to choose the parts yourself.
+
 ```
 topolux split -c survey --images-per-model 300 --overlap 50
 topolux run-split -c survey --workers 2          # run every submodel here, then merge

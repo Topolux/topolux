@@ -58,6 +58,16 @@ def tile_size(value: int | None) -> int:
     return max(TILE, int(value) // TILE * TILE)
 
 
+def budget_tile(value: int | None, bytes_per_cell: float, share: float = 0.25) -> int:
+    """:func:`tile_size`, made smaller when one tile (with its working arrays of ``bytes_per_cell``)
+    would not fit ``share`` of the active memory budget; ``0`` (whole grid) is capped the same way."""
+    from topolux.core import memory
+
+    t = tile_size(value)
+    side = int((memory.piece(share) / max(bytes_per_cell, 1.0)) ** 0.5)
+    return max(TILE, min(t, side // TILE * TILE))
+
+
 def windows(nrows: int, ncols: int, tile: int | None = DEFAULT_TILE, halo: int = 0) -> Iterator[Window]:
     """Row-major tiles of ``tile`` cells, each with ``halo`` extra cells clipped to the grid."""
     t = tile_size(tile)
@@ -139,8 +149,12 @@ class Subsampler:
         self.array[pr : pr + sub.shape[0], pc : pc + sub.shape[1]] = sub
 
 
-def grid_stats(grid: np.ndarray, rows_per_block: int = 4096) -> dict:
-    """Valid-cell count, min and max of a (memory-mapped) float grid, read in row blocks."""
+def grid_stats(grid: np.ndarray, rows_per_block: int | None = None) -> dict:
+    """Valid-cell count, min and max of a (memory-mapped) float grid, read in row blocks
+    (sized from the memory budget unless given)."""
+    from topolux.core import memory
+
+    rows_per_block = rows_per_block or min(4096, memory.rows_for(grid.shape[1] * 12))
     n, lo, hi = 0, np.inf, -np.inf
     for r in range(0, grid.shape[0], rows_per_block):
         blk = np.asarray(grid[r : r + rows_per_block], dtype=np.float32)
@@ -155,8 +169,10 @@ def grid_stats(grid: np.ndarray, rows_per_block: int = 4096) -> dict:
 def write_height_geotiff(path, grid: np.ndarray, geo, z_offset: float, nodata: float = -9999.0, threads: int = 4,
                          rows_per_block: int = 2048) -> Path:
     """Write stored-frame heights as absolute heights, block by block, NaN as ``nodata``."""
+    from topolux.core import memory
     from topolux.raster.geotiff import GeoTiffWriter
 
+    rows_per_block = min(rows_per_block, memory.rows_for(grid.shape[1] * 16))
     step = max(TILE, rows_per_block // TILE * TILE)
     with GeoTiffWriter(path, grid.shape[0], grid.shape[1], 1, np.float32, geo, threads=threads) as w:
         for r in range(0, grid.shape[0], step):

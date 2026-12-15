@@ -189,6 +189,7 @@ See [Oblique and multi-camera](oblique.md).
 | `reuse` | `true` | Keep finished depth maps when the settings are the same (resume). |
 | `pairs_per_image` | preset | SGM: stereo partners per image (1, 2, 3). |
 | `min_pairs` | preset | SGM: pairs that must agree on a point (1, 2, 2). |
+| `sgm_matcher` | `"auto"` | SGM matcher: `auto` uses census SGM on an NVIDIA GPU that passes its start check and OpenCV's SGBM on the CPU otherwise; `opencv` always the CPU; `census` census SGM on the GPU, or on the CPU when there is none. See [Large data](large-data.md). |
 
 ## `[dsm]`
 
@@ -293,5 +294,18 @@ See [quality report](report.md) for what the report holds.
 |-----|---------|---------|
 | `threads` | 0 | 0 = all cores. |
 | `native` | `true` | Use the compiled C++ core when it is installed. |
-| `tile_size` | 4096 | Raster tile side in cells for DSM and ortho; 0 = whole grid at once. |
+| `tile_size` | 4096 | Raster tile side in cells for DSM and ortho; 0 = as large as the memory budget allows. Tiles are made smaller when one would not fit the budget. |
 | `parallel_stages` | 3 | Steps that do not depend on each other (for example mesh, orthomosaic and ground filter) run at the same time, up to this many; 1 runs them one after the other. |
+| `max_memory_gb` | 0.0 | Memory Topolux may use, in GB; 0 = 75 % of the memory available to Topolux (the computer's memory, or a container or job limit when lower). The environment variable `TOPOLUX_MAX_MEMORY_GB` sets it too. Every heavy step sizes its work from it: raster bands and tiles, chunks of points, SGM pairs matched at once, whether a large block runs in parts and whether a cloud fits in one COPC file. Steps that run side by side share it. A step that still runs out of memory is run again with half, then a quarter of its share before Topolux stops with a message. See [memory.md](memory.md). |
+| `split` | `"auto"` | `auto`: a block whose estimated memory is more than `max_memory_gb` runs in parts (split, parts, merge) in one `topolux run`; a block that fits always runs in one piece. `off`: always one piece. |
+| `images_per_submodel` | 0 | Photos per part; 0 = from the memory. A value above 0 runs every block with more photos in parts. |
+| `submodel_overlap` | 50.0 | Metres by which neighbouring parts overlap. |
+
+See [Large data](large-data.md).
+
+## `[cloud]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `formats` | `["copc"]` | Files written next to each LAS cloud (dense, ground, classified) in `<workdir>/clouds/`: `copc` a Cloud Optimized Point Cloud (`.copc.laz`), `laz` compressed LAS. `[]` writes none. |
+| `max_points_per_node` | 100000 | COPC: about this many points in the deepest nodes of the octree. |

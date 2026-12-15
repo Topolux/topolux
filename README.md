@@ -51,9 +51,12 @@ Bundle adjustment, the DSM rasterizer, hole filling, the ground filter's
 morphology, orthorectification, mesh visibility, contour tracing and polygon masks run in a C++ core with OpenMP. A NumPy
 version of each kernel is the fallback and the test reference.
 
-Rasters are made tile by tile (`[compute] tile_size`, 4096 cells by default),
-kept on disk as memory-mapped grids and streamed into the GeoTIFF, so large
-areas fit in memory. The tiled result equals the one-pass result.
+Every heavy step works within one memory budget (`[compute] max_memory_gb`,
+75 % of the available memory by default): rasters are made tile by tile or in
+bands of rows, kept on disk as memory-mapped grids and streamed into the
+GeoTIFF, and dense clouds are read in chunks and sorted into tiles on disk, so
+large areas and clouds larger than the memory are processed. The tiled result
+equals the one-pass result. See [docs/memory.md](docs/memory.md).
 
 ### Speed
 
@@ -168,6 +171,16 @@ topolux measure export measurements.gpkg -c survey
 ```
 
 See [measuring](docs/measure.md).
+
+Distances from the dense cloud to a laser scan or an earlier survey, as the
+nearest point or signed along the surface normal (M3C2) with a level of
+detection, for clouds of any size:
+
+```
+topolux compare scan.laz --method m3c2 --max-distance 1 -c survey
+```
+
+See [comparing point clouds](docs/compare.md).
 
 Point, line and polygon layers drawn on the orthomosaic with an attribute
 table and snapping, heights from the DSM or DTM, index statistics per field

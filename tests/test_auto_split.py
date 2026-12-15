@@ -1,0 +1,141 @@
+"""Blocks larger than the memory: the estimate, the decision and a run in parts as one run."""
+
+import pytest
+from topolux.core import memory
+from topolux.core.config import Config
+
+pyproj = pytest.importorskip("pyproj")
+
+
+def test_estimate_grows_with_photos_and_size():
+    dense = Config().dense
+    small = memory.estimate_peak(100, 4000, 3000, dense)
+    assert memory.estimate_peak(200, 4000, 3000, dense) - small == 100 * memory.per_image_bytes(4000, 3000, dense)
+    assert memory.estimate_peak(100, 5472, 3648, dense) > small
+    # the dense step matches a third of a 20 MP photo (capped at 2400 px), so the photo size counts that way
+    assert memory.dense_pixels(5472, 3648, dense) == 1824 * 1216
+    assert memory.dense_pixels(640, 480, dense) == 640 * 480  # never above the photo itself
+    fixed = dense.model_copy(update={"max_image_size": 1000})
+    assert memory.dense_pixels(5472, 3648, fixed) == 1000 * 666
+    # at or a little above the measured synthetic blocks of 640 x 480 photos (docs/large-data.md):
+    # 0.68 GB for 36, 1.12 GB for 144 and 1.76 GB for 400
+    for n, measured in ((36, 0.68), (144, 1.12), (400, 1.76)):
+        assert measured * 0.95 < memory.estimate_peak(n, 640, 480, dense) / memory.GB < measured * 1.5
+    # a 20 MP photo gives as many features as SIFT is allowed to keep
+    assert memory.features_per_image(5472, 3648) == 8192
+    assert memory.features_per_image(640, 480) < 8192
+
+
+def test_sgm_pairs_in_memory():
+    from topolux.dense.sgm import pairs_in_memory
+
+    gb = memory.GB
+    assert pairs_in_memory(12 * gb, 1824, 2 / 3, census_cpu=False) >= 3  # OpenCV needs little per pair
+    census = pairs_in_memory(12 * gb, 1824, 2 / 3, census_cpu=True)
+    assert 1 <= census < 3
+    assert pairs_in_memory(1, 1824, 2 / 3, True) == 1  # one pair always runs
+
+
+@pytest.fixture
+def survey(tmp_path):
+    from synthetic import FakeSfm, make_scene
+    from test_pipeline_e2e import write_config
+    from topolux.core.registry import SFM_BACKENDS
+
+    scene = make_scene(tmp_path, nx=4, ny=3)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(tmp_path, ortho_resolution=0.25)
+    return tmp_path, scene
+
+
+def test_plan(survey, monkeypatch):
+    import topolux
+    from topolux.distributed import auto
+
+    root, scene = survey
+    cfg = topolux.Project(root).config
+    p = auto.plan(cfg)
+    assert p.images == len(scene.names) and p.per_part == 0 and p.reason == "fits in memory"
+    cfg.compute.images_per_submodel = 6
+    assert auto.plan(cfg).per_part == 6
+    cfg.compute.split = "off"
+    assert auto.plan(cfg).per_part == 0
+    cfg.compute.split, cfg.compute.images_per_submodel = "auto", 0
+    # a memory limit that holds five photos
+    each = memory.per_image_bytes(p.width, p.height, cfg.dense)
+    cfg.compute.max_memory_gb = (memory.BASE_BYTES + 5.5 * each) / memory.GB
+    monkeypatch.setattr(auto, "MIN_PART", 2)
+    q = auto.plan(cfg)
+    assert q.per_part == 5 and q.reason == "needs more memory than allowed" and q.estimate > q.budget
+    monkeypatch.setattr(auto, "MIN_PART", 8)  # never fewer photos than this in a part
+    assert auto.plan(cfg).per_part == 8
+
+
+def test_run_in_parts(survey):
+    import topolux
+    from topolux.core.config import load_config
+    from topolux.raster.geotiff import read_geotiff
+
+    root, scene = survey
+    text = (root / "topolux.toml").read_text()
+    text = text.replace("[compute]\n", "[compute]\nimages_per_submodel = 6\nsubmodel_overlap = 12.0\n", 1)
+    assert "images_per_submodel" in text
+    (root / "topolux.toml").write_text(text)
+    project = topolux.Project(root)
+    assert project.runs_in_parts()
+    events = []
+    ctx = project.run(on_event=events.append)
+    kinds = [(e.kind, e.stage) for e in events if e.kind != "stage_progress"]
+    assert kinds == [("run_start", None), ("stage_start", "split"), ("stage_done", "split"),
+                     ("stage_start", "submodels"), ("stage_done", "submodels"), ("stage_start", "merge"),
+                     ("stage_done", "merge"), ("run_done", None)]
+    assert events[0].data["stages"] == ["split", "submodels", "merge"] and events[0].data["parts"]["per_part"] == 6
+    parts = [e for e in events if e.kind == "stage_progress" and e.stage == "submodels"]
+    assert {e.data["part"] for e in parts} == {1, 2} and all(e.data["parts"] == 2 for e in parts)
+    fr = [e.fraction for e in parts]
+    assert fr == sorted(fr) and fr[-1] <= 1.0
+    merged = project.config.workdir / "merged"
+    assert ctx.artifacts["dsm"] == merged / "dsm.tif" and ctx.artifacts["ortho"] == merged / "orthomosaic.tif"
+    assert ctx.metrics["parts"]["submodels"] == 2
+    dsm, geo = read_geotiff(merged / "dsm.tif")
+    assert geo.crs and (dsm == dsm).mean() > 0.5
+    # the project lists the three steps as done and its products are the merged ones
+    assert [(s["stage"], s["done"]) for s in project.status()] == [("split", True), ("submodels", True),
+                                                                   ("merge", True)]
+    assert project.outputs()["dsm"] == merged / "dsm.tif"
+    for d in sorted((project.config.workdir / "submodels").glob("sm_*")):
+        assert load_config(d / "topolux.toml").compute.split == "off"  # a part never splits again
+    # a second run keeps the parts and their results: nothing is aligned again
+    sfm = project.config.workdir / "submodels" / "sm_000" / "out" / "manifest.json"
+    before = sfm.read_text()
+    events.clear()
+    project.run(on_event=events.append)
+    assert [e.message for e in events if e.kind == "stage_done" and e.stage == "split"] == ["2 parts"]
+    import json
+
+    st_before = json.loads(before)["stages"]["sfm"]
+    assert json.loads(sfm.read_text())["stages"]["sfm"] == st_before
+
+
+def test_run_in_parts_can_be_cancelled(survey):
+    import topolux
+    from topolux.core.events import Cancelled, CancelToken
+
+    root, _ = survey
+    project = topolux.Project(root)
+    project.config.compute.images_per_submodel = 6
+    project.config.compute.submodel_overlap = 12.0
+    token = CancelToken()
+    events = []
+
+    def sink(ev):
+        events.append(ev)
+        if ev.kind == "stage_progress" and ev.data.get("part_stage") == "sfm":
+            token.cancel()
+
+    with pytest.raises(Cancelled):
+        project.run(on_event=sink, cancel=token)
+    assert events[-1].kind == "cancelled" and events[-1].stage == "submodels"
+    done = list((project.config.workdir / "submodels").glob("sm_*/done.json"))
+    assert not done
