@@ -236,7 +236,8 @@ orthophoto and the check points use the same model. See
 
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
 `dtm/cloud_classified.las`, `contours/contours.gpkg` and `.dxf`,
-`ortho/orthomosaic.tif`, `dense/cloud.las`,
+`ortho/orthomosaic.tif` with the photo of each cell in `ortho/ortho_sources.tif`
+([seamline editing](docs/seamlines.md)), `dense/cloud.las`,
 `mesh/mesh.obj`, `tiles3d/mesh.glb` with 3D Tiles of the mesh and the
 point cloud ([web and 3D viewer files](docs/web3d.md)),
 `report/report.html` and `report/report.pdf`. See
@@ -320,7 +321,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    measuring (1.14), vector digitizing in the map (1.15), rolling shutter correction (1.16), oblique and
    multi-camera rigs with mixed flying heights (1.17), drawing on the textured mesh and oblique
    photos (1.18), semi-automatic building extraction (1.19), large data with CUDA SGM and COPC (1.20),
-   scenarios (1.21), glTF and 3D Tiles (1.22), and orthomosaic seamline editing.
+   scenarios (1.21), glTF and 3D Tiles (1.22), and orthomosaic seamline editing (1.23).
 
 ## Repository layout
 

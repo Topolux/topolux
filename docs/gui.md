@@ -193,6 +193,11 @@ an attribute table, snapping, vertex editing and heights from the DSM or
 DTM, index statistics per polygon and application maps, import and export
 of GeoPackage, Shapefile, GeoJSON, KML and DXF (see
 [vector digitizing](digitize.md)).
+**Seamlines** shows where the orthomosaic changes from one photo to the
+next and which photo is under the cursor; draw an area, pick the photo it
+should come from in the list of photos that see it, and **Update
+orthomosaic** rebuilds only the tiles the change touches (see
+[seamline editing](seamlines.md)).
 
 ![3D view](assets/gui-3d.jpg)
 

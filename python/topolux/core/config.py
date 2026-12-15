@@ -426,6 +426,9 @@ class OrthoSection(_Section):
     true_ortho: bool = True  # depth-buffer visibility test against the DSM
     blend: float = 0.05  # seam blending width (score units); 0 = hard seams
     occlusion_tol: float = 1.0  # meters of depth tolerance in the visibility test
+    # polygons that take their colour from a chosen photo (seamline editing), beside topolux.toml;
+    # "" turns them off. Changed edits rebuild only the orthomosaic tiles they touch.
+    edits: str = "ortho_edits.geojson"
 
 
 class MeshSection(_Section):

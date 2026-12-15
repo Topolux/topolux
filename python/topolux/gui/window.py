@@ -205,6 +205,7 @@ class MainWindow(QMainWindow):
         self.viewer.measurement_saved.connect(lambda: self.map.panel.reload())
         self.draw3d = DrawPage()
         self.draw3d.drawings_changed.connect(lambda: self.map.digitize.reload())
+        self.map.seams.rebuild_requested.connect(lambda: self.run(until="ortho"))
         self.results = ReportPage()
         self.page_index = {}
         for key, w in (("start", self.start), ("project", self.project_page), ("control", self.control),

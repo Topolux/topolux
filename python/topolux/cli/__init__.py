@@ -834,6 +834,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_extract(sub)
 
+    from topolux.cli.seams import add_parser as add_seams
+
+    add_seams(sub)
+
     s = sub.add_parser("compare", help="distances from a point cloud to a reference cloud (C2C or M3C2)")
     s.add_argument("reference", help="reference cloud: LAS, LAZ or PLY (for example a laser scan)")
     s.add_argument("--cloud", help="cloud to compare (default: the project's dense cloud)")

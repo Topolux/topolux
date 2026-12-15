@@ -788,6 +788,12 @@ class MapPage(QWidget):
         self.digitize_btn.setCheckable(True)
         self.digitize_btn.toggled.connect(self._digitize_toggled)
         bar.addWidget(self.digitize_btn)
+        self.seams_btn = button(tr("Seamlines"), "flat", "layers", tip=tr("Which photo each area of the "
+                                                                          "orthomosaic comes from; take an area "
+                                                                          "from another photo"))
+        self.seams_btn.setCheckable(True)
+        self.seams_btn.toggled.connect(self._seams_toggled)
+        bar.addWidget(self.seams_btn)
         self.open_btn = button(tr("Open file"), "flat", "external", self._open_file)
         bar.addWidget(self.open_btn)
         outer.addLayout(bar)
@@ -796,6 +802,7 @@ class MapPage(QWidget):
         self.view.moved.connect(self._moved)
         from topolux.gui.digitize_panel import DigitizePanel
         from topolux.gui.measure_panel import MeasurePanel
+        from topolux.gui.seams_panel import SeamsPanel
 
         self.panel = MeasurePanel(self.view)
         self.panel.shapes_changed.connect(self._shapes)
@@ -804,12 +811,16 @@ class MapPage(QWidget):
         self.digitize.shapes_changed.connect(self._shapes)
         self.digitize.setVisible(False)
         self.digitize.active = False
+        self.seams = SeamsPanel(self.view)
+        self.seams.shapes_changed.connect(self._shapes)
+        self.seams.setVisible(False)
         frame = QWidget()
         fl = QHBoxLayout(frame)
         fl.setContentsMargins(0, 0, 0, 0)
         fl.addWidget(self.view, 1)
         fl.addWidget(self.panel)
         fl.addWidget(self.digitize)
+        fl.addWidget(self.seams)
         self.empty = QWidget()
         el = QVBoxLayout(self.empty)
         el.addStretch(1)
@@ -836,6 +847,7 @@ class MapPage(QWidget):
         self.outputs, self.workdir = outputs, workdir
         self.panel.set_project(project, outputs)
         self.digitize.set_project(project, outputs)
+        self.seams.set_project(project, outputs)
         cur = self.layer_pick.currentData()
         self.layers = data.raster_layers(outputs)
         self.layer_pick.blockSignals(True)
@@ -858,6 +870,7 @@ class MapPage(QWidget):
             return
         ly = self.layers[i]
         self.view.set_layer(ly)
+        self.seams.refresh_overlay()
         r = self.view.raster
         if r is None:
             return
@@ -900,18 +913,31 @@ class MapPage(QWidget):
 
     def _shapes(self):
         """Measurements and drawn layers together on the map."""
-        self.view.set_shapes(self.panel.shapes() + self.digitize.shapes())
+        self.view.set_shapes(self.panel.shapes() + self.digitize.shapes() + self.seams.shapes())
+
+    def _others_off(self, keep):
+        for b in (self.measure_btn, self.digitize_btn, self.seams_btn):
+            if b is not keep and b.isChecked():
+                b.setChecked(False)
+
+    def _seams_toggled(self, on: bool):
+        if on:
+            self._others_off(self.seams_btn)
+            if self.layer_pick.currentData() != "ortho" and self.layer_pick.findData("ortho") >= 0:
+                self.layer_pick.setCurrentIndex(self.layer_pick.findData("ortho"))
+        self.seams.setVisible(on)
+        self.seams.set_active(on)
 
     def _measure_toggled(self, on: bool):
-        if on and self.digitize_btn.isChecked():
-            self.digitize_btn.setChecked(False)
+        if on:
+            self._others_off(self.measure_btn)
         self.panel.setVisible(on)
         if not on:
             self.panel.set_tool(None)
 
     def _digitize_toggled(self, on: bool):
-        if on and self.measure_btn.isChecked():
-            self.measure_btn.setChecked(False)
+        if on:
+            self._others_off(self.digitize_btn)
         self.digitize.setVisible(on)
         self.digitize.active = on
         if not on:
