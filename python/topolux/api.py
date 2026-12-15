@@ -154,6 +154,95 @@ class Project:
             out.append(r)
         return out
 
+    # -- measuring -------------------------------------------------------------------
+    def measurements(self):
+        """The measurements kept with the project (:class:`topolux.measure.MeasurementStore`)."""
+        from topolux.measure import MeasurementStore
+
+        crs = None
+        try:
+            crs = self._measure_frame()[1]
+        except RuntimeError:
+            pass
+        return MeasurementStore(self.config.workdir / "measure" / "measurements.json", crs)
+
+    def surfaces(self) -> dict:
+        """The project's height models by name (``"DSM"``, ``"DTM"``) in absolute coordinates."""
+        from topolux.raster.volume import HeightSurface
+
+        offset, _ = self._measure_frame()
+        outs = self.outputs()
+        out = {}
+        for name in ("dsm", "dtm"):
+            grid = outs.get(f"{name}_grid")
+            if grid is not None:
+                out[name.upper()] = HeightSurface.from_grid(grid, offset, name.upper())
+        if not out:
+            raise RuntimeError("the project has no surface model yet; run it first")
+        return out
+
+    def measure(self, kind: str, coords, *, surface: str = "dsm", name: str = "", save: bool = False,
+                source: str = "api", **options):
+        """Measure on the project's height models.
+
+        ``kind`` is ``point``, ``distance``, ``area``, ``profile``,
+        ``sections`` or ``volume``; ``coords`` are the vertices as
+        ``(x, y)`` or ``(x, y, z)`` in the project's coordinate system.
+        ``surface`` (``dsm`` or ``dtm``) is the model a distance, area or
+        volume is measured on; profiles and sections show both. Options:
+        ``step`` (distance, profile, sections), ``interval``, ``width`` and
+        ``start`` (sections), and ``base``, ``base_z``, ``base_surface``
+        (``dsm``, ``dtm`` or a GeoTIFF), ``use_polygon_z`` and ``sigma``
+        (volume, as in :meth:`volume`).
+
+        Returns a :class:`topolux.measure.Measurement` whose ``result`` holds
+        the figures and ``details`` the full results (the samples of a
+        profile or sections). With ``save`` it is kept with the project.
+        """
+        from topolux.measure import Measurement, compute, summary
+
+        surfaces = self.surfaces()
+        opts = dict(options)
+        if kind == "volume":
+            bs = opts.get("base_surface")
+            if bs is not None and str(bs).lower() not in ("dsm", "dtm"):
+                from topolux.raster.volume import HeightSurface
+
+                opts["base_surface"] = HeightSurface.from_geotiff(self.config.resolve(Path(bs)))
+            if opts.get("sigma") is None:
+                gsd = self.pipeline.load_manifest().get("stages", {}).get("dsm", {}).get("metrics", {}).get("gsd_m")
+                opts["sigma"] = gsd
+        full = compute(kind, coords, surfaces, surface=surface, **opts)
+        stored = {k: (str(v) if k == "base_surface" and v is not None else v) for k, v in options.items()}
+        if kind in ("distance", "area", "volume"):
+            stored["surface"] = surface.upper()
+        m = Measurement(kind, coords, name, stored, summary(full), source=source)
+        m.details = full
+        if save:
+            self.measurements().add(m)
+        return m
+
+    def export_measurements(self, path: str | Path, ids=None) -> Path:
+        """Write saved measurements (all, or those in ``ids``) to GeoPackage, CSV, GeoJSON or DXF."""
+        from topolux.measure import export
+
+        store = self.measurements()
+        items = list(store) if ids is None else [store.get(i) for i in ids]
+        return export(path, items, store.crs)
+
+    def _measure_frame(self):
+        """(frame offset, CRS) of the reconstruction, cached while the oriented model is unchanged."""
+        oriented = self.outputs().get("oriented")
+        if oriented is None:
+            raise RuntimeError("the project has no oriented images yet; run it first")
+        key = (str(oriented), Path(oriented).stat().st_mtime_ns)
+        cached = getattr(self, "_frame_cache", None)
+        if cached is None or cached[0] != key:
+            recon, _ = self._frame()
+            cached = (key, (tuple(float(v) for v in recon.frame.offset), recon.frame.crs))
+            self._frame_cache = cached
+        return cached[1]
+
     def _frame(self):
         from types import SimpleNamespace
 

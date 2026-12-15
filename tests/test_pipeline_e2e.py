@@ -211,3 +211,58 @@ def test_contours_and_volume(survey, tmp_path):
     (v,) = project.volume(poly, "dtm", "fixed", base_z=base)
     assert v["polygon"] == "sq" and v["area_m2"] == pytest.approx(256.0)
     assert abs(v["net_m3"] - exact) / exact < 0.02
+
+
+def test_measure_on_the_project(survey, tmp_path):
+    root, scene, project, ctx = survey
+    assert set(project.surfaces()) == {"DSM", "DTM"}
+    p = project.measure("point", [E0 + 14.0, N0 + 14.0])
+    assert p.result["z_dtm"] == pytest.approx(terrain(14.0, 14.0), abs=0.15)
+    d = project.measure("distance", [[E0 + 6.0, N0 + 14.0], [E0 + 22.0, N0 + 14.0]], surface="dtm", save=True)
+    assert d.result["length_2d_m"] == pytest.approx(16.0) and d.result["surface_length_m"] >= 16.0
+    assert d.options == {"surface": "DTM"} and d.id == 1
+    ring = [[E0 + 6.0, N0 + 6.0], [E0 + 22.0, N0 + 6.0], [E0 + 22.0, N0 + 22.0], [E0 + 6.0, N0 + 22.0]]
+    a = project.measure("area", ring, save=True, name="square")
+    assert a.result["area_2d_m2"] == pytest.approx(256.0) and a.result["surface_area_m2"] > 256.0
+    sec = project.measure("sections", ring[:2], interval=4.0, width=6.0)
+    assert len(sec.details["sections"]) == 5 and sec.details["surfaces"] == ["DSM", "DTM"]
+    v = project.measure("volume", ring, base="fixed", base_z=-50.0)
+    assert v.result["net_m3"] > 0 and v.result["uncertainty_m3"] > 0
+    store = project.measurements()
+    assert [m.name for m in store] == ["Distance 1", "square"] and store.crs == CRS
+    out = project.export_measurements(tmp_path / "m.gpkg")
+    from topolux.vector import read_vector
+
+    assert {ly.name for ly in read_vector(out)} == {"measure_lines", "measure_polygons"}
+
+
+def test_measure_cli(survey, tmp_path, capsys):
+    from topolux.cli import main
+
+    root, scene, project, ctx = survey
+    a, b = f"{E0 + 6.0},{N0 + 10.0}", f"{E0 + 22.0},{N0 + 10.0}"
+    assert main(["measure", "distance", a, b, "-c", str(root), "--surface", "dtm", "--save", "--name", "road"]) == 0
+    out = capsys.readouterr().out
+    assert "road" in out and "horizontal length" in out and "16.000 m" in out
+    dxf = tmp_path / "sec.dxf"
+    assert main(["measure", "sections", a, b, "-c", str(root), "--interval", "8", "--width", "4",
+                 "--dxf", str(dxf), "--csv", str(tmp_path / "sec.csv")]) == 0
+    assert dxf.exists() and (tmp_path / "sec_sheet.dxf").exists() and (tmp_path / "sec.csv").exists()
+    assert main(["measure", "profile", a, b, "-c", str(root), "--csv", str(tmp_path / "p.csv")]) == 0
+    assert (tmp_path / "p.csv").read_text().startswith("chainage_m,x,y,z_dsm,z_dtm")
+    poly = tmp_path / "sq.geojson"
+    ring = [[E0 + 6, N0 + 6], [E0 + 12, N0 + 6], [E0 + 12, N0 + 12], [E0 + 6, N0 + 6]]
+    poly.write_text(json.dumps({"type": "Feature", "properties": {"name": "pit"},
+                                "crs": {"type": "name", "properties": {"name": CRS}},
+                                "geometry": {"type": "Polygon", "coordinates": [ring]}}))
+    assert main(["measure", "area", "--file", str(poly), "-c", str(root), "--json", str(tmp_path / "a.json")]) == 0
+    (row,) = json.loads((tmp_path / "a.json").read_text())
+    assert row["name"] == "pit" and row["result"]["area_2d_m2"] == pytest.approx(18.0)
+    capsys.readouterr()
+    assert main(["measure", "list", "-c", str(root)]) == 0
+    assert "road (distance" in capsys.readouterr().out
+    rid = [m.id for m in project.measurements() if m.name == "road"][0]
+    assert main(["measure", "export", str(tmp_path / "m.csv"), "-c", str(root), "--ids", str(rid)]) == 0
+    assert len((tmp_path / "m.csv").read_text().splitlines()) == 2
+    assert main(["measure", "delete", str(rid), "-c", str(root)]) == 0
+    assert "road" not in [m.name for m in project.measurements()]
