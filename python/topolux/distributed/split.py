@@ -12,7 +12,7 @@ from topolux.core.config import Config, dump_config, load_config
 from topolux.core.model import ImageSet
 from topolux.distributed.partition import partition
 from topolux.georef import crs as crsmod
-from topolux.stages._util import write_json
+from topolux.stages._util import read_json, write_json
 from topolux.stages.importer import image_names, project_images
 
 log = logging.getLogger(__name__)
@@ -36,17 +36,21 @@ def absolute_paths(cfg: Config) -> Config:
     return out
 
 
-def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = False) -> Path:
+def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = False, reuse: bool = False,
+          on_event=None, cancel=None) -> Path:
     """Cut the project into submodels; returns the folder with ``split.json``.
 
     The parent project's import stage runs first, for the camera positions
-    (and the GNSS stage, whose positions the submodels then reuse).
+    (and the GNSS stage, whose positions the submodels then reuse). With
+    ``reuse``, an earlier split into the same submodels keeps the results of
+    its submodels: only their project files are written again, so a changed
+    setting reruns just the steps it affects.
     """
     from topolux.api import Project
 
     project = config if isinstance(config, Project) else Project(config)
     cfg = project.config
-    ctx = project.run(until="import")
+    ctx = project.run(until="import", on_event=on_event, cancel=cancel)
     iset = ImageSet.load(ctx.artifact("images"))
     recs = sorted(iset.images.values(), key=lambda r: r.name)
     with_pos = [r for r in recs if r.prior is not None]
@@ -69,33 +73,38 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
             if last in names:
                 names.add(r.name)
     out = cfg.workdir / "submodels"
-    if out.exists():
-        if not force:
-            raise FileExistsError(f"{out} exists; use force to write the submodels again")
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    base = absolute_paths(cfg)
     root = cfg.image_dir
     files = image_names(cfg, project_images(cfg))
+    ms = cfg.multispectral.enabled
+    lists = [_with_band_files(sorted(names), files) if ms else sorted(names) for names in member_names]
+    kept = reuse and _same_parts(out, lists)
+    if out.exists() and not kept:
+        if not (force or reuse):
+            raise FileExistsError(f"{out} exists; use force to write the submodels again")
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    base = absolute_paths(cfg)
     gnss_csv = ctx.artifacts.get("gnss_positions") if cfg.positions.source == "gnss" else None
     entries = []
-    for k, ((box, _), names) in enumerate(zip(parts, member_names)):
+    for k, ((box, _), names, listed) in enumerate(zip(parts, member_names, lists)):
         d = out / f"sm_{k:03d}"
-        d.mkdir()
-        listed = _with_band_files(sorted(names), files) if cfg.multispectral.enabled else sorted(names)
-        (d / "images.txt").write_text("\n".join(listed) + "\n")
+        d.mkdir(exist_ok=True)
+        for mark in ("done.json", "failed.json"):  # rerun: the submodel's own cache skips what is unchanged
+            (d / mark).unlink(missing_ok=True)
+        _write_if_changed(d / "images.txt", "\n".join(listed) + "\n")
         sub = base.model_copy(deep=True)
         sub.project.name = f"{cfg.project.name}-sm{k:03d}"
         sub.project.images = root
         sub.project.workdir = d / "out"
         sub.project.image_list = d / "images.txt"
         sub.crs.target = target
+        sub.compute.split = "off"  # a submodel never splits again
         if gnss_csv is not None:
             sub.positions.source = "file"
             sub.positions.file = Path(gnss_csv)
             sub.positions.format = "csv"
             sub.positions.crs = "EPSG:4979"
-        (d / "topolux.toml").write_text(dump_config(sub))
+        _write_if_changed(d / "topolux.toml", dump_config(sub))
         load_config(d / "topolux.toml")  # fails here, not in a worker, if the file is wrong
         entries.append({"name": d.name, "dir": str(d), "core": box.to_list(), "images": len(names)})
     write_json(out / "split.json", {"parent": str(project.path) if project.path else None, "crs": target,
@@ -103,6 +112,27 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
     (out / "jobs.txt").write_text("".join(f"topolux run {e['dir']}/topolux.toml\n" for e in entries))
     log.info("split %d images into %d submodels in %s", len(recs), len(entries), out)
     return out
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    """Write ``text`` unless the file already holds it (a new time stamp would rerun the submodel)."""
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+
+
+def _same_parts(out: Path, lists: list[list[str]]) -> bool:
+    """True when ``out`` holds an earlier split with exactly these image lists."""
+    meta = out / "split.json"
+    if not meta.exists():
+        return False
+    try:
+        old = read_json(meta)["submodels"]
+        old_lists = [sorted(ln for ln in (Path(e["dir"]) / "images.txt").read_text().splitlines() if ln)
+                     for e in old]
+    except (OSError, KeyError, ValueError):
+        return False
+    same_dirs = all(Path(e["dir"]).parent == out for e in old)
+    return len(old) == len(lists) and same_dirs and old_lists == [sorted(x) for x in lists]
 
 
 def _with_band_files(names: list[str], files: list[str]) -> list[str]:

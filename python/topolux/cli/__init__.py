@@ -92,6 +92,10 @@ def cmd_run(a) -> int:
         cfg.rig.mode = a.rig
     if a.rig_preset is not None:
         cfg.rig.preset = a.rig_preset
+    if a.max_memory is not None:
+        cfg.compute.max_memory_gb = a.max_memory
+    if a.split is not None:
+        cfg.compute.split = a.split
     force = a.force or ()
     times: dict[str, float] = {}
 
@@ -107,7 +111,11 @@ def cmd_run(a) -> int:
         print(f"stopped after {paused['after']}: {paused['reason']}.")
         print("Mark them on the Points page of `topolux gui` (or list them in [control] observations), then "
               "run `topolux run` again; `topolux run --no-pause` goes on without marks.")
-    for k in ("report", "ortho", "dsm", "dense_las"):
+    parts = ctx.metrics.get("parts")
+    if parts:
+        print(f"ran in {parts['submodels']} parts: the block needs about {parts['estimate_gb']} GB, "
+              f"{parts['budget_gb']} GB allowed ([compute] max_memory_gb)")
+    for k in ("report", "ortho", "dsm", "dense_las", "dense_copc"):
         if k in ctx.artifacts:
             print(f"{k:10s} {ctx.artifacts[k]}")
     print(format_times(times, wall))
@@ -284,6 +292,9 @@ def cmd_doctor(a) -> int:
 
     can, why = available()
     print(f"gsplat     {why if can else 'not ready: ' + why} (for Gaussian splatting)")
+    from topolux.dense.cuda import gpu_status
+
+    print(f"cuda sgm   {gpu_status()} (dense.sgm_matcher)")
     return 0 if ok else 1
 
 
@@ -620,6 +631,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rig-preset", help="rig or oblique preset (see topolux rigs)")
     s.add_argument("--no-pause", action="store_true",
                    help="do not stop after the alignment when the control points are not marked yet")
+    s.add_argument("--max-memory", type=float, metavar="GB",
+                   help="memory the run may use (default: [compute] max_memory_gb, 0 = 75 %% of the RAM)")
+    s.add_argument("--split", choices=("auto", "off"),
+                   help="run a block that needs more memory in parts (default: [compute] split, auto)")
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("rigs", help="list the ready-made camera rigs and oblique presets")

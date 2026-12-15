@@ -60,6 +60,10 @@ class Project:
         A whole run (no ``targets``, ``until`` or ``stages``) stops after the photos are aligned
         when the control points still have to be marked (see :meth:`pause_reason`); the context
         then has ``metrics["paused"]``. ``pause=False`` runs through.
+
+        A whole run of a block that needs more memory than ``[compute] max_memory_gb`` allows runs in
+        parts (``compute.split = "auto"``, see :mod:`topolux.distributed.auto`); the context then holds
+        the merged products.
         """
         c = self.config.compute
         accel.set_native(c.native)
@@ -70,6 +74,12 @@ class Project:
             reason = self.pause_reason()
             if reason:
                 until = PAUSE_AFTER
+        if not targets and until is None and stages is None and c.split == "auto":
+            from topolux.distributed.auto import plan, run_in_parts
+
+            parts = plan(self.config)
+            if parts.per_part:
+                return run_in_parts(self, parts, on_event, cancel, force)
         pipe = Pipeline(self.config, stages) if stages is not None else self.pipeline
         ctx = pipe.run(targets, force, until, on_event=on_event, cancel=cancel)
         if reason:
@@ -130,15 +140,37 @@ class Project:
 
     def outputs(self) -> dict[str, Path]:
         """Artifacts of finished stages that still exist."""
+        from topolux.distributed.auto import merged_outputs
+
         stages = self.pipeline.load_manifest().get("stages", {})
         out = {}
         for st in stages.values():
             for k, v in st.get("artifacts", {}).items():
                 if Path(v).exists():
                     out[k] = Path(v)
+        # products of a run in parts, where they are newer than those of a run in one piece
+        for k, p in merged_outputs(self.config).items():
+            if k not in out or p.stat().st_mtime > out[k].stat().st_mtime:
+                out[k] = p
         return out
 
+    def runs_in_parts(self) -> bool:
+        """True when a whole run of this project would be processed in parts (see :meth:`run`)."""
+        if self.config.compute.split != "auto":
+            return False
+        from topolux.distributed.auto import plan
+
+        try:
+            return plan(self.config).per_part > 0
+        except OSError:
+            return False
+
     def status(self) -> list[dict]:
+        """Stages of the pipeline with their state, or the three steps of a run in parts."""
+        if self.runs_in_parts():
+            from topolux.distributed.auto import parts_status
+
+            return parts_status(self.config)
         return self.pipeline.status()
 
     def check(self, progress=None, threads: int = 0):

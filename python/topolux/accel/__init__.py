@@ -317,3 +317,34 @@ def render_mesh(V, F, uv, page, pages, face_rgb, cam, R, f, cx, cy, near_z, back
                       float(f), float(cx), float(cy), float(near_z), np.asarray(background, np.uint8).reshape(3),
                       rgb, depth, face)
     return rgb, depth, face
+
+
+def census_sgm(left, right, dmin, nd, p1=200, p2=3200, uniqueness=10, max_diff=1):
+    """Census semi-global matching of rectified grey images on the CPU.
+
+    Disparity (left column minus right column) in 1/16 pixel as int16,
+    -32768 where invalid, searched over ``dmin .. dmin + nd - 1``. Costs are
+    census (9 x 7) Hamming distances summed over a 5 x 5 window. The GPU
+    path (:mod:`topolux.dense.cuda`) runs the same kernels and gives the same
+    values.
+    """
+    left = np.ascontiguousarray(left, dtype=np.uint8)
+    right = np.ascontiguousarray(right, dtype=np.uint8)
+    args = (int(dmin), int(nd), int(p1), int(p2), int(uniqueness), int(max_diff))
+    if _use_native:
+        return np.asarray(_core.census_sgm(left, right, *args))
+    return _numpy.census_sgm(left, right, *args)
+
+
+def octree_levels(cells, max_depth):
+    """COPC octree level (uint8) of each point.
+
+    ``cells`` (n, 3) are integer cells of the finest grid (``128 * 2**max_depth``
+    per axis), in the order in which points claim cells: a point stays at the
+    first level whose node still has its cell free (128^3 cells per node), the
+    rest stay at ``max_depth``.
+    """
+    cells = np.ascontiguousarray(cells, dtype=np.int32).reshape(-1, 3)
+    if _use_native:
+        return np.asarray(_core.octree_levels(cells, int(max_depth)))
+    return _numpy.octree_levels(cells, int(max_depth))

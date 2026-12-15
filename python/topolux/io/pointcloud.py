@@ -1,9 +1,10 @@
-"""Fast point cloud I/O (PLY and LAS 1.2) with NumPy structured arrays."""
+"""Fast point cloud I/O (PLY and LAS 1.2) with NumPy structured arrays; LAZ and COPC in :mod:`.laz`."""
 
 from __future__ import annotations
 
 import struct
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 
@@ -161,3 +162,101 @@ def read_las(path, with_classification: bool = False):
     if with_classification:
         return xyz, rgb, rec["classification"].copy()
     return xyz, rgb
+
+
+def write_cloud_formats(las_path, xyz, rgb, offset, classification=None, crs: str | None = None,
+                        formats=("copc",), max_points_per_node: int = 100_000) -> dict[str, Path]:
+    """Write the extra files of a LAS cloud (``.copc.laz``, ``.laz``) next to ``las_path``.
+
+    Same points, offset and classes as the LAS. Returns ``{"copc": path, "laz": path}`` for the
+    formats written.
+    """
+    from topolux.io.laz import write_copc, write_laz
+
+    las_path = Path(las_path)
+    out = {}
+    if "copc" in formats:
+        p = las_path.with_suffix(".copc.laz")
+        write_copc(p, xyz, rgb, offset, classification=classification, crs=crs,
+                   max_points_per_leaf=max_points_per_node)
+        out["copc"] = p
+    if "laz" in formats:
+        p = las_path.with_suffix(".laz")
+        write_laz(p, xyz, rgb, offset, classification=classification, crs=crs)
+        out["laz"] = p
+    return out
+
+
+class LasAppender:
+    """Write a LAS 1.2 (point format 2) file part by part; the header is filled in on :meth:`close`.
+
+    Points are given in true coordinates; ``offset`` (whole metres) and ``scale`` must hold all of them.
+    """
+
+    def __init__(self, path, offset, scale: float = 0.001):
+        self.path = Path(path)
+        self.offset = np.floor(np.asarray(offset, np.float64).reshape(3))
+        self.scale = float(scale)
+        self.n = 0
+        self.lo = np.full(3, np.inf)
+        self.hi = np.full(3, -np.inf)
+        self._fh = open(self.path, "wb")
+        self._fh.write(b"\0" * 227)
+
+    def add(self, true_xyz, rgb=None, classification=None) -> None:
+        true_xyz = np.asarray(true_xyz, np.float64).reshape(-1, 3)
+        if not len(true_xyz):
+            return
+        ints = np.rint((true_xyz - self.offset) / self.scale)
+        if np.abs(ints).max() >= 2**31:
+            raise ValueError("coordinates too far from the offset for LAS int32 storage")
+        rec = np.zeros(len(ints), _LAS2_DTYPE)
+        rec["X"], rec["Y"], rec["Z"] = ints[:, 0], ints[:, 1], ints[:, 2]
+        rec["flags"] = 0b00001001
+        rec["classification"] = 1 if classification is None else np.asarray(classification, np.uint8)
+        if rgb is not None:
+            c = np.asarray(rgb, np.uint16) * 257
+            rec["red"], rec["green"], rec["blue"] = c[:, 0], c[:, 1], c[:, 2]
+        true = ints * self.scale + self.offset
+        self.lo = np.minimum(self.lo, true.min(axis=0))
+        self.hi = np.maximum(self.hi, true.max(axis=0))
+        self.n += len(rec)
+        rec.tofile(self._fh)
+
+    def close(self) -> None:
+        lo = self.lo if self.n else self.offset
+        hi = self.hi if self.n else self.offset
+        today = date.today()
+        header = struct.pack(
+            "<4sHHIHH8sBB32s32sHHHIIBHI5I3d3d6d",
+            b"LASF", 0, 0, 0, 0, 0, b"\0" * 8, 1, 2,
+            b"Topolux".ljust(32, b"\0"), b"Topolux".ljust(32, b"\0"),
+            today.timetuple().tm_yday, today.year, 227, 227, 0, 2, 26, self.n,
+            self.n, 0, 0, 0, 0,
+            self.scale, self.scale, self.scale, *self.offset,
+            hi[0], lo[0], hi[1], lo[1], hi[2], lo[2],
+        )
+        self._fh.seek(0)
+        self._fh.write(header)
+        self._fh.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+_LAS2_DTYPE = np.dtype([("X", "<i4"), ("Y", "<i4"), ("Z", "<i4"), ("intensity", "<u2"), ("flags", "u1"),
+                        ("classification", "u1"), ("scan_angle", "i1"), ("user_data", "u1"),
+                        ("source_id", "<u2"), ("red", "<u2"), ("green", "<u2"), ("blue", "<u2")])
+
+
+def las_info(path) -> dict:
+    """Header of a LAS file: points, offset, scale, min and max (true coordinates)."""
+    with open(path, "rb") as fh:
+        vals = struct.unpack("<4sHHIHH8sBB32s32sHHHIIBHI5I3d3d6d", fh.read(227))
+    b = vals[30:36]
+    return {"points": vals[18], "offset": np.array(vals[27:30]), "scale": np.array(vals[24:27]),
+            "min": np.array([b[1], b[3], b[5]]), "max": np.array([b[0], b[2], b[4]]),
+            "point_offset": vals[14], "format": vals[16], "record_length": vals[17]}

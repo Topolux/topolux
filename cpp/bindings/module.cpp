@@ -4,6 +4,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include <stdexcept>
@@ -17,6 +18,8 @@
 #include "../ba/ba.hpp"
 #include "../cloud/features.hpp"
 #include "../cloud/planes.hpp"
+#include "../cloud/octree.hpp"
+#include "../dense/census_sgm.hpp"
 #include "../dense/fusion.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
@@ -610,6 +613,36 @@ static nb::tuple py_segment_planes(CArray<const double, nb::shape<-1, 3>> xyz, d
                         to_numpy<double, 3>(std::move(normal)), to_numpy<double, 1>(std::move(curvature)));
 }
 
+static nb::object py_octree_levels(CArray<const int32_t, nb::shape<-1, 3>> cells, int max_depth) {
+  const int64_t n = (int64_t)cells.shape(0);
+  if (max_depth < 0 || max_depth > 14) throw std::invalid_argument("octree_levels: max_depth must be in 0..14");
+  uint8_t* out = new uint8_t[std::max<int64_t>(n, 1)];
+  {
+    nb::gil_scoped_release release;
+    topolux::octree_levels(cells.data(), n, max_depth, out);
+  }
+  nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
+  size_t shape[1] = {(size_t)n};
+  return nb::cast(nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>>(out, 1, shape, owner));
+}
+
+static nb::object py_census_sgm(CArray<const uint8_t, nb::ndim<2>> left, CArray<const uint8_t, nb::ndim<2>> right,
+                                int dmin, int nd, int p1, int p2, int uniqueness, int max_diff) {
+  if (left.shape(0) != right.shape(0) || left.shape(1) != right.shape(1))
+    throw std::invalid_argument("census_sgm: images differ in size");
+  if (nd < 1 || nd > 512) throw std::invalid_argument("census_sgm: nd must be in 1..512");
+  const int h = (int)left.shape(0), w = (int)left.shape(1);
+  const size_t cells = (size_t)w * h;
+  int16_t* out = new int16_t[cells > 0 ? cells : 1];
+  {
+    nb::gil_scoped_release release;
+    topolux::census_sgm(left.data(), right.data(), w, h, dmin, nd, p1, p2, uniqueness, max_diff, out);
+  }
+  nb::capsule owner(out, [](void* p) noexcept { delete[] static_cast<int16_t*>(p); });
+  size_t shape[2] = {(size_t)h, (size_t)w};
+  return nb::cast(nb::ndarray<nb::numpy, int16_t, nb::ndim<2>>(out, 2, shape, owner));
+}
+
 static void check_rings(const CArray<const double, nb::shape<-1, 2>>& xy,
                         const CArray<const int64_t, nb::ndim<1>>& ro) {
   if (ro.shape(0) < 1) throw std::invalid_argument("ring_offsets needs at least one entry");
@@ -675,6 +708,10 @@ NB_MODULE(_core, m) {
   m.def("ortho_accumulate_f32", &ortho_accumulate_impl<float>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0, "motion"_a = nb::none(), "readout"_a = 0.0);
+  m.def("octree_levels", &py_octree_levels, "cells"_a, "max_depth"_a,
+        "COPC octree level of each point (cells in claim order, finest grid of 128 * 2^max_depth).");
+  m.def("census_sgm", &py_census_sgm, "left"_a, "right"_a, "dmin"_a, "nd"_a, "p1"_a, "p2"_a, "uniqueness"_a,
+        "max_diff"_a);
   m.def("segment_planes", &py_segment_planes, "xyz"_a, "radius"_a, "max_angle"_a, "max_dist"_a, "min_points"_a);
   m.def("voxel_features", &py_voxel_features, "keys"_a, "bits"_a, "cnt"_a, "s1"_a, "s2"_a, "sv"_a, "feat"_a,
         "normal"_a, "mv"_a);

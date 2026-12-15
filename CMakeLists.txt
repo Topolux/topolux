@@ -29,7 +29,9 @@ if(TOPOLUX_BUILD_CORE)
     cpp/bindings/module.cpp
     cpp/ba/ba.cpp
     cpp/cloud/features.cpp
+    cpp/cloud/octree.cpp
     cpp/cloud/planes.cpp
+    cpp/dense/census_sgm.cpp
     cpp/dense/fusion.cpp
     cpp/dsm/morph.cpp
     cpp/dsm/rasterize.cpp

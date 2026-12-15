@@ -20,6 +20,7 @@
 - [Building extraction](extract.md): building candidates from the height models, classes and facade points: footprints on the walls, roof planes, LOD2 solids, accept or reject, CityJSON, OBJ and 3D DXF.
 - [Point classification](classification.md): ground, vegetation, buildings and noise in the dense cloud.
 - [Gaussian splatting](splat.md): photorealistic 3D models with gsplat on a CUDA GPU.
+- [Large data](large-data.md): memory limit, large blocks in parts in one run, census SGM on the GPU, COPC and LAZ point clouds, measured memory.
 - [Large projects in parts](distributed.md): split into submodels, run them in parallel or on several machines, merge.
 - [Python API](python-api.md): projects, background jobs, progress events.
 - [Plugins](plugins.md): new stages, engines and file readers.

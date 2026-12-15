@@ -135,6 +135,29 @@ def test_merged_cloud_has_no_doubles(split_survey):
     boxes = [Box(*e["core"]) for e in meta["submodels"]]
     hits = sum(b.contains(xyz[:, 0], xyz[:, 1]).astype(int) for b in boxes)
     assert (hits == 1).all()
+    from topolux.io.laz import read_laz
+
+    copc, _ = read_laz(metrics["cloud"]["copc"])
+    assert len(copc) == len(xyz) and np.allclose(np.sort(copc[:, 2]), np.sort(xyz[:, 2]), atol=1e-6)
+
+
+def test_merged_cloud_too_large_for_copc_becomes_laz(tmp_path):
+    from topolux.distributed.merge import _merge_clouds
+    from topolux.io.laz import read_laz
+    from topolux.io.pointcloud import read_las, write_las
+
+    rng = np.random.default_rng(0)
+    parts = []
+    for i in range(3):
+        xyz = np.column_stack([rng.uniform(i * 10, i * 10 + 12, 500), rng.uniform(0, 10, 500), rng.normal(0, 1, 500)])
+        write_las(tmp_path / f"p{i}.las", xyz, rng.integers(0, 255, (500, 3)), offset=(400000, 4400000, 50))
+        parts.append((tmp_path / f"p{i}.las", Box(400000 + i * 10, 4400000, 400000 + i * 10 + 10, 4400010)))
+    info = _merge_clouds(parts, tmp_path / "cloud.las", None, ["copc"], memory=1000)
+    assert info["copc_skipped"] == "memory" and "copc" not in info
+    xyz, _ = read_las(tmp_path / "cloud.las")
+    laz, _ = read_laz(info["laz"])
+    assert len(xyz) == info["points"] == len(laz)
+    assert np.allclose(np.sort(laz[:, 0]), np.sort(xyz[:, 0]))
 
 
 def test_split_refuses_to_overwrite(split_survey):

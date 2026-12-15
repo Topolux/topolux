@@ -1001,4 +1001,28 @@ TR: dict[str, str] = {
         ),
     "Mark the control points": "Kontrol noktalarını işaretleyin",
     "Aligned; waiting for the control point marks": "Hizalandı; kontrol noktası işaretleri bekleniyor",
+    # large blocks in parts, memory, point cloud files (1.20.0)
+    "Cloud files": "Bulut dosyaları",
+    "COPC and LAZ copies of the point clouds": "Nokta bulutlarının COPC ve LAZ kopyaları",
+    "Split into parts": "Parçalara bölme",
+    "The block needs more memory than allowed: cut it into overlapping parts":
+        "Blok izin verilenden fazla bellek istiyor: örtüşen parçalara bölünür",
+    "Process the parts": "Parçaları işleme",
+    "Every part from alignment to the products, one after another":
+        "Her parça, hizalamadan ürünlere kadar, sırayla işlenir",
+    "Merge": "Birleştirme",
+    "One DSM, DTM, orthomosaic and point cloud from all parts":
+        "Tüm parçalardan tek DSM, DTM, ortofoto ve nokta bulutu",
+    "Part {k} of {n}": "Parça {k}/{n}",
+    "The block needs about {e} GB of memory, {b} GB are allowed: it is processed in parts of about {n} photos.":
+        "Blok yaklaşık {e} GB bellek istiyor, izin verilen {b} GB: yaklaşık {n} fotoğraflık parçalar halinde "
+        "işleniyor.",
+    "Memory limit (GB, 0 = 75 % of the RAM)": "Bellek sınırı (GB, 0 = belleğin %75'i)",
+    "Large blocks in parts": "Büyük blokları parçalara böl",
+    "Photos per part (0 = from the memory)": "Parça başına fotoğraf (0 = bellekten)",
+    "Overlap of the parts (m)": "Parçaların örtüşmesi (m)",
+    "SGM matcher": "SGM eşleştirici",
+    "Cloud formats": "Bulut biçimleri",
+    "COPC points per node": "COPC düğüm başına nokta",
+    "Point cloud files": "Nokta bulutu dosyaları",
 }

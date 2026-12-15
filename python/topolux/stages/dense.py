@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from topolux.core.memory import config_budget
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage
 from topolux.core.registry import DENSE_BACKENDS, STAGES
@@ -150,5 +151,5 @@ def build_input(cfg, artifacts: dict, workdir: Path, threads: int, extra: dict |
     else:
         sim = Similarity.from_dict(acc["transform"])
     inp = DenseInput(recon, sim, image_root(cfg), Path(workdir), engine_model, threads,
-                     {"colmap": cfg.sfm.colmap, **(extra or {})})
+                     {"colmap": cfg.sfm.colmap, "memory_budget": config_budget(cfg), **(extra or {})})
     return inp, recon

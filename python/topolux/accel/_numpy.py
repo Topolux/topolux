@@ -865,3 +865,173 @@ def segment_planes(xyz, radius, max_angle, max_dist, min_points):
         labels[region] = len(planes)
         planes.append([nn[0], nn[1], nn[2], -float(nn @ cc)])
     return labels, np.asarray(planes, np.float64).reshape(-1, 4), normal, curv
+
+
+# --- census semi-global matching (twin of cpp/dense/sgm_kernels.cuh) ------------------------------------
+
+SGM_DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
+SGM_INVALID = -32768
+_SGM_BIG = 1 << 28
+
+
+def _popcount64(v: np.ndarray) -> np.ndarray:
+    v = v.astype(np.uint64, copy=True)
+    v -= (v >> np.uint64(1)) & np.uint64(0x5555555555555555)
+    v = (v & np.uint64(0x3333333333333333)) + ((v >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    v = (v + (v >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    return ((v * np.uint64(0x0101010101010101)) >> np.uint64(56)).astype(np.int32)
+
+
+def census(img: np.ndarray, rx: int = 4, ry: int = 3) -> np.ndarray:
+    """9 x 7 census codes (uint64): one bit per neighbour, set when it is darker than the centre."""
+    img = np.asarray(img, np.uint8)
+    h, w = img.shape
+    pad = np.pad(img, ((ry, ry), (rx, rx)), mode="edge")
+    out = np.zeros((h, w), np.uint64)
+    for dy in range(-ry, ry + 1):
+        for dx in range(-rx, rx + 1):
+            if dx == 0 and dy == 0:
+                continue
+            nb = pad[ry + dy:ry + dy + h, rx + dx:rx + dx + w]
+            out = (out << np.uint64(1)) | (nb < img).astype(np.uint64)
+    return out
+
+
+def sgm_costs(cl: np.ndarray, cr: np.ndarray, dmin: int, nd: int, box: int = 2) -> np.ndarray:
+    """(h, w, nd) census Hamming costs summed over a (2 box + 1) square window, border extended."""
+    h, w = cl.shape
+    c = np.full((h, w, nd), 64, np.int32)
+    x = np.arange(w)
+    for d in range(nd):
+        xr = x - dmin - d
+        ok = (xr >= 0) & (xr < w)
+        if ok.any():
+            c[:, ok, d] = _popcount64(cl[:, ok] ^ cr[:, xr[ok]])
+    if box:
+        p = np.pad(c, ((0, 0), (box, box), (0, 0)), mode="edge")
+        c = sum(p[:, k:k + w] for k in range(2 * box + 1))
+        p = np.pad(c, ((box, box), (0, 0), (0, 0)), mode="edge")
+        c = sum(p[k:k + h] for k in range(2 * box + 1))
+    return c.astype(np.int32)
+
+
+def _sgm_step(cost: np.ndarray, prev: np.ndarray, p1: int, p2: int) -> np.ndarray:
+    big = np.full(prev.shape[:-1] + (1,), _SGM_BIG, np.int64)
+    pv = prev.astype(np.int64)
+    left = np.concatenate([big, pv[..., :-1]], axis=-1)
+    right = np.concatenate([pv[..., 1:], big], axis=-1)
+    mp = pv.min(axis=-1, keepdims=True)
+    m = np.minimum(np.minimum(pv, left + p1), np.minimum(right + p1, mp + p2))
+    return (cost + m - mp).astype(np.int32)
+
+
+def sgm_direction(cost: np.ndarray, dx: int, dy: int, p1: int, p2: int) -> np.ndarray:
+    """Path costs L of one direction over the (h, w, nd) cost volume."""
+    h, w = cost.shape[:2]
+    L = np.empty_like(cost)
+    prev = None
+    if dy == 0:
+        for x in (range(w) if dx > 0 else range(w - 1, -1, -1)):
+            L[:, x] = cost[:, x] if prev is None else _sgm_step(cost[:, x], prev, p1, p2)
+            prev = L[:, x]
+        return L
+    for y in (range(h) if dy > 0 else range(h - 1, -1, -1)):
+        if prev is None:
+            L[y] = cost[y]
+        else:
+            cur = cost[y].copy()
+            if dx == 0:
+                cur = _sgm_step(cost[y], prev, p1, p2)
+            elif dx > 0:
+                cur[1:] = _sgm_step(cost[y, 1:], prev[:-1], p1, p2)
+            else:
+                cur[:-1] = _sgm_step(cost[y, :-1], prev[1:], p1, p2)
+            L[y] = cur
+        prev = L[y]
+    return L
+
+
+def sgm_wta(total: np.ndarray, dmin: int, uniqueness: int) -> tuple[np.ndarray, np.ndarray]:
+    """Left winners: (disparity in 1/16 pixel, whole-pixel disparity), SGM_INVALID where not unique."""
+    nd = total.shape[-1]
+    best = total.argmin(axis=-1)
+    bv = np.take_along_axis(total, best[..., None], axis=-1)[..., 0].astype(np.int64)
+    near = np.abs(np.arange(nd)[None, None, :] - best[..., None]) <= 1
+    second = np.where(near, _SGM_BIG, total).min(axis=-1).astype(np.int64)
+    ambiguous = (second < _SGM_BIG) & (second * (100 - uniqueness) < bv * 100)
+    disp = (dmin + best).astype(np.int64) * 16
+    inner = (best > 0) & (best < nd - 1)
+    sm = np.take_along_axis(total, np.clip(best - 1, 0, nd - 1)[..., None], axis=-1)[..., 0].astype(np.int64)
+    sp = np.take_along_axis(total, np.clip(best + 1, 0, nd - 1)[..., None], axis=-1)[..., 0].astype(np.int64)
+    den = np.maximum(sm + sp - 2 * bv, 1)
+    a = (sm - sp) * 16 + den
+    b = den * 2
+    frac = np.where(a >= 0, a // b, -((-a) // b))  # C division truncates toward zero
+    disp = np.where(inner, disp + frac, disp)
+    dint = (dmin + best).astype(np.int64)
+    return np.where(ambiguous, SGM_INVALID, disp), np.where(ambiguous, SGM_INVALID, dint)
+
+
+def sgm_wta_right(total: np.ndarray, dmin: int) -> np.ndarray:
+    """Right winners along the diagonal of the summed volume (whole pixels)."""
+    h, w, nd = total.shape
+    rv = np.full((h, w, nd), _SGM_BIG, np.int64)
+    xr = np.arange(w)
+    for d in range(nd):
+        x = xr + dmin + d
+        ok = (x >= 0) & (x < w)
+        rv[:, ok, d] = total[:, x[ok], d]
+    rbest = rv.argmin(axis=-1)
+    rmin = np.take_along_axis(rv, rbest[..., None], axis=-1)[..., 0]
+    return np.where(rmin >= _SGM_BIG, SGM_INVALID, dmin + rbest)
+
+
+def sgm_lr(disp: np.ndarray, dint: np.ndarray, dright: np.ndarray, max_diff: int) -> np.ndarray:
+    """Left-right check: clears disparities whose right pixel points back elsewhere."""
+    h, w = disp.shape
+    valid = disp != SGM_INVALID
+    xm = np.arange(w)[None, :] - dint
+    inside = (xm >= 0) & (xm < w)
+    rows = np.broadcast_to(np.arange(h)[:, None], (h, w))
+    dr = np.where(inside, dright[rows, np.clip(xm, 0, w - 1)], SGM_INVALID)
+    bad = valid & (~inside | (dr == SGM_INVALID) | (np.abs(dr - dint) > max_diff))
+    return np.where(bad, SGM_INVALID, disp)
+
+
+def census_sgm(left: np.ndarray, right: np.ndarray, dmin: int, nd: int, p1: int, p2: int, uniqueness: int,
+               max_diff: int) -> np.ndarray:
+    """Disparity in 1/16 pixel (int16, -32768 where invalid), same as the C++ and CUDA kernels."""
+    left = np.asarray(left, np.uint8)
+    right = np.asarray(right, np.uint8)
+    if left.shape != right.shape:
+        raise ValueError("census_sgm: images differ in size")
+    if not 1 <= nd <= 512:
+        raise ValueError("census_sgm: nd must be in 1..512")
+    if (25 * 64 + p2) * 8 > 65535 or p1 < 0 or p2 < 0:
+        raise ValueError("census_sgm: penalties too large for 16-bit sums")
+    cost = sgm_costs(census(left), census(right), int(dmin), int(nd))
+    total = np.zeros_like(cost)
+    for dx, dy in SGM_DIRECTIONS:
+        total += sgm_direction(cost, dx, dy, p1, p2)
+    disp, dint = sgm_wta(total, dmin, uniqueness)
+    return sgm_lr(disp, dint, sgm_wta_right(total, dmin), max_diff).astype(np.int16)
+
+
+def octree_levels(cells: np.ndarray, max_depth: int) -> np.ndarray:
+    """COPC octree level of each point; see :func:`topolux.accel.octree_levels`."""
+    if not 0 <= max_depth <= 14:
+        raise ValueError("octree_levels: max_depth must be in 0..14")
+    cells = np.asarray(cells, np.int64).reshape(-1, 3)
+    level = np.full(len(cells), max_depth, np.uint8)
+    left = np.arange(len(cells))
+    for lev in range(max_depth):
+        if not len(left):
+            break
+        c = cells[left] >> (max_depth - lev)
+        key = (c[:, 0] << 42) | (c[:, 1] << 21) | c[:, 2]
+        _, first = np.unique(key, return_index=True)  # first index = earliest point in claim order
+        level[left[first]] = lev
+        keep = np.ones(len(left), bool)
+        keep[first] = False
+        left = left[keep]
+    return level

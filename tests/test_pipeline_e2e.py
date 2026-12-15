@@ -150,6 +150,19 @@ def test_dtm_on_bare_ground(survey):
     assert (cls == 2).mean() > 0.95
 
 
+def test_copc_copies_of_the_clouds(survey):
+    from topolux.io.laz import read_laz
+
+    root, scene, project, ctx = survey
+    assert "dense_las" in ctx.artifacts and "ground_las" in ctx.artifacts
+    for src, name in (("dense_las", "dense_copc"), ("ground_las", "ground_copc")):
+        xyz, rgb, cls = read_las(ctx.artifacts[src], with_classification=True)
+        got, grgb, gcls = read_laz(ctx.artifacts[name], with_classification=True)
+        assert ctx.artifacts[name].name.endswith(".copc.laz") and len(got) == len(xyz)
+        assert np.allclose(np.sort(got[:, 2]), np.sort(xyz[:, 2]), atol=0.0011)
+        assert np.array_equal(np.bincount(gcls), np.bincount(cls))
+
+
 def test_tiled_ortho_matches_one_pass(survey):
     from topolux.core.model import Reconstruction
     from topolux.raster import tiles

@@ -8,6 +8,7 @@ from topolux.stages import (  # noqa: F401
     adjust,
     check,
     classify,
+    clouds,
     contours,
     control,
     dense,

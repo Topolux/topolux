@@ -216,3 +216,47 @@ def test_control_page_marks_points(qapp, tmp_path):
     assert cs.points["MTP1"].role == "mtp" and cs.tie_points == ["MTP1"]
     win.dirty = False
     win.close()
+
+
+def test_window_shows_a_run_in_parts(qapp, tmp_path):
+    """A run in parts replaces the step list with split, parts and merge, and names the part and its step."""
+    from topolux.core.events import Event
+    from topolux.gui import i18n
+    from topolux.gui.window import MainWindow
+
+    (tmp_path / "topolux.toml").write_text('[project]\nimages = "."\n')
+    win = MainWindow(tmp_path / "topolux.toml", check_colmap=False)
+    parts = {"images": 600, "image_size": [5472, 3648], "estimate_gb": 30.0, "budget_gb": 12.0, "per_part": 120,
+             "reason": "needs more memory than allowed"}
+    win._on_event(Event("run_start", None, 0.0, data={"stages": ["split", "submodels", "merge"], "parts": parts}))
+    assert list(win.process.rows) == ["split", "submodels", "merge"]
+    assert all(win.stage_state(s) == "pending" for s in ("split", "submodels", "merge"))
+    win._on_event(Event("stage_start", "split", 0.0))
+    win._on_event(Event("stage_done", "split", 1 / 3, data={"seconds": 2.0}))
+    win._on_event(Event("stage_start", "submodels", 1 / 3))
+    win._on_event(Event("stage_progress", "submodels", 0.25, "part 2 of 4: dense: pair 3 of 9",
+                        data={"part_stage": "dense", "part_message": "pair 3 of 9", "part": 2, "parts": 4}))
+    assert win.stage_state("split") == "done" and win.stage_state("submodels") == "running"
+    assert win.step_label.text() == "Process the parts: Part 2 of 4: Dense point cloud: pair 3 of 9"
+    i18n.set_language("tr")
+    try:
+        win._on_event(Event("stage_progress", "submodels", 0.3, "",
+                            data={"part_stage": "sfm", "part_message": "", "part": 3, "parts": 4}))
+        assert win.step_label.text() == "Parçaları işleme: Parça 3/4: Hizalama"
+    finally:
+        i18n.set_language("en")
+    win.dirty = False
+    win.close()
+
+
+def test_memory_settings_in_the_form():
+    by_key = {s.key: s for v in F.field_specs().values() for s in v}
+    assert by_key["compute.split"].choices == ("auto", "off")
+    assert by_key["compute.max_memory_gb"].label.startswith("Memory limit")
+    assert ("compute", "max_memory_gb") in F.BASIC
+    assert by_key["dense.sgm_matcher"].choices == ("auto", "opencv", "census")
+    fmt = by_key["cloud.formats"]
+    assert fmt.kind == "list" and fmt.choices == ("copc", "laz")
+    assert F.with_value(Config(), fmt.key, F.from_text(fmt, "copc, laz")).cloud.formats == ["copc", "laz"]
+    with pytest.raises(ValueError):
+        F.with_value(Config(), fmt.key, F.from_text(fmt, "e57"))
