@@ -1,6 +1,7 @@
 """End-to-end run on a synthetic survey with a fake SfM engine."""
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -404,7 +405,8 @@ def test_draw_on_the_project(survey, tmp_path, capsys):
     assert np.ptp(np.asarray(roof.parts[0])[:, 2]) > 0  # 3D polyline: each corner keeps its height
 
 
-def test_draw_page(survey, tmp_path_factory):
+def test_draw_page(survey, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))  # no display in CI
     qt = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtGui import QKeyEvent
