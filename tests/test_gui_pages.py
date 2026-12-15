@@ -346,7 +346,7 @@ def test_scan_phone_folder_and_mode(tmp_path):
     cfg = presets.with_mode(Config(), "closerange")
     assert cfg.mesh.backend == "poisson" and not cfg.dsm.enabled and cfg.video.scan
     back = presets.with_mode(cfg, "aerial")
-    assert back.dsm.enabled and back.mesh.backend == "dsm" and not back.video.scan
+    assert back.dsm.enabled and back.mesh.backend == "auto" and not back.video.scan
 
 
 def test_wizard_with_videos(qapp, tmp_path):

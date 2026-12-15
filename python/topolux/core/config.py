@@ -411,9 +411,11 @@ class OrthoSection(_Section):
 class MeshSection(_Section):
     # Surface mesh with a texture atlas from the original images.
     enabled: bool = True
-    # "dsm": 2.5D mesh of the DSM (fast, no overhangs); "poisson": full 3D screened Poisson
-    # surface of the dense cloud (walls, overhangs, objects); "colmap_poisson" is the old name
-    backend: str = "dsm"
+    # "auto": the DSM mesh for nadir flights, the Poisson surface when a fifth or more of the
+    # photos look obliquely (facades for drawing); "dsm": 2.5D mesh of the DSM (fast, no
+    # overhangs); "poisson": full 3D screened Poisson surface of the dense cloud (walls,
+    # overhangs, objects); "colmap_poisson" is the old name
+    backend: str = "auto"
     max_faces: int = 1_000_000  # the DSM mesh is thinned to stay below this
     texture: Literal["views", "none"] = "views"
     texture_scale: float = 0.5  # decode images at this scale for the atlas
@@ -643,7 +645,7 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "blend = 0.05   # 0 = hard seams",
         "",
         "[mesh]",
-        "backend = \"dsm\"   # or \"colmap_poisson\" for a full 3D surface",
+        "backend = \"auto\"   # DSM mesh for nadir flights, full 3D (\"poisson\") with oblique photos",
         "max_faces = 1000000",
         "texture = \"views\"   # or \"none\"",
         "",

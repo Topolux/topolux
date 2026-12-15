@@ -31,7 +31,7 @@ def test_closerange_defaults_and_dump(tmp_path):
     cfg = Config.model_validate({"project": {"mode": "closerange"}})
     assert not cfg.dsm.enabled and not cfg.ortho.enabled and not cfg.dtm.enabled
     assert cfg.mesh.backend == "poisson" and cfg.sfm.pairing == "auto" and cfg.video.scan
-    assert Config().video.scan is False and Config().mesh.backend == "dsm"
+    assert Config().video.scan is False and Config().mesh.backend == "auto"
     # the user's own keys win over the mode defaults
     cfg2 = Config.model_validate({"project": {"mode": "closerange"}, "dsm": {"enabled": True}})
     assert cfg2.dsm.enabled and not cfg2.ortho.enabled

@@ -21,7 +21,7 @@ from topolux.core.config import Config
 PLUGIN_FIELDS = {
     ("sfm", "backend"): ("SFM_BACKENDS", ()),
     ("dense", "backend"): ("DENSE_BACKENDS", ("auto",)),
-    ("mesh", "backend"): ("MESH_BACKENDS", ()),
+    ("mesh", "backend"): ("MESH_BACKENDS", ("auto",)),
     ("gnss", "solver"): ("GNSS_SOLVERS", ()),
     ("splat", "backend"): ("SPLAT_BACKENDS", ()),
 }

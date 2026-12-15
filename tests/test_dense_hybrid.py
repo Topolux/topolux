@@ -143,3 +143,14 @@ def test_auto_picks_hybrid_for_mixed_blocks(monkeypatch):
     assert stage.pick_backend("auto", "colmap", model, mixed_block(4), "balanced") == "sgm"  # 94 % nadir
     monkeypatch.setattr(stage, "colmap_runner", lambda *a, **k: Gpu(False))
     assert stage.pick_backend("auto", "colmap", model, rec, "balanced") == "sgm"
+
+
+def test_auto_mesh_is_3d_for_oblique_blocks():
+    from topolux.stages.mesh import pick_mesh_backend
+
+    assert pick_mesh_backend("auto", mixed_block(), True, True) == "poisson"
+    assert pick_mesh_backend("auto", mixed_block(10), True, True) == "dsm"  # 14 % oblique: a nadir flight
+    assert pick_mesh_backend("auto", mixed_block(0), True, True) == "dsm"
+    assert pick_mesh_backend("auto", mixed_block(0), True, False) == "poisson"  # no DSM: the cloud
+    assert pick_mesh_backend("auto", mixed_block(), False, True) == "dsm"  # no dense cloud
+    assert pick_mesh_backend("dsm", mixed_block(), True, True) == "dsm"

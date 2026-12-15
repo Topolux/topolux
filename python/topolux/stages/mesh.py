@@ -19,11 +19,32 @@ from topolux.stages._util import image_root
 
 log = logging.getLogger(__name__)
 
+OBLIQUE_SHARE = 0.2  # share of tilted photos from which ``auto`` meshes the dense cloud in 3D
+
+
+def pick_mesh_backend(name: str, recon: Reconstruction, have_cloud: bool, have_dsm: bool) -> str:
+    """Mesh engine for ``backend = "auto"``.
+
+    Nadir flights get the 2.5D mesh of the DSM. Blocks where a fifth or more
+    of the photos look obliquely (oblique heads, mixed nadir and oblique
+    flights) get the full 3D Poisson surface of the dense cloud, so walls and
+    eaves can be drawn on the textured mesh.
+    """
+    if name != "auto":
+        return name
+    from topolux.dense.sgm import nadir_share
+
+    share = nadir_share(recon)
+    oblique = recon.frame.is_georeferenced and recon.registered_ids and 1.0 - share >= OBLIQUE_SHARE
+    if have_cloud and (oblique or not have_dsm):
+        return "poisson"
+    return "dsm"
+
 
 @STAGES.register("mesh")
 class MeshStage(BaseStage):
     name = "mesh"
-    version = "2"
+    version = "3"
     requires = ("oriented",)
     optional_requires = ("dsm_grid", "dense_cloud")
     provides = ("mesh", "mesh_ply")
@@ -31,6 +52,8 @@ class MeshStage(BaseStage):
 
     def enabled(self, cfg) -> bool:
         # the DSM mesh needs the DSM; Poisson meshes the dense cloud alone (close-range projects)
+        if cfg.mesh.backend == "auto":
+            return cfg.mesh.enabled and (cfg.dsm.enabled or cfg.dense.enabled)
         return cfg.mesh.enabled and (cfg.dsm.enabled or cfg.mesh.backend != "dsm")
 
     def run(self, ctx):
@@ -42,14 +65,15 @@ class MeshStage(BaseStage):
             dsm, spec = tiles.open_grid(ctx.artifact("dsm_grid"))
         out = ctx.stage_dir(self.name)
         cloud = colors = None
-        if m.backend != "dsm" and ctx.has("dense_cloud"):
+        backend = pick_mesh_backend(m.backend, recon, ctx.has("dense_cloud"), dsm is not None)
+        if backend != "dsm" and ctx.has("dense_cloud"):
             xyz, colors, _ = read_cloud(ctx.artifact("dense_cloud"))
             cloud = np.asarray(xyz, np.float64)
-        engine = MESH_BACKENDS.get(m.backend)
+        engine = MESH_BACKENDS.get(backend)
         engine = engine() if isinstance(engine, type) else engine
         centers = np.array([recon.poses[i].center for i in recon.registered_ids], np.float64).reshape(-1, 3)
         inp = MeshInput(dsm, spec, out, cloud, colors, ctx.threads, {"colmap": cfg.sfm.colmap, "centers": centers})
-        ctx.progress(0.0, f"meshing ({m.backend})")
+        ctx.progress(0.0, f"meshing ({backend})")
         mesh = engine.run(inp, m)
         log.info("mesh: %d vertices, %d faces", mesh.n_vertices, mesh.n_faces)
         off = tuple(float(x) for x in recon.frame.offset)
@@ -63,7 +87,7 @@ class MeshStage(BaseStage):
         comments = [f"crs {recon.frame.crs}", "offset " + " ".join(map(repr, off))]
         ply = write_ply(out / "mesh.ply", mesh, comments=comments)
         ctx.metrics[self.name] = {
-            "backend": m.backend, "vertices": mesh.n_vertices, "faces": mesh.n_faces, "area_m2": mesh.area(),
+            "backend": backend, "vertices": mesh.n_vertices, "faces": mesh.n_faces, "area_m2": mesh.area(),
             **({k: v for k, v in texture.info.items() if k != "faces"} if texture else {}),
         }
         return {"mesh": obj, "mesh_ply": ply}
