@@ -16,6 +16,7 @@
 
 #include "../ba/ba.hpp"
 #include "../cloud/features.hpp"
+#include "../cloud/planes.hpp"
 #include "../dense/fusion.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
@@ -594,6 +595,21 @@ static nb::tuple py_contour_lines(CArray<const float, nb::ndim<2>> grid, CArray<
                         to_numpy<int64_t, 1>(std::move(offsets)), to_numpy<double, 2>(std::move(xy)));
 }
 
+static nb::tuple py_segment_planes(CArray<const double, nb::shape<-1, 3>> xyz, double radius, double max_angle,
+                                   double max_dist, int64_t min_points) {
+  if (radius <= 0) throw std::invalid_argument("segment_planes: radius must be positive");
+  const int64_t n = (int64_t)xyz.shape(0);
+  std::vector<int32_t> labels(n);
+  std::vector<double> normal(3 * n), curvature(n), planes;
+  {
+    nb::gil_scoped_release release;
+    topolux::segment_planes(xyz.data(), n, radius, max_angle, max_dist, min_points, labels.data(), planes,
+                            normal.data(), curvature.data());
+  }
+  return nb::make_tuple(to_numpy<int32_t, 1>(std::move(labels)), to_numpy<double, 4>(std::move(planes)),
+                        to_numpy<double, 3>(std::move(normal)), to_numpy<double, 1>(std::move(curvature)));
+}
+
 static void check_rings(const CArray<const double, nb::shape<-1, 2>>& xy,
                         const CArray<const int64_t, nb::ndim<1>>& ro) {
   if (ro.shape(0) < 1) throw std::invalid_argument("ring_offsets needs at least one entry");
@@ -659,6 +675,7 @@ NB_MODULE(_core, m) {
   m.def("ortho_accumulate_f32", &ortho_accumulate_impl<float>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0, "motion"_a = nb::none(), "readout"_a = 0.0);
+  m.def("segment_planes", &py_segment_planes, "xyz"_a, "radius"_a, "max_angle"_a, "max_dist"_a, "min_points"_a);
   m.def("voxel_features", &py_voxel_features, "keys"_a, "bits"_a, "cnt"_a, "s1"_a, "s2"_a, "sv"_a, "feat"_a,
         "normal"_a, "mv"_a);
   m.def("face_views", &py_face_views, "V"_a, "F"_a, "brown"_a, "R"_a, "t"_a, "width"_a, "height"_a, "score"_a,

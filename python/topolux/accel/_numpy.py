@@ -716,3 +716,152 @@ def render_mesh(V, F, uv, page, pages, face_rgb, cam, R, f, cx, cy, near_z, back
                 col = np.broadcast_to(flat * shade, (len(z), 3))
             rgb[yy, xx] = np.clip(np.round(col), 0, 255).astype(np.uint8)
     return rgb, depth, face
+
+
+# ---------------------------------------------------------------------------
+# plane segmentation (twin of cpp/cloud/planes.cpp)
+
+
+def _canonical(v: np.ndarray) -> np.ndarray:
+    """Normals with z >= 0 (then y >= 0, then x >= 0 where the earlier ones are zero)."""
+    v = np.array(v, np.float64, copy=True).reshape(-1, 3)
+    eps = 1e-12
+    flip = (v[:, 2] < -eps) | ((np.abs(v[:, 2]) <= eps) & ((v[:, 1] < -eps) | ((np.abs(v[:, 1]) <= eps)
+                                                                            & (v[:, 0] < 0))))
+    v[flip] *= -1
+    return v
+
+
+def radius_neighbours(xyz, radius):
+    """CSR ``(offsets, index)`` of the points within ``radius`` of every point, in the kernel's order."""
+    xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
+    n = len(xyz)
+    if n == 0:
+        return np.zeros(1, np.int64), np.zeros(0, np.int64)
+    c = np.floor(xyz / radius).astype(np.int64)
+    lo = c.min(axis=0)
+    ny = int(c[:, 1].max() - lo[1] + 3)
+    nz = int(c[:, 2].max() - lo[2] + 3)
+    key = ((c[:, 0] - lo[0] + 1) * ny + (c[:, 1] - lo[1] + 1)) * nz + (c[:, 2] - lo[2] + 1)
+    order = np.argsort(key, kind="stable")
+    sk = key[order]
+    r2 = radius * radius
+    parts_i, parts_j, parts_o = [], [], []
+    o = 0
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                k = key + (dx * ny + dy) * nz + dz
+                a = np.searchsorted(sk, k, "left")
+                cnt = np.searchsorted(sk, k, "right") - a
+                tot = int(cnt.sum())
+                if tot:
+                    i = np.repeat(np.arange(n), cnt)
+                    pos = np.repeat(a, cnt) + (np.arange(tot) - np.repeat(np.cumsum(cnt) - cnt, cnt))
+                    j = order[pos]
+                    e = xyz[j] - xyz[i]
+                    keep = e[:, 0] * e[:, 0] + e[:, 1] * e[:, 1] + e[:, 2] * e[:, 2] <= r2
+                    parts_i.append(i[keep])
+                    parts_j.append(j[keep])
+                    parts_o.append(np.full(int(keep.sum()), o, np.int64))
+                o += 1
+    ii, jj, oo = np.concatenate(parts_i), np.concatenate(parts_j), np.concatenate(parts_o)
+    srt = np.lexsort((jj, oo, ii))
+    offsets = np.zeros(n + 1, np.int64)
+    offsets[1:] = np.cumsum(np.bincount(ii, minlength=n))
+    return offsets, jj[srt]
+
+
+def point_normals(xyz, offsets, index):
+    """Normal (canonical sign) and curvature of every point from its neighbours."""
+    xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
+    n = len(xyz)
+    normal = np.zeros((n, 3))
+    curv = np.ones(n)
+    m = np.diff(offsets)
+    ok = m >= 3
+    if not ok.any() or len(index) == 0:
+        return normal, curv
+    owner = np.repeat(np.arange(n), m)
+    P = xyz[index]
+    sums = np.zeros((n, 3))
+    np.add.at(sums, owner, P)
+    c = sums / np.maximum(m, 1)[:, None]
+    E = P - c[owner]
+    A = np.zeros((n, 3, 3))
+    np.add.at(A, owner, E[:, :, None] * E[:, None, :])
+    A /= np.maximum(m, 1)[:, None, None]
+    w, V = np.linalg.eigh(A[ok])
+    normal[ok] = _canonical(V[:, :, 0])
+    s = w.sum(axis=1)
+    curv[ok] = np.where(s > 0, np.maximum(w[:, 0], 0) / np.where(s > 0, s, 1), 1.0)
+    return normal, curv
+
+
+def _fit(cnt, s1, s2):
+    c = s1 / cnt
+    A = np.array([[s2[0] / cnt - c[0] * c[0], s2[1] / cnt - c[0] * c[1], s2[2] / cnt - c[0] * c[2]],
+                  [0.0, s2[3] / cnt - c[1] * c[1], s2[4] / cnt - c[1] * c[2]],
+                  [0.0, 0.0, s2[5] / cnt - c[2] * c[2]]])
+    A[1, 0], A[2, 0], A[2, 1] = A[0, 1], A[0, 2], A[1, 2]
+    _, V = np.linalg.eigh(A)
+    return c, _canonical(V[:, 0])[0]
+
+
+def segment_planes(xyz, radius, max_angle, max_dist, min_points):
+    """Region growing plane segmentation; see :func:`topolux.accel.segment_planes`."""
+    xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
+    n = len(xyz)
+    labels = np.full(n, -1, np.int32)
+    offsets, index = radius_neighbours(xyz, radius)
+    normal, curv = point_normals(xyz, offsets, index)
+    valid = (np.diff(offsets) >= 3) & np.any(normal != 0, axis=1)
+    rank = np.floor(curv * 1e9 + 0.5).astype(np.int64)
+    order = np.argsort(rank, kind="stable")
+    cos_max = np.cos(max_angle)
+    visited = np.zeros(n, bool)
+    planes = []
+    pts, nrm, off, idx = xyz.tolist(), normal.tolist(), offsets.tolist(), index.tolist()
+    vld = valid.tolist()
+    for s in order.tolist():
+        if visited[s] or not vld[s]:
+            continue
+        visited[s] = True
+        region = [s]
+        p = pts[s]
+        cnt = 1.0
+        s1 = np.array(p, np.float64)
+        s2 = np.array([p[0] * p[0], p[0] * p[1], p[0] * p[2], p[1] * p[1], p[1] * p[2], p[2] * p[2]])
+        c = list(p)
+        pn = nrm[s]
+        refit = 8
+        q = 0
+        while q < len(region):
+            i = region[q]
+            q += 1
+            for k in range(off[i], off[i + 1]):
+                j = idx[k]
+                if visited[j] or not vld[j]:
+                    continue
+                nj = nrm[j]
+                if abs(nj[0] * pn[0] + nj[1] * pn[1] + nj[2] * pn[2]) < cos_max:
+                    continue
+                pj = pts[j]
+                if abs((pj[0] - c[0]) * pn[0] + (pj[1] - c[1]) * pn[1] + (pj[2] - c[2]) * pn[2]) > max_dist:
+                    continue
+                visited[j] = True
+                region.append(j)
+                cnt += 1.0
+                s1 += pj
+                s2 += (pj[0] * pj[0], pj[0] * pj[1], pj[0] * pj[2], pj[1] * pj[1], pj[1] * pj[2], pj[2] * pj[2])
+                if len(region) >= refit:
+                    cc, nn = _fit(cnt, s1, s2)
+                    c, pn = cc.tolist(), nn.tolist()
+                    refit *= 2
+        if len(region) < min_points:
+            visited[region[1:]] = False
+            continue
+        cc, nn = _fit(cnt, s1, s2)
+        labels[region] = len(planes)
+        planes.append([nn[0], nn[1], nn[2], -float(nn @ cc)])
+    return labels, np.asarray(planes, np.float64).reshape(-1, 4), normal, curv

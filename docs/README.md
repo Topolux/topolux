@@ -17,6 +17,7 @@
 - [Measuring](measure.md): coordinates, distances, areas, profiles, cross-sections with DXF and volumes, on the map, in the CLI and in Python.
 - [Vector digitizing](digitize.md): point, line and polygon layers with attributes and snapping, GeoPackage, Shapefile, DXF, index statistics per field and application maps.
 - [3D drawing](draw3d.md): points, lines and polygons on the textured mesh and the oblique photos with snapping, right angles, rectangles, shared walls and heights, cadastre layers for DXF and GeoPackage.
+- [Building extraction](extract.md): building candidates from the height models, classes and facade points: footprints on the walls, roof planes, LOD2 solids, accept or reject, CityJSON, OBJ and 3D DXF.
 - [Point classification](classification.md): ground, vegetation, buildings and noise in the dense cloud.
 - [Gaussian splatting](splat.md): photorealistic 3D models with gsplat on a CUDA GPU.
 - [Large projects in parts](distributed.md): split into submodels, run them in parallel or on several machines, merge.
