@@ -59,7 +59,8 @@ class PointSource:
 
     @classmethod
     def open(cls, path) -> PointSource:
-        """A PLY (binary or ASCII) or LAS 1.2 file; binary files are memory-mapped, not loaded."""
+        """A PLY (binary or ASCII), LAS or LAZ file; binary PLY and LAS files are memory-mapped, LAZ
+        files decompressed piece by piece, none loaded at once."""
         path = Path(path)
         with open(path, "rb") as fh:
             magic = fh.read(4)
@@ -67,7 +68,7 @@ class PointSource:
             return cls._open_las(path)
         if magic[:3] == b"ply":
             return cls._open_ply(path)
-        raise ValueError(f"{path}: not a PLY or LAS file")
+        raise ValueError(f"{path}: not a PLY, LAS or LAZ file")
 
     @classmethod
     def _open_ply(cls, path: Path) -> PointSource:
@@ -116,27 +117,57 @@ class PointSource:
 
     @classmethod
     def _open_las(cls, path: Path) -> PointSource:
-        with open(path, "rb") as fh:
-            head = fh.read(227)
-        vals = struct.unpack("<4sHHIHH8sBB32s32sHHHIIBHI5I3d3d6d", head)
-        start, fmt, rec_len, n = vals[14], vals[16], vals[17], vals[18]
-        scale, off = np.array(vals[24:27]), np.array(vals[27:30])
-        if fmt not in (2, 3):
-            raise ValueError(f"{path}: LAS point format {fmt} is not supported (2 or 3)")
-        rgb_at = 20 if fmt == 2 else 28
-        dt = np.dtype({"names": ["X", "Y", "Z", "classification", "red", "green", "blue"],
-                       "formats": ["<i4", "<i4", "<i4", "u1", "<u2", "<u2", "<u2"],
-                       "offsets": [0, 4, 8, 15, rgb_at, rgb_at + 2, rgb_at + 4], "itemsize": rec_len})
-        data = np.memmap(path, dtype=dt, mode="r", offset=start, shape=(n,))
+        h = las_header(path)
+        if h["compressed"]:
+            return cls._open_laz(path, h)
+        dt = las_dtype(h["format"], h["record_length"])
+        data = np.memmap(path, dtype=dt, mode="r", offset=h["start"], shape=(h["count"],))
+        scale, off, has_rgb = h["scale"], h["offset"], "red" in dt.names
 
         def read(a, b):
-            d = data[a:b]
-            xyz = np.stack([d["X"], d["Y"], d["Z"]], axis=1) * scale + off
-            rgb = (np.stack([d["red"], d["green"], d["blue"]], axis=1) // 257).astype(np.uint8)
-            return xyz, rgb
+            return _las_points(data[a:b], scale, off, has_rgb)
 
-        src = cls(n, read, True, path)
+        src = cls(h["count"], read, has_rgb, path)
         src.classes = lambda a, b: np.array(data[a:b]["classification"])
+        return src
+
+    @classmethod
+    def _open_laz(cls, path: Path, h: dict) -> PointSource:
+        """LAZ, decompressed piece by piece in file order (fast for reading in order, as the steps do)."""
+        from topolux.io.laz import _lazrs
+
+        lazrs = _lazrs()
+        dt = las_dtype(h["format"], h["record_length"])
+        scale, off, has_rgb = h["scale"], h["offset"], "red" in dt.names
+        state = {"fh": None, "dec": None, "pos": 0}
+
+        def restart():
+            if state["fh"] is not None:
+                state["fh"].close()
+            fh = open(path, "rb")
+            fh.seek(h["start"])
+            state.update(fh=fh, dec=lazrs.LasZipDecompressor(fh, h["laszip"]), pos=0)
+
+        def take(k):
+            buf = bytearray(k * h["record_length"])
+            view, step = memoryview(buf), 500_000 * h["record_length"]
+            for i in range(0, len(buf), step):
+                state["dec"].decompress_many(view[i:i + step])
+            state["pos"] += k
+            return np.frombuffer(bytes(buf), dt, count=k)
+
+        def records(a, b):
+            if state["dec"] is None or a < state["pos"]:
+                restart()
+            while state["pos"] < a:  # skip to ``a`` in pieces
+                take(min(a - state["pos"], 1_000_000))
+            return take(b - a)
+
+        def read(a, b):
+            return _las_points(records(a, b), scale, off, has_rgb)
+
+        src = cls(h["count"], read, has_rgb, path)
+        src.classes = lambda a, b: np.array(records(a, b)["classification"])
         return src
 
     # -- reading -----------------------------------------------------------
@@ -196,6 +227,58 @@ class PointSource:
                 lo = np.minimum(lo, xyz[ok].min(axis=0))
                 hi = np.maximum(hi, xyz[ok].max(axis=0))
         return lo, hi
+
+
+def las_header(path) -> dict:
+    """Header of a LAS or LAZ file (versions 1.0 to 1.4): where the points start, how many, their
+    format, scale and offset, and the LASzip record of a compressed file."""
+    with open(path, "rb") as fh:
+        head = fh.read(375)
+        if head[:4] != b"LASF":
+            raise ValueError(f"{path}: not a LAS file")
+        minor = head[25]
+        header_size, start, n_vlr = struct.unpack_from("<HII", head, 94)
+        fmt_byte, rec_len, count = struct.unpack_from("<BHI", head, 104)
+        scale = np.array(struct.unpack_from("<3d", head, 131))
+        off = np.array(struct.unpack_from("<3d", head, 155))
+        if minor >= 4 and len(head) >= 255:
+            count = struct.unpack_from("<Q", head, 247)[0] or count
+        laszip = None
+        if fmt_byte & 0x80 or fmt_byte & 0x40:
+            fh.seek(header_size)
+            for _ in range(n_vlr):
+                vh = fh.read(54)
+                user, record, length = vh[2:18].rstrip(b"\0"), *struct.unpack_from("<HH", vh, 18)
+                body = fh.read(length)
+                if user == b"laszip encoded" and record == 22204:
+                    laszip = body
+            if laszip is None:
+                raise ValueError(f"{path}: compressed points without a LASzip record")
+    return {"start": start, "count": int(count), "format": fmt_byte & 0x3F, "record_length": rec_len,
+            "scale": scale, "offset": off, "compressed": laszip is not None, "laszip": laszip}
+
+
+# byte where the colour of a point record starts, by point format (formats without colour are absent)
+_RGB_AT = {2: 20, 3: 28, 5: 28, 7: 30, 8: 30, 10: 30}
+
+
+def las_dtype(fmt: int, rec_len: int) -> np.dtype:
+    """Coordinates, class and colour of a LAS point record of format ``fmt`` (0 to 10)."""
+    if fmt > 10:
+        raise ValueError(f"LAS point format {fmt} is not supported")
+    names, formats, offsets = ["X", "Y", "Z", "classification"], ["<i4", "<i4", "<i4", "u1"], [0, 4, 8,
+                                                                                               16 if fmt >= 6 else 15]
+    if fmt in _RGB_AT:
+        names += ["red", "green", "blue"]
+        formats += ["<u2"] * 3
+        offsets += [_RGB_AT[fmt], _RGB_AT[fmt] + 2, _RGB_AT[fmt] + 4]
+    return np.dtype({"names": names, "formats": formats, "offsets": offsets, "itemsize": rec_len})
+
+
+def _las_points(d, scale, off, has_rgb):
+    xyz = np.stack([d["X"], d["Y"], d["Z"]], axis=1) * scale + off
+    rgb = (np.stack([d["red"], d["green"], d["blue"]], axis=1) // 257).astype(np.uint8) if has_rgb else None
+    return xyz, rgb
 
 
 class Buckets:
