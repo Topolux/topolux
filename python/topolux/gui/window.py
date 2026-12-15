@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 import topolux
 from topolux.gui import colmap_setup, i18n, icons, theme
 from topolux.gui.control_page import ControlPage
+from topolux.gui.draw_page import DrawPage
 from topolux.gui.i18n import duration, tr
 from topolux.gui.mapview import MapPage
 from topolux.gui.process import ProcessPage, stage_title
@@ -46,7 +47,8 @@ from topolux.gui.widgets import Chip, button, label
 
 PAGES = (("start", "Home", "home"), ("project", "Project", "project"), ("control", "Points", "target"),
          ("process", "Process", "timeline"),
-         ("map", "Map", "map"), ("view3d", "3D", "cube"), ("results", "Results", "report"))
+         ("map", "Map", "map"), ("view3d", "3D", "cube"), ("draw3d", "Draw 3D", "pen"),
+         ("results", "Results", "report"))
 
 
 class QueueHandler(logging.Handler):
@@ -198,11 +200,14 @@ class MainWindow(QMainWindow):
         self.map = MapPage()
         self.viewer = ViewerPage()
         self.viewer.measurement_saved.connect(lambda: self.map.panel.reload())
+        self.draw3d = DrawPage()
+        self.draw3d.drawings_changed.connect(lambda: self.map.digitize.reload())
         self.results = ReportPage()
         self.page_index = {}
         for key, w in (("start", self.start), ("project", self.project_page), ("control", self.control),
                        ("process", self.process),
-                       ("map", self.map), ("view3d", self.viewer), ("results", self.results)):
+                       ("map", self.map), ("view3d", self.viewer), ("draw3d", self.draw3d),
+                       ("results", self.results)):
             self.page_index[key] = self.pages.addWidget(w)
         rl.addWidget(self.pages, 1)
         h.addWidget(right, 1)
@@ -266,6 +271,8 @@ class MainWindow(QMainWindow):
             self.start.refresh()
         elif key == "view3d":
             self.viewer.ensure_loaded()
+        elif key == "draw3d":
+            self.draw3d.ensure_loaded()
         elif key == "control" and self.project is not None and self.control.cfg is not self.project.config:
             self._refresh_control()
 
@@ -593,6 +600,7 @@ class MainWindow(QMainWindow):
                 outs = {}
         self.map.set_outputs(outs, wd, self.project)
         self.viewer.set_outputs(outs, active=self.current_page() == "view3d", project=self.project)
+        self.draw3d.set_outputs(outs, active=self.current_page() == "draw3d", project=self.project)
         self.results.set_results(outs, wd, self.project)
         self._update_actions()
 
@@ -639,7 +647,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setVisible(has and not running)
         self.stop_btn.setVisible(running)
         self.run_btn.setText(tr("Process again") if report else tr("Start processing"))
-        for key in ("project", "control", "process", "map", "view3d", "results"):
+        for key in ("project", "control", "process", "map", "view3d", "draw3d", "results"):
             self.nav_buttons[key].setEnabled(has)
         self.process.run_btn.setEnabled(has and not running)
         self.process.rerun_btn.setEnabled(has and not running)

@@ -29,6 +29,11 @@ def test_sample_files(small):
     assert cfg.control.file is not None
     info = json.loads((tmp_path / "truth/info.json").read_text())
     assert info["images"] == 6
+    buildings = json.loads((tmp_path / "truth/buildings.json").read_text())
+    assert len(buildings) == info["buildings"]
+    roof = np.array(buildings[0]["roof"])
+    assert roof.shape == (4, 3) and np.ptp(roof[:, 2]) == 0
+    assert (roof[:, 2] > np.array(buildings[0]["base"])[:, 2]).all()
 
     meta = read_image_meta(tmp_path / "images" / s.names[0])
     assert meta.width == 360 and abs(meta.focal_px - 420.0) < 1.0

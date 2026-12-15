@@ -1,6 +1,7 @@
 """End-to-end run on a synthetic survey with a fake SfM engine."""
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -342,3 +343,126 @@ def test_vector_cli(survey, tmp_path, capsys):
     assert main(["vector", "delete", "Wells again", *c]) == 0
     assert "Wells again" not in project.vectors().names()
     assert main(["vector", "add", "Plot", a, *c]) == 1  # a polygon needs three vertices
+
+
+def test_draw_on_the_project(survey, tmp_path, capsys):
+    from topolux.cli import main
+    from topolux.vector import read_vector
+
+    root, scene, project, ctx = survey
+    rays = project.photo_rays()
+    ids = rays.recon.registered_ids
+    i = ids[len(ids) // 2]
+    cam = rays.camera(i)
+    pick = project.pick(i, cam.width / 2, cam.height / 2, snap_px=0)
+    x, y = pick.point[:2] - [E0, N0]
+    assert pick.kind == "surface" and pick.point[2] == pytest.approx(float(terrain(x, y)), abs=0.1)
+    views = project.views(pick.point)
+    assert len(views) >= 2 and all(w.visible for w in views)
+    mine = next(w for w in views if w.image_id == i)
+    assert mine.u == pytest.approx(cam.width / 2, abs=0.5) and mine.v == pytest.approx(cam.height / 2, abs=0.5)
+    assert project.mesh_index() is project.mesh_index()  # opened once
+    part = project.mesh_index((E0 + 8, N0 + 8, E0 + 20, N0 + 20))
+    assert 0 < part.n_faces < project.mesh_index().n_faces
+
+    assert "BINA" in project.add_cadastre_layers("tr") and project.add_cadastre_layers("tr") == []
+    rng = np.random.default_rng(0)
+    ring = np.array([[10, 10], [18, 10.2], [17.9, 16], [10.1, 15.8]]) + rng.normal(0, 0.05, (4, 2))
+    f = project.draw("BINA", np.c_[ring + [E0, N0], np.zeros(4)], {"kat": 2}, square=True, height="dtm")
+    v = f.parts[0]
+    for k in range(4):
+        a, b = v[k - 1, :2] - v[k, :2], v[(k + 1) % 4, :2] - v[k, :2]
+        assert abs(a @ b) / np.linalg.norm(a) / np.linalg.norm(b) < 1e-9
+    assert v[:, 2] == pytest.approx(terrain(v[:, 0] - E0, v[:, 1] - N0), abs=0.15)
+    assert project.vectors().layer("BINA").features[0].props["kat"] == 2
+
+    c = ["-c", str(root)]
+    name = rays.name(i)
+    capsys.readouterr()
+    assert main(["draw", "pick", name, str(cam.width / 2), str(cam.height / 2), "--snap-px", "0", *c]) == 0
+    assert f"{pick.point[0]:.3f}" in capsys.readouterr().out
+    xyz = ",".join(f"{t:.4f}" for t in pick.point)
+    assert main(["draw", "views", xyz, *c]) == 0
+    assert name in capsys.readouterr().out
+    assert main(["draw", "render", str(tmp_path / "m.png"), "--width", "160", "--height", "120", "--pitch", "80",
+                 *c]) == 0
+    assert (tmp_path / "m.png").exists()
+    clicks = [f"{name}:{u},{cam.height / 2}" for u in (cam.width * 0.3, cam.width * 0.7)]
+    assert main(["draw", "add", "YOL", "--px", clicks[0], "--px", clicks[1], "--snap-px", "0", "--attr", "ad=Cadde",
+                 *c]) == 0
+    road = project.vectors().layer("YOL").features[0]
+    assert road.has_z and road.props["ad"] == "Cadde" and len(road.coords) == 2
+    p1, p2 = f"{E0 + 20},{N0 + 5},0", f"{E0 + 26},{N0 + 5},0"
+    assert main(["draw", "rect", "PARSEL", p1, p2, "--width", "4", "--height", "dtm", *c]) == 0
+    parcel = project.vectors().layer("PARSEL").features[0].parts[0]
+    assert parcel[2, :2] == pytest.approx([E0 + 26, N0 + 9])
+    assert main(["draw", "template", "--lang", "en", *c]) == 0
+    assert "BUILDING" in project.vectors().names()
+    out = project.export_vectors(tmp_path / "cad.dxf", ["BINA", "YOL", "PARSEL"])
+    (dxf,) = read_vector(out)
+    assert {f.props["layer"] for f in dxf.features} == {"BINA", "YOL", "PARSEL"}
+    roof = next(f for f in dxf.features if f.props["layer"] == "BINA")
+    assert np.ptp(np.asarray(roof.parts[0])[:, 2]) > 0  # 3D polyline: each corner keeps its height
+
+
+def test_draw_page(survey, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))  # no display in CI
+    qt = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, str(tmp_path_factory.mktemp("qsettings")))
+    app = qt.QApplication.instance() or qt.QApplication([])
+    from topolux.gui import i18n, theme
+    from topolux.gui.draw_page import DrawPage
+
+    i18n.set_language("en")
+    theme.apply(app, "dark")
+    root, scene, project, ctx = survey
+    page = DrawPage()
+    page.resize(1100, 700)
+    page.show()
+    app.processEvents()
+    page.set_outputs(project.outputs(), active=True, project=project)
+    app.processEvents()
+    c = page.canvas
+    assert c.index is not None and c.index.n_faces > 1000 and page.rays is not None
+    c._render()
+    assert c.image is not None and not c.image.isNull()
+    page.add_template()
+    page.layer.setCurrentIndex(page.layer.findData("BUILDING"))
+    n0 = len(project.vectors().layer("BUILDING").features)
+    w, h = c.width(), c.height()
+    page._canvas_click(0.45 * w, 0.45 * h)
+    assert len(page.points) == 1 and page.photos.count() >= 2 and page.photo_name is not None
+    v = page._views[0]
+    page._photo_click(v.u + 40, v.v)  # the next corner placed in the best photo
+    assert len(page.points) == 2
+    page._canvas_click(0.55 * w, 0.6 * h)
+    page.square.setChecked(True)
+    page.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
+    lay = project.vectors().layer("BUILDING")
+    assert len(lay.features) == n0 + 1 and lay.features[-1].has_z and not page.points
+    assert any(len(o[0]) >= 3 for o in c.overlays)
+    # rectangle: an edge and a point on the other side
+    page.tool.setCurrentIndex(page.tool.findData("rect"))
+    for x, y in ((0.4, 0.4), (0.6, 0.4), (0.6, 0.55)):
+        page._canvas_click(x * w, y * h)
+    assert len(project.vectors().layer("BUILDING").features) == n0 + 2
+    # undo and cancel
+    page._canvas_click(0.5 * w, 0.5 * h)
+    page.undo()
+    assert not page.points
+    page._canvas_click(0.5 * w, 0.5 * h)
+    page.cancel()
+    assert not page.points and not page.undo_btn.isEnabled()
+    # orbit and zoom keep the view usable
+    yaw = c.view.yaw
+    c.view.orbit(30, -10)
+    c.view.zoom(0.7)
+    c._render()
+    assert c.view.yaw != yaw and c.image is not None
+    page.region.setCurrentIndex(page.region.findData("view"))
+    page.load_mesh()
+    assert page.canvas.index.n_faces > 0
+    page.close()

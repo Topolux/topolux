@@ -567,3 +567,152 @@ def points_in_polygon(points, xy, ring_offsets):
         sub = np.nonzero(hit)[0]
         inside[sub[x[hit] < xi]] ^= True
     return inside.astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# 3D drawing: ray casting and rendering of a mesh (reference versions)
+
+
+class MeshRays:
+    """Brute force twin of the compiled ``MeshBvh``: every ray is tested against every face."""
+
+    def __init__(self, V, F):
+        self.V = np.asarray(V, np.float64).reshape(-1, 3)
+        self.F = np.asarray(F, np.int64).reshape(-1, 3)
+        if len(self.F) and (self.F.min() < 0 or self.F.max() >= len(self.V)):
+            raise ValueError("MeshBvh: face index out of range")
+        self.A, self.B, self.C = (self.V[self.F[:, k]] for k in range(3))
+        tri = np.stack([self.A, self.B, self.C], axis=1)
+        self.lo, self.hi = tri.min(axis=1), tri.max(axis=1)
+
+    @property
+    def n_faces(self) -> int:
+        return len(self.F)
+
+    def intersect(self, origins, directions, tmin, tmax):
+        O = np.asarray(origins, np.float64).reshape(-1, 3)  # noqa: E741
+        D = np.asarray(directions, np.float64).reshape(-1, 3)
+        n = len(O)
+        t = np.full(n, np.nan)
+        face = np.full(n, -1, np.int64)
+        uv = np.full((n, 2), np.nan)
+        if not len(self.F):
+            return t, face, uv
+        e1, e2 = self.B - self.A, self.C - self.A
+        scale = np.sqrt(np.einsum("ij,ij->i", e1, e1) * np.einsum("ij,ij->i", e2, e2))
+        for i in range(n):
+            o, d = O[i], D[i]
+            p = np.cross(d, e2)
+            det = np.einsum("ij,ij->i", e1, p)
+            ok = np.abs(det) > 1e-14 * scale
+            with np.errstate(divide="ignore", invalid="ignore"):
+                inv = 1.0 / det
+                tv = o - self.A
+                u = np.einsum("ij,ij->i", tv, p) * inv
+                q = np.cross(tv, e1)
+                v = (q @ d) * inv
+                s = np.einsum("ij,ij->i", e2, q) * inv
+            ok &= (u >= 0) & (u <= 1) & (v >= 0) & (u + v <= 1) & (s > tmin) & (s < tmax)
+            if ok.any():
+                k = np.nonzero(ok)[0]
+                j = k[np.argmin(s[k])]
+                t[i], face[i], uv[i] = s[j], j, (u[j], v[j])
+        return t, face, uv
+
+    def faces_near(self, point, radius):
+        p = np.asarray(point, np.float64).reshape(3)
+        near = np.all((p >= self.lo - radius) & (p <= self.hi + radius), axis=1)
+        return np.nonzero(near)[0].astype(np.int64)
+
+
+def _sample_page(img: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    h, w = img.shape[:2]
+    x = np.clip(u * w - 0.5, 0, w - 1)
+    y = np.clip((1.0 - v) * h - 0.5, 0, h - 1)
+    x0, y0 = x.astype(np.int64), y.astype(np.int64)
+    x1, y1 = np.minimum(x0 + 1, w - 1), np.minimum(y0 + 1, h - 1)
+    fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+    im = img.astype(np.float64)
+    return (im[y0, x0] * (1 - fx) + im[y0, x1] * fx) * (1 - fy) + (im[y1, x0] * (1 - fx) + im[y1, x1] * fx) * fy
+
+
+def _clip_near(c: np.ndarray, near: float) -> np.ndarray:
+    """Corners (n, 5: x, y, z, u, v) of a triangle clipped to z >= near."""
+    out = []
+    for i in range(3):
+        a, b = c[i], c[(i + 1) % 3]
+        if a[2] >= near:
+            out.append(a)
+        if (a[2] >= near) != (b[2] >= near):
+            out.append(a + (near - a[2]) / (b[2] - a[2]) * (b - a))
+    return np.array(out).reshape(-1, 5)
+
+
+def render_mesh(V, F, uv, page, pages, face_rgb, cam, R, f, cx, cy, near_z, background, width, height):
+    """Twin of the compiled ``render_mesh``: one face at a time, same rules (pixel centres at i + 0.5)."""
+    V = np.asarray(V, np.float64)
+    F = np.asarray(F, np.int64)
+    R = np.asarray(R, np.float64).reshape(3, 3)
+    W, H = int(width), int(height)
+    rgb = np.empty((H, W, 3), np.uint8)
+    rgb[:] = np.asarray(background, np.uint8)
+    depth = np.full((H, W), np.inf, np.float32)
+    face = np.full((H, W), -1, np.int32)
+    cams = (V - np.asarray(cam, np.float64)) @ R.T
+    for fi in range(len(F)):
+        c = np.zeros((3, 5))
+        c[:, :3] = cams[F[fi]]
+        if uv is not None:
+            c[:, 3:] = uv[fi]
+        poly = _clip_near(c, near_z)
+        textured = uv is not None and page is not None and 0 <= page[fi] < len(pages)
+        flat = np.array([200.0, 200.0, 200.0]) if face_rgb is None else np.asarray(face_rgb[fi], np.float64)
+        shade = 1.0
+        if not textured:
+            A, B, C = V[F[fi]]
+            n = np.cross(B - A, C - A)
+            ln = np.linalg.norm(n)
+            shade = 0.45 + 0.55 * (abs(n @ R[2]) / ln if ln > 0 else 1.0)
+        for s in range(len(poly) - 2):
+            q = poly[[0, s + 1, s + 2]]
+            iz = 1.0 / q[:, 2]
+            sx = f * q[:, 0] * iz + cx
+            sy = f * q[:, 1] * iz + cy
+            area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])
+            if abs(area) < 1e-12:
+                continue
+            c0 = max(0, int(np.ceil(sx.min() - 0.5)))
+            c1 = min(W - 1, int(np.floor(sx.max() - 0.5)))
+            r0 = max(0, int(np.ceil(sy.min() - 0.5)))
+            r1 = min(H - 1, int(np.floor(sy.max() - 0.5)))
+            if c0 > c1 or r0 > r1:
+                continue
+            py, px = np.mgrid[r0:r1 + 1, c0:c1 + 1]
+            px = px.ravel() + 0.5
+            py = py.ravel() + 0.5
+            w0 = ((sx[1] - px) * (sy[2] - py) - (sx[2] - px) * (sy[1] - py)) / area
+            w1 = ((sx[2] - px) * (sy[0] - py) - (sx[0] - px) * (sy[2] - py)) / area
+            w2 = 1.0 - w0 - w1
+            ins = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+            if not ins.any():
+                continue
+            w0, w1, w2 = w0[ins], w1[ins], w2[ins]
+            yy = (py[ins] - 0.5).astype(np.int64)
+            xx = (px[ins] - 0.5).astype(np.int64)
+            izp = w0 * iz[0] + w1 * iz[1] + w2 * iz[2]
+            z = (1.0 / izp).astype(np.float32)
+            nearer = z < depth[yy, xx]
+            if not nearer.any():
+                continue
+            yy, xx, z, izp = yy[nearer], xx[nearer], z[nearer], izp[nearer]
+            w0, w1, w2 = w0[nearer], w1[nearer], w2[nearer]
+            depth[yy, xx] = z
+            face[yy, xx] = fi
+            if textured:
+                u = (w0 * q[0, 3] * iz[0] + w1 * q[1, 3] * iz[1] + w2 * q[2, 3] * iz[2]) / izp
+                v = (w0 * q[0, 4] * iz[0] + w1 * q[1, 4] * iz[1] + w2 * q[2, 4] * iz[2]) / izp
+                col = _sample_page(pages[page[fi]], u, v)
+            else:
+                col = np.broadcast_to(flat * shade, (len(z), 3))
+            rgb[yy, xx] = np.clip(np.round(col), 0, 255).astype(np.uint8)
+    return rgb, depth, face

@@ -455,11 +455,25 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
 
     write_geotiff(root / "truth" / "dsm.tif", scene.height(TX, TY).astype(np.float32)[..., None],
                   GeoInfo(ORIGIN[0] + extent[0], ORIGIN[1] + extent[3], tres, CRS, -9999.0))
+    _write_buildings(root, scene)
     info = {"images": len(names), "gsd_m": spec.gsd, "extent_local": extent, "crs": CRS,
             "origin": ORIGIN, "buildings": len(scene.boxes), "spec": spec.__dict__}
     (root / "truth" / "info.json").write_text(json.dumps(info, indent=2))
     (root / "topolux.toml").write_text(SAMPLE_TOML + (SAMPLE_TOML_RS if rs else ""))
     return Sample(root, names, np.array(centers), gcps, info)
+
+
+def _write_buildings(root: Path, scene: Scene) -> None:
+    """Roof and base corners of every building (absolute coordinates) for drawing tests."""
+    out = []
+    for i, (x0, y0, x1, y1, h, _) in enumerate(scene.boxes):
+        g = float(scene.ground(np.array(x0), np.array(y0)))
+        xy = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        out.append({"id": i + 1, "height_m": float(h),
+                    "roof": [[ORIGIN[0] + x, ORIGIN[1] + y, g + h] for x, y in xy],
+                    "base": [[ORIGIN[0] + x, ORIGIN[1] + y, float(scene.ground(np.array(x), np.array(y)))]
+                             for x, y in xy]})
+    (root / "truth" / "buildings.json").write_text(json.dumps(out, indent=1))
 
 
 def _write_control(root: Path, scene: Scene, grid: HeightGrid, shots, brown, w, h):
@@ -656,6 +670,7 @@ def _make_rig_sample(root: Path, spec: SampleSpec, progress, threads: int) -> Sa
 
     write_geotiff(root / "truth" / "dsm.tif", scene.height(TX, TY).astype(np.float32)[..., None],
                   GeoInfo(ORIGIN[0] + extent[0], ORIGIN[1] + extent[3], tres, CRS, -9999.0))
+    _write_buildings(root, scene)
     info = {"images": len(names), "frames": n_frames_rig, "cameras": len(sensors), "gsd_m": spec.gsd,
             "high_nadir_images": len(shots) - n_rig,
             "extent_local": extent, "crs": CRS, "origin": ORIGIN, "buildings": len(scene.boxes),

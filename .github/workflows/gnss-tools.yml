@@ -192,13 +192,21 @@ jobs:
           path: pride-pppar-*.zip
       - name: Attach to the GitHub release
         if: env.RELEASE_TAG != ''
-        shell: bash
+        # pwsh: "shell: bash" would be Cygwin's bash here, which stops on the CR line ends of the step script
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(pride-pppar-*.zip)
-          case "$RELEASE_TAG" in v[0-9]*) ;; *) echo "::error::not a release tag: $RELEASE_TAG"; exit 1 ;; esac
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes "" --verify-tag \
-            || gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null  # another job made it just now
-          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          $tag = $env:RELEASE_TAG
+          $repo = $env:GITHUB_REPOSITORY
+          if ($tag -notmatch '^v[0-9]') { Write-Output "::error::not a release tag: $tag"; exit 1 }
+          $files = @(Get-ChildItem pride-pppar-*.zip | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "no archive to attach" }
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $repo --title $tag --notes "" --verify-tag
+            if ($LASTEXITCODE -ne 0) { gh release view $tag --repo $repo *> $null }  # another job made it just now
+            if ($LASTEXITCODE -ne 0) { throw "no release $tag" }
+          }
+          gh release upload $tag @files --repo $repo --clobber
+          if ($LASTEXITCODE -ne 0) { throw "upload failed" }

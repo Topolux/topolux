@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.18.0
+
+Drawing in 3D on the textured mesh and on the oblique photos, for cadastre
+renewal and building surveys in place of stereo plotting.
+
+- **Mesh viewer:** the **3D drawing** page shows the textured mesh, turned,
+  moved and zoomed with the mouse. It is drawn in software by the compiled
+  core (no graphics card or OpenGL needed): about 0.2 s per picture for a
+  mesh of one million faces, half resolution while moving. Large meshes
+  open in part: the processing area, the current view, or a box or polygon
+  from the command line and Python.
+- **Drawing on the mesh and the photos:** clicks on the mesh, or on any
+  photo, are cut with the mesh into 3D points (lens distortion and rolling
+  shutter of the adjusted camera included). The photos that see the point
+  are listed best first, with a hidden-point check, and show the shape
+  drawn so far.
+- **Snapping:** to drawn vertices, to mesh corners visible from the eye
+  and to drawn and mesh feature edges, within 10 pixels.
+- **Building tools:** right-angle and parallel lock, a three-click
+  rectangle, square corners on finish, shared walls between neighbouring
+  buildings, and heights from the mesh, the DSM or the DTM.
+- **Cadastre layers:** buildings, parcels, walls, fences, roads and points
+  in Turkish (BINA, PARSEL, DUVAR, CIT, YOL, NOKTA) or English, with their
+  attributes; written in 3D to DXF and GeoPackage with the other vector
+  layers.
+- **Command line and Python:** `topolux draw` (template, pick, views,
+  render, add, rect) and `Project.pick`, `views`, `draw`,
+  `add_cadastre_layers` and `mesh_index`.
+- **Compiled core:** bounding volume hierarchy for ray casting and snap
+  queries, and the mesh renderer, each with a NumPy twin and tests that
+  compare the two.
+- **Accuracy:** on the synthetic town, roof corners picked in oblique
+  photos with half-pixel click errors are 6 mm off on average and 9 mm at
+  most; with snapping the mesh corner is taken exactly. The sample survey
+  now writes its true building corners (`truth/buildings.json`).
+
 ## 1.17.0
 
 Oblique and multi-camera blocks, including low oblique and high nadir flights

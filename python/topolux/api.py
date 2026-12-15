@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+
 from topolux import accel
 from topolux.core.config import Config, default_config_toml, load_config
 from topolux.core.pipeline import Context, Pipeline
@@ -291,6 +293,130 @@ class Project:
     def export_vectors(self, path: str | Path, layers=None):
         """Write layers (all, or the names in ``layers``) to .gpkg, .dxf, .geojson or .shp."""
         return self.vectors().export(Path(path), list(layers) if layers else None)
+
+    # -- 3D drawing ------------------------------------------------------------------------
+    def mesh_index(self, region=None, textured: bool = True):
+        """The project's 3D mesh, ready to draw on (:class:`topolux.draw3d.MeshIndex`).
+
+        ``region`` opens part of it: ``"boundary"`` (the processing area),
+        ``(xmin, ymin, xmax, ymax)`` or a polygon in the project's coordinates.
+        The textured OBJ is used when there is one, otherwise the PLY.
+        """
+        from topolux.draw3d import MeshIndex
+
+        outs = self.outputs()
+        path = outs.get("mesh") if textured else None
+        path = path or outs.get("mesh_ply") or outs.get("mesh")
+        if path is None:
+            raise RuntimeError("the project has no 3D mesh yet; run the mesh stage first")
+        reg = self.boundary_region() if isinstance(region, str) and region == "boundary" else region
+        if isinstance(region, str) and region != "boundary":
+            raise ValueError("region is 'boundary', a box (xmin, ymin, xmax, ymax) or a polygon")
+        if isinstance(region, str) and reg is None:
+            raise RuntimeError("the project has no processing boundary ([project] boundary)")
+        cacheable = region is None or isinstance(region, str)
+        key = (str(path), path.stat().st_mtime_ns, textured, region)
+        cached = getattr(self, "_mesh_cache", None)
+        if cacheable and cached is not None and cached[0] == key:
+            return cached[1]
+        index = MeshIndex.load(path, reg, textured=textured)
+        if cacheable:
+            self._mesh_cache = (key, index)
+        return index
+
+    def boundary_region(self):
+        """The processing area in the project's coordinates (a Boundary), or None."""
+        from types import SimpleNamespace
+
+        from topolux.vector.boundary import project_boundary
+
+        try:
+            crs = self._measure_frame()[1]
+        except RuntimeError:
+            crs = None
+        return project_boundary(self.config, SimpleNamespace(crs=crs, offset=(0.0, 0.0, 0.0)))
+
+    def photo_rays(self, region=None):
+        """Drawing on the oriented photos (:class:`topolux.draw3d.PhotoRays`) against the 3D mesh."""
+        from topolux.draw3d import PhotoRays
+
+        recon, _ = self._frame()
+        return PhotoRays(recon, self.mesh_index(region))
+
+    def drawings(self, layers=None) -> list:
+        """The drawn vertices as ``(vertices, closed)`` pairs, for snapping."""
+        store = self.vectors()
+        out = []
+        for name in layers or store.names():
+            lay = store.layer(name)
+            for f in lay.features:
+                for p in f.parts:
+                    out.append((p, lay.geometry == "Polygon"))
+        return out
+
+    def pick(self, image, u: float, v: float, snap_px: float = 8.0, region=None):
+        """The 3D point (project coordinates) at pixel (u, v) of a photo, cut with the mesh.
+
+        With ``snap_px`` a drawn vertex or a visible mesh corner within that
+        many pixels of the click is taken, otherwise a drawn or mesh edge
+        nearby. Returns a :class:`topolux.draw3d.Pick` or None (no mesh there).
+        """
+        return self.photo_rays(region).pick(image, u, v, snap_px=snap_px, drawings=self.drawings())
+
+    def views(self, xyz, hidden: bool = False, region=None) -> list:
+        """The photos that see a 3D point, best first (:class:`topolux.draw3d.View`, pixel in each)."""
+        return self.photo_rays(region).views(xyz, hidden=hidden)
+
+    def add_cadastre_layers(self, language: str = "en") -> list[str]:
+        """Add the cadastre layers (buildings, parcels, walls, fences, roads, points) that are missing.
+
+        ``language`` ``"tr"`` gives the Turkish names (BINA, PARSEL, ...);
+        returns the names of the layers that were added.
+        """
+        from topolux.draw3d import add_template
+
+        return add_template(self.vectors(), language)
+
+    def draw(self, layer: str, coords, props: dict | None = None, *, square: bool = False, snap: float = 0.0,
+             share: float = 0.0, height: str | None = None):
+        """Add a 3D feature drawn on the mesh or the photos to a vector layer.
+
+        ``coords`` are ``(x, y, z)`` vertices in the project's coordinates.
+        ``snap`` (m) moves each vertex to a drawn vertex, mesh corner or edge
+        within that distance; ``square`` makes the corners of a polygon right
+        angles (three corners get the fourth that makes a rectangle); ``share``
+        (m) gives corners within that distance of another polygon of the layer
+        that polygon's corner, so neighbours share the wall; ``height``
+        (``"dsm"`` or ``"dtm"``) takes the heights from a surface model, e.g.
+        ``"dtm"`` for a building footprint.
+        """
+        from topolux.draw3d import tools
+
+        store = self.vectors()
+        lay = store.layer(layer)
+        v = np.asarray(coords, np.float64)
+        v = v[None] if v.ndim == 1 else v
+        if lay.geometry == "Polygon" and len(v) > 3 and np.allclose(v[0], v[-1], rtol=0.0, atol=1e-9):
+            v = v[:-1]
+        if snap > 0:
+            index = self.mesh_index()
+            drawn = self.drawings()
+            v = np.array([index.snap(p, snap, drawn).point if p.shape[0] >= 3 else p for p in v])
+        if lay.geometry == "Polygon":
+            if square and len(v) == 3:  # three corners: the fourth completes a rectangle
+                v = tools.rectangle_through(v[0], v[1], v[2])
+            elif square:
+                sq = tools.square(v)
+                v = sq if len(sq) >= 3 else v
+            if share > 0:
+                others = [f.parts[0] for f in lay.features]
+                v = tools.share_walls(v, others, share)
+        if height:
+            surf = self.surfaces().get(str(height).upper())
+            if surf is None:
+                raise RuntimeError(f"the project has no {str(height).upper()} yet")
+            v = tools.set_heights(v, surf)
+        return store.add_feature(layer, [v] if lay.geometry != "Point" else v[:1], props)
 
     def index_rasters(self) -> dict[str, Path]:
         """GeoTIFFs that statistics can be taken from, by name.

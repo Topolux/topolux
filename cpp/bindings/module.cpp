@@ -19,6 +19,8 @@
 #include "../dense/fusion.hpp"
 #include "../dsm/morph.hpp"
 #include "../dsm/rasterize.hpp"
+#include "../mesh/raycast.hpp"
+#include "../mesh/render.hpp"
 #include "../mesh/views.hpp"
 #include "../ortho/ortho.hpp"
 #include "../vector/contour.hpp"
@@ -405,6 +407,97 @@ static int64_t py_face_views(CArray<const double, nb::shape<-1, 3>> V, CArray<co
                              uv.data());
 }
 
+// ---- 3D drawing: ray casting and software rendering of a mesh
+static nb::tuple py_bvh_intersect(const topolux::MeshBvh& b, CArray<const double, nb::shape<-1, 3>> O,
+                                  CArray<const double, nb::shape<-1, 3>> D, double tmin, double tmax) {
+  const int64_t n = O.shape(0);
+  if (D.shape(0) != O.shape(0)) throw std::invalid_argument("intersect: origins and directions differ in length");
+  double* t = new double[n > 0 ? n : 1];
+  int64_t* f = new int64_t[n > 0 ? n : 1];
+  double* uv = new double[n > 0 ? 2 * n : 2];
+  {
+    nb::gil_scoped_release release;
+    b.intersect_many(O.data(), D.data(), n, tmin, tmax, t, f, uv);
+  }
+  nb::capsule ot(t, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  nb::capsule of(f, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
+  nb::capsule ouv(uv, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  size_t s1[1] = {static_cast<size_t>(n)}, s2[2] = {static_cast<size_t>(n), 2};
+  return nb::make_tuple(nb::ndarray<nb::numpy, double, nb::ndim<1>>(t, 1, s1, ot),
+                        nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(f, 1, s1, of),
+                        nb::ndarray<nb::numpy, double, nb::ndim<2>>(uv, 2, s2, ouv));
+}
+
+static nb::object py_bvh_faces_near(const topolux::MeshBvh& b, CArray<const double, nb::shape<3>> p, double r) {
+  std::vector<int64_t> out = b.faces_near(p.data(), r);
+  int64_t* buf = new int64_t[out.size() > 0 ? out.size() : 1];
+  std::copy(out.begin(), out.end(), buf);
+  nb::capsule owner(buf, [](void* q) noexcept { delete[] static_cast<int64_t*>(q); });
+  size_t shape[1] = {out.size()};
+  return nb::cast(nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(buf, 1, shape, owner));
+}
+
+static void py_render_mesh(CArray<const double, nb::shape<-1, 3>> V, CArray<const int32_t, nb::shape<-1, 3>> F,
+                           nb::object uv_obj, nb::object page_obj, CArray<const uint8_t, nb::ndim<1>> tex_data,
+                           CArray<const int64_t, nb::ndim<1>> tex_offset, CArray<const int32_t, nb::ndim<1>> tex_width,
+                           CArray<const int32_t, nb::ndim<1>> tex_height, nb::object face_rgb_obj,
+                           CArray<const double, nb::shape<3>> cam, CArray<const double, nb::shape<3, 3>> R, double f,
+                           double cx, double cy, double near_z, CArray<const uint8_t, nb::shape<3>> background,
+                           CArray<uint8_t, nb::ndim<3>> rgb, CArray<float, nb::ndim<2>> depth,
+                           CArray<int32_t, nb::ndim<2>> face) {
+  const int64_t nv = V.shape(0), nf = F.shape(0);
+  const int64_t H = depth.shape(0), W = depth.shape(1);
+  if (rgb.shape(0) != (size_t)H || rgb.shape(1) != (size_t)W || rgb.shape(2) != 3 || face.shape(0) != (size_t)H ||
+      face.shape(1) != (size_t)W)
+    throw std::invalid_argument("render_mesh: rgb, depth and face must have one shape");
+  const int32_t* fi = F.data();
+  for (int64_t i = 0; i < 3 * nf; ++i)
+    if (fi[i] < 0 || fi[i] >= nv) throw std::invalid_argument("render_mesh: face index out of range");
+  const float* uv = nullptr;
+  const int32_t* page = nullptr;
+  const uint8_t* face_rgb = nullptr;
+  CArray<const float, nb::shape<-1, 3, 2>> uv_arr;
+  CArray<const int32_t, nb::ndim<1>> page_arr;
+  CArray<const uint8_t, nb::shape<-1, 3>> rgb_arr;
+  if (!uv_obj.is_none()) {
+    uv_arr = nb::cast<CArray<const float, nb::shape<-1, 3, 2>>>(uv_obj);
+    page_arr = nb::cast<CArray<const int32_t, nb::ndim<1>>>(page_obj);
+    if (uv_arr.shape(0) != (size_t)nf || page_arr.shape(0) != (size_t)nf)
+      throw std::invalid_argument("render_mesh: uv and page need one entry per face");
+    uv = uv_arr.data();
+    page = page_arr.data();
+  }
+  if (!face_rgb_obj.is_none()) {
+    rgb_arr = nb::cast<CArray<const uint8_t, nb::shape<-1, 3>>>(face_rgb_obj);
+    if (rgb_arr.shape(0) != (size_t)nf) throw std::invalid_argument("render_mesh: face_rgb needs one row per face");
+    face_rgb = rgb_arr.data();
+  }
+  topolux::TexturePages tex;
+  tex.n = tex_offset.shape(0);
+  if (tex_width.shape(0) != (size_t)tex.n || tex_height.shape(0) != (size_t)tex.n)
+    throw std::invalid_argument("render_mesh: one width and height per texture page");
+  for (int64_t p = 0; p < tex.n; ++p)
+    if (tex_offset.data()[p] < 0 || tex_width.data()[p] <= 0 || tex_height.data()[p] <= 0 ||
+        tex_offset.data()[p] + int64_t(tex_width.data()[p]) * tex_height.data()[p] * 3 > (int64_t)tex_data.shape(0))
+      throw std::invalid_argument("render_mesh: texture page outside the data");
+  tex.data = tex_data.data();
+  tex.offset = tex_offset.data();
+  tex.width = tex_width.data();
+  tex.height = tex_height.data();
+  topolux::RenderView view{};
+  for (int k = 0; k < 3; ++k) view.cam[k] = cam.data()[k];
+  for (int k = 0; k < 9; ++k) view.R[k] = R.data()[k];
+  view.f = f;
+  view.cx = cx;
+  view.cy = cy;
+  view.width = W;
+  view.height = H;
+  view.near_z = near_z;
+  for (int k = 0; k < 3; ++k) view.background[k] = background.data()[k];
+  nb::gil_scoped_release release;
+  topolux::render_mesh(V.data(), nv, fi, nf, uv, page, tex, face_rgb, view, rgb.data(), depth.data(), face.data());
+}
+
 static void py_voxel_features(CArray<const int64_t, nb::ndim<1>> keys, int bits, CArray<const double, nb::ndim<1>> cnt,
                               CArray<const double, nb::shape<-1, 3>> s1, CArray<const double, nb::shape<-1, 6>> s2,
                               CArray<const double, nb::ndim<1>> sv, CArray<double, nb::shape<-1, 5>> feat,
@@ -577,6 +670,20 @@ NB_MODULE(_core, m) {
       .def("result", &py_fusion_result, "min_support"_a)
       .def_prop_ro("voxels", &topolux::VoxelFusion::voxels)
       .def_prop_ro("pairs", &topolux::VoxelFusion::pairs);
+  nb::class_<topolux::MeshBvh>(m, "MeshBvh")
+      .def("__init__", [](topolux::MeshBvh* self, CArray<const double, nb::shape<-1, 3>> V,
+                          CArray<const int32_t, nb::shape<-1, 3>> F) {
+             if (F.shape(0) >= (size_t(1) << 31)) throw std::invalid_argument("MeshBvh: too many faces");
+             nb::gil_scoped_release release;
+             new (self) topolux::MeshBvh(V.data(), V.shape(0), F.data(), F.shape(0));
+           }, "V"_a, "F"_a)
+      .def_prop_ro("n_faces", &topolux::MeshBvh::n_faces)
+      .def_prop_ro("n_nodes", &topolux::MeshBvh::n_nodes)
+      .def("intersect", &py_bvh_intersect, "origins"_a, "directions"_a, "tmin"_a, "tmax"_a)
+      .def("faces_near", &py_bvh_faces_near, "point"_a, "radius"_a);
+  m.def("render_mesh", &py_render_mesh, "V"_a, "F"_a, "uv"_a.none(), "page"_a.none(), "tex_data"_a, "tex_offset"_a,
+        "tex_width"_a, "tex_height"_a, "face_rgb"_a.none(), "cam"_a, "R"_a, "f"_a, "cx"_a, "cy"_a, "near_z"_a,
+        "background"_a, "rgb"_a, "depth"_a, "face"_a);
   m.def("contour_lines", &py_contour_lines, "grid"_a, "levels"_a);
   m.def("polygon_mask", &py_polygon_mask, "xy"_a, "ring_offsets"_a, "x_left"_a, "y_top"_a, "res"_a, "nrows"_a,
         "ncols"_a);
