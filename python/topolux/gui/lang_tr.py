@@ -649,4 +649,64 @@ TR: dict[str, str] = {
     "Fill (m³)": "Dolgu (m³)",
     "Net (m³)": "Net (m³)",
     "± (m³)": "± (m³)",
+    # photo check
+    "Photo check": "Fotoğraf kontrolü",
+    "Finds blurred, badly exposed and repeated photos and estimates the overlap before processing. Nothing is "
+    "left out unless you tick it.":
+        "İşlemeden önce bulanık, pozlaması bozuk ve tekrarlanan fotoğrafları bulur, örtüşmeyi tahmin eder. "
+        "Siz işaretlemedikçe hiçbir fotoğraf dışarıda bırakılmaz.",
+    "Leave out all photos with warnings": "Uyarılı tüm fotoğrafları dışarıda bırak",
+    "Check again": "Yeniden kontrol et",
+    "Photos over each spot, estimated from the GPS positions: red 1, orange 2, yellow 3 or 4, green 5 or more; "
+    "gaps in magenta.":
+        "Her noktayı gören fotoğraf sayısı, GPS konumlarından tahmin: kırmızı 1, turuncu 2, sarı 3 veya 4, "
+        "yeşil 5 ve üzeri; boşluklar eflatun.",
+    "Coverage: red 1 photo, green 5 or more": "Kapsama: kırmızı 1 fotoğraf, yeşil 5 ve üzeri",
+    "Leave out": "Dışarıda bırak",
+    "Photo": "Fotoğraf",
+    "Warning": "Uyarı",
+    "Left out": "Dışarıda bırakıldı",
+    "Checking the photos…": "Fotoğraflar kontrol ediliyor…",
+    "Checking the photos… {pct} %": "Fotoğraflar kontrol ediliyor… %{pct}",
+    "The photo check failed: {err}": "Fotoğraf kontrolü yapılamadı: {err}",
+    "No photos to check.": "Kontrol edilecek fotoğraf yok.",
+    "{n} of {total} photos have a warning.": "{total} fotoğraftan {n} tanesinde uyarı var.",
+    "All {total} photos look fine.": "{total} fotoğrafın hepsi iyi görünüyor.",
+    "{n} warnings": "{n} uyarı",
+    "1 warning": "1 uyarı",
+    "No warnings": "Uyarı yok",
+    "Ground pixel {gsd} cm at {h} m": "{h} m'de yer piksel boyutu {gsd} cm",
+    "overlap {f} % forward, {s} % side": "örtüşme ileri %{f}, yan %{s}",
+    "{n} left out": "{n} fotoğraf dışarıda",
+    "Left-out photos": "Dışarıda bırakılan fotoğraflar",
+    "Min sharpness": "En düşük netlik",
+    "Max clipped": "En çok kırpılmış piksel",
+    "Max exposure difference (EV)": "En büyük pozlama farkı (EV)",
+    "Min forward overlap": "En düşük ileri örtüşme",
+    "Min side overlap": "En düşük yan örtüşme",
+    "Flight height (m, 0 = from the photos)": "Uçuş yüksekliği (m, 0 = fotoğraflardan)",
+    "Cannot be read: {error}": "Okunamıyor: {error}",
+    "Blurred: {pct} % of the sharpness of the photos around it":
+        "Bulanık: netliği çevresindeki fotoğrafların %{pct} kadarı",
+    "Overexposed: {pct} % of the pixels are pure white": "Aşırı pozlanmış: piksellerin yüzde {pct} kadarı tam beyaz",
+    "Underexposed: {pct} % of the pixels are pure black": "Az pozlanmış: piksellerin yüzde {pct} kadarı tam siyah",
+    "Brightness differs from the photos around it by {ev} EV":
+        "Parlaklığı çevresindeki fotoğraflardan {ev} EV farklı",
+    "Same file as {other}": "{other} ile aynı dosya",
+    "Nearly the same photo as {other}": "{other} ile neredeyse aynı fotoğraf",
+    "No GPS position, unlike the other photos": "Diğer fotoğrafların aksine GPS konumu yok",
+    "Focal length {f} mm, the other photos have {main} mm": "Odak uzaklığı {f} mm, diğer fotoğraflarda {main} mm",
+    "Taken with another camera ({camera})": "Başka bir kamerayla çekilmiş ({camera})",
+    "Taken {minutes} min after the photo before": "Bir önceki fotoğraftan {minutes} dk sonra çekilmiş",
+    "Taken {h} m above the take-off point, near the ground": "Kalkış noktasının {h} m üstünde, yere yakın çekilmiş",
+    "Position is {d} m away from all other photos": "Konumu diğer tüm fotoğraflardan {d} m uzakta",
+    "Forward overlap with the next photo is {pct} %": "Sonraki fotoğrafla ileri örtüşme %{pct}",
+    "Side overlap with the neighbouring flight line is {pct} %": "Komşu uçuş hattıyla yan örtüşme %{pct}",
+    "{n} gaps in the coverage with no photo, {area} m² in all": "Kapsamada fotoğrafsız {n} boşluk, toplam {area} m²",
+    "Overlap not estimated: the photos have no GPS positions": "Örtüşme tahmin edilmedi: fotoğraflarda GPS konumu yok",
+    "Overlap not estimated: the photos do not store their height above the take-off point; set [check] "
+    "flight_height":
+        "Örtüşme tahmin edilmedi: fotoğraflar kalkış noktasına göre yüksekliklerini içermiyor; "
+        "[check] flight_height değerini girin",
+    "Overlap not estimated: no photo looks down": "Örtüşme tahmin edilmedi: aşağıya bakan fotoğraf yok",
 }

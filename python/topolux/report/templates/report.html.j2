@@ -128,6 +128,21 @@ code { font-size:13px; }
 <td>{{ c.params.k1 | num(4) }}</td><td>{{ c.params.k2 | num(4) }}</td><td>{{ c.params.p1 | num(5) }}</td><td>{{ c.params.p2 | num(5) }}</td></tr>{% endfor %}
 </table>
 
+{% if photo_check %}{% set pc = photo_check.summary %}
+<h2>Photo check</h2>
+<table>
+  <tr><th>Photos checked</th><td>{{ pc.get('checked') | num }} of {{ pc.get('photos') | num }}{% if pc.get('excluded') %}, {{ pc.excluded }} left out{% endif %}</td></tr>
+  <tr><th>Photos with warnings</th><td>{{ pc.get('flagged') | num }}</td></tr>
+  {% if pc.get('forward_overlap') is not none %}<tr><th>Forward / side overlap (estimated)</th><td>{{ (pc.forward_overlap * 100) | num(0) }} % / {% if pc.get('side_overlap') is not none %}{{ (pc.side_overlap * 100) | num(0) }} %{% else %}–{% endif %} (median, before processing)</td></tr>{% endif %}
+  {% if pc.get('gsd_m') %}<tr><th>Ground sampling distance (estimated)</th><td>{{ (pc.gsd_m * 100) | num(2) }} cm at {{ pc.get('flight_height_m') | num(1) }} m above the take-off point</td></tr>{% endif %}
+</table>
+{% for n in photo_check.notes %}<p class="warn">{{ n.text }}</p>{% endfor %}
+{% if photo_check.coverage %}<figure><img src="{{ photo_check.coverage }}" alt="Coverage map"><figcaption>Photos over each spot, estimated from the GPS positions: red 1, orange 2, yellow 3 or 4, green 5 or more; gaps in magenta.</figcaption></figure>{% endif %}
+{% if photo_check.flagged %}<table><tr><th>Photo</th><th>Warnings</th></tr>
+{% for f in photo_check.flagged %}<tr><td>{{ f.name }}{% if f.excluded %} (left out){% endif %}</td><td>{{ f.texts | join('; ') }}</td></tr>{% endfor %}
+</table>{% if photo_check.more %}<p class="muted">and {{ photo_check.more }} more in check/check.json</p>{% endif %}{% endif %}
+{% endif %}
+
 <h2>Reconstruction</h2>
 <table>
   <tr><th>SfM engine</th><td>{{ sfm.get('engine', '–') }} {{ sfm.get('mapper', '') }}{% if sfm.get('gpu') %} (GPU){% endif %}</td></tr>

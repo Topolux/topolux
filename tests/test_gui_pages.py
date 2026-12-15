@@ -72,11 +72,13 @@ def test_every_text_has_a_turkish_translation():
     texts |= {p.title for p in presets.PRESETS.values()} | {p.summary for p in presets.PRESETS.values()}
     texts |= {t for _, t in presets.OUTPUTS}
     texts |= {t for _, t, _ in presets.MODES} | {d for _, _, d in presets.MODES}
-    from topolux.gui import fields, process, volume_card
+    from topolux.check import MESSAGES, NOTES
+    from topolux.gui import check_card, fields, process, volume_card
 
     texts |= set(fields.SECTION_TITLES.values()) | set(fields.LABELS.values())
     texts |= {t for t, _ in process.STAGE_TITLES.values()} | {d for _, d in process.STAGE_TITLES.values()}
     texts |= {t for _, t in volume_card.BASES} | set(volume_card.COLUMNS)
+    texts |= set(check_card.COLUMNS) | set(MESSAGES.values()) | set(NOTES.values())
     missing = sorted(t for t in texts if t not in TR)
     assert not missing, missing
     for en, tr_text in TR.items():  # the same {fields} on both sides

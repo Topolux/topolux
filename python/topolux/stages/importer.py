@@ -36,8 +36,9 @@ def extra_folders(cfg) -> list[Path]:
     return out
 
 
-def project_images(cfg) -> list[Path]:
-    """Images of the project: the image folder, limited to ``project.image_list`` when it is set."""
+def project_images(cfg, keep_excluded: bool = False) -> list[Path]:
+    """Images of the project: the image folder, limited to ``project.image_list`` when it is set,
+    without the photos in ``project.exclude`` (unless ``keep_excluded``)."""
     root = cfg.image_dir
     exts = cfg.project.image_extensions
     paths = scan_images(root, exts, cfg.project.recursive) if root.is_dir() else []
@@ -51,6 +52,9 @@ def project_images(cfg) -> list[Path]:
         lst = cfg.resolve(cfg.project.image_list)
         wanted = {ln.strip().replace("\\", "/") for ln in lst.read_text().splitlines() if ln.strip()}
         paths = [p for p in paths if p.relative_to(root).as_posix() in wanted]
+    if cfg.project.exclude and not keep_excluded:
+        drop = {n.strip().replace("\\", "/") for n in cfg.project.exclude}
+        paths = [p for p in paths if p.relative_to(root).as_posix() not in drop]
     return formats.drop_duplicates(paths)
 
 

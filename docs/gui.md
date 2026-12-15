@@ -73,6 +73,13 @@ option, grouped by section with a search box, and the project file itself as
 text (**Apply** checks and loads it). Changes are saved before a run;
 **Save** (Ctrl+S) saves them at once.
 
+The **Photo check** card lists the photos that may harm the result, right
+after the photos are chosen: blurred or badly exposed photos, copies,
+missing GPS, and low overlap, with the estimated overlap and ground
+resolution and a coverage map. Tick **Leave out** next to a photo, or leave
+out every photo with a warning, to skip them in processing. See
+[photo check](check.md).
+
 Under **Camera positions** you choose where the photo positions come from:
 the photos' own GPS or RTK tags, an RTK/PPK positions file (with its
 coordinate system), raw GNSS data, or none. For a positions file that

@@ -97,8 +97,24 @@ def collect(ctx) -> dict:
                            ("dtm_preview", "dtm", "dtm_preview.png")):
         p = Path(ctx.artifacts[art]).parent / name if art in ctx.artifacts else None
         data[key] = _png_data_uri(p) if p else None
+    data["photo_check"] = _photo_check(ctx)
     data["outputs"] = {k: str(v) for k, v in ctx.artifacts.items()}
     return data
+
+
+def _photo_check(ctx, max_rows: int = 30) -> dict | None:
+    """Summary, notes, coverage map and photos with warnings of the photo check."""
+    if "check" not in ctx.artifacts:
+        return None
+    d = _load_json(ctx.artifact("check"))
+    if not d:
+        return None
+    flagged = [{"name": p["name"], "excluded": p.get("excluded", False),
+                "texts": [i["text"] for i in p.get("issues", []) if i.get("severity") == "warning"]}
+               for p in d.get("photos", []) if any(i.get("severity") == "warning" for i in p.get("issues", []))]
+    cov = ctx.artifacts.get("check_coverage")
+    return {"summary": d.get("summary", {}), "notes": d.get("notes", []), "flagged": flagged[:max_rows],
+            "more": max(0, len(flagged) - max_rows), "coverage": _png_data_uri(cov) if cov else None}
 
 
 def render_html(data: dict) -> str:
@@ -130,6 +146,8 @@ def write_report(ctx, out_dir: Path) -> Path:
         write_accuracy_csv(out_dir / "accuracy.csv", data["georef"])
         data["accuracy_csv"] = "accuracy.csv"
     plain = {k: v for k, v in data.items() if k not in ("top_view_svg", "ortho_preview", "dsm_preview", "dtm_preview")}
+    if plain.get("photo_check"):
+        plain["photo_check"] = {k: v for k, v in plain["photo_check"].items() if k != "coverage"}
     (out_dir / "report.json").write_text(json.dumps(plain, indent=1, default=str))
     html = out_dir / "report.html"
     html.write_text(render_html(data), encoding="utf-8")

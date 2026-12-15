@@ -153,6 +153,40 @@ def cmd_volume(a) -> int:
     return 0
 
 
+def cmd_check(a) -> int:
+    from topolux.api import Project
+
+    prj = Project(_config_path(a.config))
+    say = None if a.quiet else (lambda f, msg: print(f"\r{msg:60s}", end="", file=sys.stderr, flush=True))
+    r = prj.check(progress=say, threads=a.threads or 0)
+    if say:
+        print(file=sys.stderr)
+    out = Path(a.json) if a.json else prj.config.workdir / "check" / "check.json"
+    r.save(out)
+    s = r.summary
+    print(f"photos     {s.get('photos', 0)} ({s.get('excluded', 0)} left out)")
+    if s.get("gsd_m"):
+        print(f"GSD        {100 * s['gsd_m']:.2f} cm at {s.get('flight_height_m', 0):.1f} m above take-off")
+    if s.get("forward_overlap") is not None:
+        side = s.get("side_overlap")
+        side = f"{100 * side:.0f} %" if side is not None else "-"
+        print(f"overlap    forward {100 * s['forward_overlap']:.0f} %, side {side} (median, estimated)")
+    for n in r.notes:
+        print(f"note       {n.text()}")
+    shown = [p for p in r.photos if p.issues and (a.all or p.flagged)]
+    print(f"warnings   {sum(p.flagged for p in r.photos)} photo(s)")
+    for p in shown:
+        mark = " (left out)" if p.excluded else ""
+        for k, i in enumerate(p.issues):
+            print(f"  {p.name if k == 0 else '':32s} {i.text()}{mark if k == 0 else ''}")
+    print(f"details    {out}")
+    if a.exclude:
+        flagged = [p.name for p in r.photos if p.flagged]
+        new = prj.exclude(flagged)
+        print(f"left out   {len(new)} photo(s), written to {prj.path}")
+    return 0
+
+
 def cmd_plugins(a) -> int:
     import topolux.dense.engines  # noqa: F401
     import topolux.io.control  # noqa: F401
@@ -524,6 +558,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sigma", type=float, help="height accuracy of the surface in m (default: its cell size)")
     s.add_argument("--out", help="also write the results to this JSON file")
     s.set_defaults(func=cmd_volume)
+
+    s = sub.add_parser("check", help="check the photos before processing: blur, exposure, copies, GPS, overlap")
+    s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
+    s.add_argument("--json", help="write the full results here (default: <workdir>/check/check.json)")
+    s.add_argument("--all", action="store_true", help="also list notes that are not warnings (pauses, other cameras)")
+    s.add_argument("--exclude", action="store_true",
+                   help="leave every photo with a warning out of processing ([project] exclude)")
+    s.add_argument("--threads", type=int)
+    s.set_defaults(func=cmd_check)
 
     s = sub.add_parser("split", help="cut a large project into submodels")
     s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
