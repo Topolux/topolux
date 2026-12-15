@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 EXIF_CRS = "EPSG:4979"  # photo GPS tags: WGS 84 latitude, longitude, ellipsoidal height
 
 
+_DSM_AREA = {"boundary": "processing area", "photos": "around the photo positions", "points": "all points"}
+
+
 def _fmt(v) -> str:
     if v is None:
         return "–"
@@ -335,6 +338,12 @@ def processing_parameters(cfg, metrics: dict, acc: dict) -> list[dict]:
             ("Cell value", cfg.dsm.reducer),
             ("From", cfg.dsm.source + " cloud"),
             ("Hole filling passes", cfg.dsm.fill_iterations),
+            ("Area", _DSM_AREA.get(dsm.get("area"), dsm.get("area"))),
+            ("Area widened around the photos by (m)", round(dsm["area_widen_m"], 1)
+             if dsm.get("area_widen_m") is not None else None),
+            ("Points outside the area (%)", round(100 * dsm["points_outside_fraction"], 2)
+             if dsm.get("points_outside_fraction") is not None else None),
+            ("Resolution asked for (m)", dsm.get("requested_resolution_m")),
         ])
     dtm = m.get("dtm", {})
     if dtm:

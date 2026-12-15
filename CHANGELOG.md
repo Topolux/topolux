@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.20.1
+
+Surface model area without a processing area.
+
+- **Area around the photos:** when no `[project] boundary` is drawn, the DSM
+  (and the DTM and orthomosaic on its grid) covers the outline of the camera
+  positions widened by the camera height above the ground, a quarter of the
+  block's size and the reach of the tie points. Points far outside it, such
+  as the horizon and distant land seen in oblique or ground photos, no longer
+  stretch the grid. `[dsm] area = "points"` keeps covering every point.
+- **Sparse edge points left out:** inside the area the grid box is cut to
+  where the points are dense, so a few scattered points at the edges do not
+  widen it.
+- **No stop on grid size:** a DSM or DTM grid that would be larger than
+  2 billion cells is made at the next coarser resolution that fits, with a
+  warning, instead of ending the run with an error.
+- **Report:** the quality report lists the DSM area used, how far it was
+  widened around the photos, the share of points outside it and, when the
+  grid was coarsened, the resolution that was asked for.
+
 ## 1.20.0
 
 Large data: one memory budget for every step, blocks of any size in one run,
