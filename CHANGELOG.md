@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.17.0
+
+Oblique and multi-camera blocks, including low oblique and high nadir flights
+in one adjustment.
+
+- **Camera rigs:** five-camera oblique heads are adjusted as rigs. The photos
+  of one moment share one pose, and each camera's rotation and offset
+  against the reference camera are unknowns shared by all frames (or held
+  fixed, or given priors). Solved in the compiled core and its NumPy twin.
+  Rigs are found by themselves when each camera writes into its own sub
+  folder and the photos of one moment share a file name or capture time.
+- **Presets:** `oblique-5x45` and `oblique-5x30` five-camera heads;
+  `dji-p1-smart-oblique` and `dji-m3e-oblique` for a single camera turned
+  by the gimbal (oblique handling, no rig). `topolux rigs` lists them;
+  `[rig]` settings, `topolux run --rig` and `--rig-preset`.
+- **Mixed flying heights:** with a preset, folders that are not cameras of
+  the head (a second, high nadir flight, say) stay single photos in the same
+  block, so a 150 m oblique flight and a 400 m nadir flight are adjusted
+  together.
+- **Direction-aware matching:** photo pairs come from where each camera
+  looks (the centre of its ground footprint), not only where it is; photos
+  of a rig frame are paired with the nearest frames.
+- **Manual tie points:** **New tie point** on the Points page adds points
+  without coordinates (role `mtp`) to tie photos where automatic matching
+  is weak; the report lists their photos, errors and coordinates.
+- **Dense matching:** `auto` picks `hybrid` for mixed nadir and oblique
+  blocks with a CUDA build of COLMAP: SGM for the vertical photos,
+  PatchMatch for the tilted ones, one cloud. SGM no longer pairs photos
+  whose viewing directions differ by more than 45 degrees or whose ground
+  distances differ by more than 1.5 times.
+- **Textured 3D mesh for oblique blocks:** `[mesh] backend = "auto"` (new
+  default) builds the full 3D Poisson surface when a fifth or more of the
+  photos look obliquely, and the DSM mesh for nadir flights.
+- **Report:** camera rig section (rotations, offsets and their standard
+  deviations, spread before the rig), manual tie points, and the rig and
+  hybrid dense settings in the processing parameters.
+- **Desktop interface:** camera rig settings with the presets to pick from,
+  in Turkish and English.
+- **Sample:** `topolux sample --rig` renders a five-camera head over a small
+  town; `--high-nadir 100` adds a nadir flight at 100 m.
+
 ## 1.16.1
 
 Quality report: coordinate system and processing parameters.

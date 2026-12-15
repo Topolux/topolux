@@ -40,7 +40,8 @@ def rig_summary(rig: dict) -> str:
     """One paragraph on the camera rig of the bundle adjustment."""
     text = (f"{rig.get('frames')} frames of {len(rig.get('sensors', [])) + 1} cameras fixed to each other"
             + (f" ({rig['preset']})" if rig.get("preset") else "")
-            + f": {rig.get('photos_tied')} photos take their pose from the {rig.get('reference')} camera of their frame")
+            + f": {rig.get('photos_tied')} photos take their pose from the {rig.get('reference')} camera"
+            + " of their frame")
     if rig.get("photos_own_pose"):
         text += f", {rig['photos_own_pose']} photos outside the rig keep their own"
     return text + f". Rig constants {rig.get('constants')}; rotations and offsets relative to the reference camera."

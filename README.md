@@ -22,14 +22,14 @@ accuracy report, from the command line, Python or a desktop window.
 | `import`  | Reads images, EXIF and DJI XMP tags (GPS, RTK flag and accuracy, gimbal, calibrated focal length). Camera positions can come from the EXIF, a CSV file by image name, or a trajectory (CSV with times or RTKLIB `.pos`) interpolated at the image times. |
 | `control` | Ground control and check points (CSV or ODM-style `gcp_list.txt`) with their image measurements. |
 | `targets` | Printed ArUco markers found in the images, for scale and axes in close-range projects. |
-| `sfm`     | Structure from Motion with COLMAP (global or incremental mapper). Image pairs come from the camera positions, so large blocks match fast. |
+| `sfm`     | Structure from Motion with COLMAP (global or incremental mapper). Image pairs come from the camera positions and, for oblique photos, from where each camera looks, so large and oblique blocks match fast. |
 | `georef`  | Robust 7-parameter transform (RANSAC on camera positions, weighted with GCPs) into the target CRS. Residuals for camera positions, GCPs and independent check points. |
-| `adjust`  | Own bundle adjustment in C++: self-calibration (focal length, principal point, radial and tangential distortion), camera positions (GNSS/RTK) and GCPs as weighted constraints, robust loss and outlier rounds. Check points stay independent. |
-| `dense`   | Semi-global matching (SGM) on the CPU for nadir surveys, COLMAP PatchMatch stereo on the GPU for oblique and close-range blocks and the `quality` preset. Writes PLY and LAS. |
+| `adjust`  | Own bundle adjustment in C++: self-calibration (focal length, principal point, radial and tangential distortion), camera positions (GNSS/RTK) and GCPs as weighted constraints, multi-camera rigs (five-camera oblique heads) with shared camera constants, manual tie points, robust loss and outlier rounds. Check points stay independent. See [oblique and multi-camera](docs/oblique.md). |
+| `dense`   | Semi-global matching (SGM) on the CPU for nadir surveys, COLMAP PatchMatch stereo on the GPU for oblique and close-range blocks and the `quality` preset, both together for mixed nadir and oblique blocks. Writes PLY and LAS. |
 | `dsm`     | Gridded surface heights with hole filling, as a tiled, compressed GeoTIFF. |
 | `dtm`     | Ground filter (SMRF) and terrain model under buildings and trees; ground-classified LAS. |
 | `contours` | Contour lines from the terrain model as GeoPackage and DXF, with major and minor lines. |
-| `mesh`    | Surface mesh from the DSM (or a Poisson surface of the dense cloud with COLMAP) with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
+| `mesh`    | Surface mesh from the DSM for nadir flights, or a full 3D Poisson surface of the dense cloud for oblique and close-range blocks, with a texture atlas from the original images, chosen per face by visibility and viewing angle. OBJ with MTL and JPEG pages, and PLY. |
 | `ortho`   | True orthomosaic: a depth-buffer visibility test keeps cells hidden behind buildings out of each image, and seams between images are blended. RGBA GeoTIFF. |
 | `report`  | Quality report as HTML and PDF, and a JSON summary. |
 
@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.16.1-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.17.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -267,10 +267,11 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 6. **1.6:** own fast dense matching (SGM) for nadir flights, on the CPU.
 7. **1.7 to 1.10:** ground control point marking and accuracy report, RTK/PPK
    camera positions, PRIDE PPP-AR installed with Topolux, faster processing.
-8. **1.11 to 1.20:** the remaining survey tools: contour lines, volumes and
+8. **1.11 to 1.22:** the remaining survey tools: contour lines, volumes and
    processing area (1.11), image pre-check (1.12), a PDF quality report (1.13),
    measuring (1.14), vector digitizing in the map (1.15), rolling shutter correction (1.16), oblique and
-   multi-camera rigs, large data with CUDA SGM and COPC, glTF and 3D Tiles,
+   multi-camera rigs with mixed flying heights (1.17), drawing on the textured mesh and oblique
+   photos, semi-automatic building extraction, large data with CUDA SGM and COPC, glTF and 3D Tiles,
    and orthomosaic seamline editing.
 
 ## Repository layout

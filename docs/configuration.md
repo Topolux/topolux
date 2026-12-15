@@ -147,12 +147,28 @@ are weighted by their sigmas; check points are never used.
 | `rolling_shutter` | `"auto"` | Rolling shutter correction: the velocity and turn rate of each photo during the sensor readout. `auto` corrects cameras the table lists as rolling shutter with a known readout time, `true` also others when `readout_ms` is set, `false` switches it off. See [Rolling shutter](rolling-shutter.md). |
 | `readout_ms` | none | Sensor readout time in milliseconds; overrides the camera table. |
 
+## `[rig]`
+
+Multi-camera rigs such as five-camera oblique heads, and oblique flights.
+See [Oblique and multi-camera](oblique.md).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `mode` | `"auto"` | `auto`: a rig when the photos sit in one sub folder per camera and the photos of one moment match by file name or capture time; `on` with a preset or a sensor list; `off`: every photo on its own. |
+| `preset` | none | `oblique-5x45`, `oblique-5x30` (nadir camera and four tilted ones, fixed to each other); `dji-p1-smart-oblique`, `dji-m3e-oblique` (one camera turned by the gimbal: oblique matching, no rig). `topolux rigs` lists them. |
+| `frames_by` | `"auto"` | Photos of one moment: `name` (the same file name in every folder), `time` (capture times within `time_tolerance_s`) or `auto`. |
+| `time_tolerance_s` | 0.1 | Largest difference of capture times in one frame. |
+| `reference` | camera looking most straight down | Camera whose pose a frame takes; the others are tied to it. |
+| `constants` | `"solve"` | `solve`: the rotation and offset of each camera against the reference are unknowns shared by all frames; `fixed`: held at the sensor list's values. |
+| `rotation_sigma_deg`, `offset_sigma_m` | none | Priors on the sensor list's (or the preset's) rotations and offsets when solving. |
+| `sensors` | preset | Cameras of the rig: `{ name, folder, rotation_deg = [omega, phi, kappa], offset_m = [x, y, z] }` in the reference camera's axes. |
+
 ## `[dense]`
 
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | |
-| `backend` | `"auto"` | `sgm`, `colmap` or `sparse`. `auto`: SGM on the CPU for nadir surveys; COLMAP PatchMatch for the `quality` preset and other blocks when COLMAP has CUDA, SGM otherwise. |
+| `backend` | `"auto"` | `sgm`, `colmap`, `hybrid` or `sparse`. `auto`: SGM on the CPU for nadir surveys; with a CUDA build of COLMAP, PatchMatch for the `quality` preset and for oblique or close-range blocks, and `hybrid` for blocks that mix nadir and oblique photos (SGM for the nadir photos, PatchMatch for the oblique ones); SGM without CUDA. See [Oblique and multi-camera](oblique.md). |
 | `preset` | `"balanced"` | `fast`, `balanced` or `quality`; sets the keys below that are not given. See [Dense matching speed](dense.md). |
 | `resolution` | none | Wanted point spacing (m); sets the image size from the GSD. |
 | `max_image_size` | preset | Longest side of the matched images in pixels. |
@@ -219,7 +235,7 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | |
-| `backend` | `"dsm"` (`"poisson"` in close-range mode) | `"dsm"`: 2.5D mesh of the DSM, fast, no overhangs. `"poisson"`: full 3D screened Poisson surface of the dense cloud; works without a DSM. |
+| `backend` | `"auto"` (`"poisson"` in close-range mode) | `"auto"`: the DSM mesh for nadir flights, the Poisson surface when a fifth or more of the photos look obliquely. `"dsm"`: 2.5D mesh of the DSM, fast, no overhangs. `"poisson"`: full 3D screened Poisson surface of the dense cloud, with walls and eaves; works without a DSM. |
 | `max_faces` | 1000000 | The mesh is reduced to stay below this. |
 | `texture` | `"views"` | `"views"` builds a texture atlas from the original images; `"none"` keeps vertex colours only. |
 | `texture_scale` | 0.5 | Images are decoded at this scale for the atlas. |
