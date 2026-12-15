@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.21.0
+
+Scenarios: ready project setups for kinds of work, built in or saved by the
+user.
+
+- **Eleven built-in scenarios:** orthophoto and map, topographic survey,
+  nadir and oblique, volume calculation, corridor, buildings and heritage,
+  interior, facade and structure inspection, close-range object, agriculture
+  (multispectral) and thermal. Each sets the kind of project, the quality,
+  the steps that run and the settings that suit the work, and lists what to
+  bring or do for good results.
+- **Your own scenarios:** **Save as scenario…** on the project page or
+  `topolux scenarios save` keeps a project's kind, quality and changed
+  processing settings as a TOML file in the user's scenario folder
+  (`TOPOLUX_SCENARIOS` points to another, such as a shared folder). Files,
+  folders, coordinate systems and control points of a project are never
+  part of a scenario. Scenario files can be imported, shared and edited by
+  hand; options unknown to the running version are left out with a warning.
+- **New project wizard:** the first step is the scenario; **Automatic** keeps
+  the kind of project suggested from the photos. The scenario sets the kind,
+  quality and outputs of the following pages, and the wizard says when the
+  photos look like another kind of project.
+- **Project page:** a Scenario card to apply a scenario, see how many
+  settings were changed since, apply it again, save the project as a scenario
+  or import one.
+- **Command line:** `topolux init --scenario <key|name|file>` writes the
+  starter project file for a scenario with its comments kept;
+  `topolux scenarios` lists, shows, imports and saves scenarios.
+- **Python:** `topolux.scenarios` (`apply`, `changes`, `from_config`, `read`,
+  `save`, `find`).
+- `[project] scenario` records the scenario of a project; it is a label and
+  does not change stage fingerprints.
+- Documentation: `docs/scenarios.md`.
+
 ## 1.20.1
 
 Surface model area without a processing area.

@@ -72,6 +72,10 @@ def test_every_text_has_a_turkish_translation():
     texts |= {p.title for p in presets.PRESETS.values()} | {p.summary for p in presets.PRESETS.values()}
     texts |= {t for _, t in presets.OUTPUTS}
     texts |= {t for _, t, _ in presets.MODES} | {d for _, _, d in presets.MODES}
+    from topolux import scenarios
+
+    for sc in scenarios.BUILTIN.values():
+        texts |= {sc.title, sc.summary, *sc.hints} | ({sc.needs} if sc.needs else set())
     from topolux.check import MESSAGES, NOTES
     from topolux.gui import check_card, fields, measure_panel, process, volume_card
 
@@ -248,6 +252,7 @@ def test_wizard_creates_project(qapp, sample, tmp_path):
     w.choose_images(str(sample / "images"))
     w.wait_scan()
     assert w.survey is not None and w.survey.count == 9
+    w._next()  # photos
     w._next()  # location
     assert w.gcp.edit.text()  # found next to the photos
     assert w.crs.value()
@@ -366,6 +371,7 @@ def test_wizard_with_videos(qapp, tmp_path):
     w.wait_scan()
     assert w.survey.count == 0 and len(w.survey.videos) == 2 and w.next_btn.isEnabled()
     assert w.mode == "closerange" and not w.switches["dsm"].isChecked() and w.switches["mesh"].isChecked()
+    w._next()
     w._next()
     w._next()
     w._next()

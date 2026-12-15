@@ -22,27 +22,33 @@ passed to `topolux-gui` starts the wizard.
 
 ![New project wizard](assets/gui-wizard.png)
 
-1. **Photos:** drop or pick the folder, or drop or pick video files
+1. **Scenario:** what the project is for, such as an orthophoto, a
+   topographic survey, nadir and oblique photos, volumes, a corridor, a
+   building, an interior, an inspection, an object, agriculture or thermal,
+   or one of your own scenarios; **Open a scenario file** adds one from a
+   file. **Automatic** picks the kind of project from the photos. A scenario
+   sets the next pages; see [scenarios](scenarios.md).
+2. **Photos:** drop or pick the folder, or drop or pick video files
    (**Choose video files**). Topolux reads every photo in the background:
    camera, image size, GPS positions (and RTK fix) and height, and warns
    about photos without GPS or from several cameras. Phone photos (HEIC,
    RAW) and videos (MP4, MOV) in the folder are taken as they are; the key
    frames of the videos are picked when the project runs.
-2. **Location:** the coordinate system of the results. Topolux suggests one
+3. **Location:** the coordinate system of the results. Topolux suggests one
    from the photo positions (UTM, and TUREF TM zones in Türkiye) and lists
    the usual systems of the area; **More coordinate systems** opens the whole
    EPSG list (below). A `gcp.csv` and `gcp_obs.csv` next to the photos are
    found by themselves, and the coordinate system of the control points is
    recognised by checking which system puts them under the photos; it can be
    changed under **System of the control points**.
-3. **Processing:** the kind of project, quality (Fast, Balanced, High
+4. **Processing:** the kind of project, quality (Fast, Balanced, High
    quality) and the outputs to make. **Aerial survey** makes surface and
    terrain models and an orthomosaic; **Close range** (buildings, rooms and
    objects, see [close range](closerange.md)) makes a full 3D model. Topolux
    suggests one: close range for videos, phone photos and photos without
    GPS, aerial for drone cameras. Fewer outputs and a lower quality finish
    sooner.
-4. **Save:** project name and folder (the photos stay where they are), and
+5. **Save:** project name and folder (the photos stay where they are), and
    whether to start right away.
 
 ## Coordinate systems
@@ -72,6 +78,12 @@ the **Points** page). **All settings** opens every
 option, grouped by section with a search box, and the project file itself as
 text (**Apply** checks and loads it). Changes are saved before a run;
 **Save** (Ctrl+S) saves them at once.
+
+The **Scenario** card shows the [scenario](scenarios.md) the project was
+set up from; picking another one sets the project up for it. When settings
+were changed since, the card says how many, and **Apply again** sets them
+back. **Save as scenario…** keeps the project's settings as one of your
+scenarios for new projects, and **Import…** adds a scenario file.
 
 The **Photo folders** card lists the folder of the photos and any more
 folders, such as a second flight or the oblique cameras; **Add folder…**

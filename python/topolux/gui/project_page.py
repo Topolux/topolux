@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QScrollArea,
     QStackedWidget,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from topolux import scenarios as SC
 from topolux.core.config import Config, dump_config
 from topolux.gui import fields as F
 from topolux.gui import presets, scan, theme
@@ -212,6 +215,9 @@ class OverviewView(QWidget):
     preset_chosen = Signal(str)
     mode_chosen = Signal(str)
     output_toggled = Signal(str, bool)
+    scenario_chosen = Signal(str)  # key, "" for none
+    scenario_save_requested = Signal()
+    scenario_import_requested = Signal()
     advanced_requested = Signal()
 
     def __init__(self, parent=None):
@@ -262,6 +268,30 @@ class OverviewView(QWidget):
         lay.addWidget(fc)
         self.check = CheckCard()
         lay.addWidget(self.check)
+        # scenario
+        sc = Card(tr("Scenario"), tr("A ready setup for a kind of work: which steps run and with which settings. "
+                                     "Save your own settings as a scenario to use them in other projects."))
+        self.sc_chip = Chip("")
+        self.sc_chip.hide()
+        sc.header.addWidget(self.sc_chip)
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
+        self.sc_combo = QComboBox()
+        self.sc_combo.setMinimumWidth(260)
+        self.sc_combo.activated.connect(lambda i: self.scenario_chosen.emit(self.sc_combo.itemData(i) or ""))
+        srow.addWidget(self.sc_combo, 1)
+        self.sc_again = button(tr("Apply again"), "flat", "refresh",
+                               lambda: self.scenario_chosen.emit(self.sc_combo.currentData() or ""),
+                               tr("Set the changed settings back to the scenario's"))
+        self.sc_again.hide()
+        srow.addWidget(self.sc_again)
+        srow.addWidget(button(tr("Save as scenario…"), "flat", "file", self.scenario_save_requested.emit))
+        srow.addWidget(button(tr("Import…"), "flat", "folder", self.scenario_import_requested.emit,
+                              tr("Add a scenario file to your scenarios")))
+        sc.add(srow)
+        self.sc_text = label("", "muted", wrap=True)
+        sc.add(self.sc_text)
+        lay.addWidget(sc)
         # kind of project
         m = Card(tr("Kind of project"), tr("Changes the outputs and how the photos are matched and scaled."))
         mrow = QHBoxLayout()
@@ -443,9 +473,49 @@ class OverviewView(QWidget):
             w.setChecked(on)
             w.blockSignals(False)
 
+    def fill_scenarios(self, current: str = ""):
+        """List the built-in and the user's scenarios; ``current`` is the project's."""
+        self.sc_combo.blockSignals(True)
+        self.sc_combo.clear()
+        self.sc_combo.addItem(tr("None"), "")
+        self._scenarios = {sc.key: sc for sc in SC.all_scenarios()}
+        for sc in self._scenarios.values():
+            self.sc_combo.addItem(tr(sc.title) if sc.builtin else sc.title, sc.key)
+        if current and current not in self._scenarios:
+            self.sc_combo.addItem(tr("{s} (not found)", s=current), current)
+        i = self.sc_combo.findData(current)
+        self.sc_combo.setCurrentIndex(max(i, 0))
+        self.sc_combo.blockSignals(False)
+
+    def _show_scenario(self, cfg: Config):
+        key = cfg.project.scenario
+        if getattr(self, "_scenarios", None) is None or self.sc_combo.findData(key) < 0:
+            self.fill_scenarios(key)
+        else:
+            self.sc_combo.blockSignals(True)
+            self.sc_combo.setCurrentIndex(self.sc_combo.findData(key))
+            self.sc_combo.blockSignals(False)
+        sc = self._scenarios.get(key)
+        changed = []
+        if sc is not None:
+            try:
+                changed = SC.changes(cfg, sc)
+            except ValueError:
+                changed = []
+        self.sc_chip.set(tr("{n} settings changed", n=len(changed)) if changed else "", "chip-muted")
+        self.sc_chip.setVisible(bool(changed))
+        self.sc_again.setVisible(bool(changed))
+        if sc is None:
+            self.sc_text.setText(tr("This scenario is not on this computer.") if key else "")
+        else:
+            lines = [tr(sc.summary) if sc.builtin else sc.summary]
+            lines += ["• " + (tr(h) if sc.builtin else h) for h in sc.hints]
+            self.sc_text.setText("\n".join(x for x in lines if x))
+
     def set_config(self, cfg: Config, survey: scan.SurveyScan | None):
         self.name.setText(cfg.project.name)
         self.where.setText(str(cfg.base_dir))
+        self._show_scenario(cfg)
         for k, b in self.m_buttons.items():
             b.setChecked(k == cfg.project.mode)
         cur = presets.current_preset(cfg)
@@ -591,6 +661,9 @@ class ProjectPage(QStackedWidget):
         self.overview.preset_chosen.connect(self._preset)
         self.overview.mode_chosen.connect(self._mode)
         self.overview.output_toggled.connect(self._output)
+        self.overview.scenario_chosen.connect(self.use_scenario)
+        self.overview.scenario_save_requested.connect(self._ask_save_scenario)
+        self.overview.scenario_import_requested.connect(self._ask_import_scenario)
         self.overview.check.exclude_changed.connect(lambda names: self._edit("project.exclude", names))
         self.settings.changed.connect(self._from_settings)
         self.timer = QTimer(self)
@@ -671,6 +744,68 @@ class ProjectPage(QStackedWidget):
             new = presets.with_mode(self.cfg, mode)
             self.set_config(new)  # rescans when the mode changes which videos are used
             self.changed.emit(new)
+
+    def use_scenario(self, key: str):
+        """Set the project up for a scenario (``""``: no scenario; the settings stay as they are)."""
+        if self.cfg is None:
+            return
+        try:
+            new = SC.apply(self.cfg, SC.find(key)) if key else F.with_value(self.cfg, "project.scenario", "")
+        except (KeyError, ValueError) as exc:
+            self.overview.set_config(self.cfg, self.survey)
+            self.overview.notes.setText(str(exc).strip("'\""))
+            self.overview.notes.show()
+            return
+        self.overview.notes.hide()
+        self.set_config(new)
+        self.changed.emit(new)
+
+    def save_scenario(self, title: str, overwrite: bool = False) -> Path:
+        """Save the project's settings as a user scenario and mark the project as following it."""
+        sc = SC.from_config(self.cfg, title)
+        path = SC.save(sc, overwrite=overwrite)
+        new = F.with_value(self.cfg, "project.scenario", sc.key)
+        self.overview.fill_scenarios(sc.key)
+        self._apply(new)
+        return path
+
+    def import_scenario(self, path) -> SC.Scenario:
+        sc = SC.import_file(path, overwrite=True)
+        self.overview.fill_scenarios(self.cfg.project.scenario if self.cfg else "")
+        return sc
+
+    def _ask_save_scenario(self):
+        if self.cfg is None:
+            return
+        title, ok = QInputDialog.getText(self, tr("Save as scenario…"), tr("Name of the scenario"))
+        if not ok or not title.strip():
+            return
+        try:
+            path = self.save_scenario(title)
+        except FileExistsError:
+            r = QMessageBox.question(self, "Topolux", tr("There is already a scenario called {s}. Replace it?",
+                                                         s=title.strip()))
+            if r != QMessageBox.Yes:
+                return
+            path = self.save_scenario(title, overwrite=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "Topolux", tr("Could not save the scenario:\n{e}", e=exc))
+            return
+        self.overview.notes.setText(tr("Saved as a scenario in {f}", f=path.parent))
+        self.overview.notes.show()
+
+    def _ask_import_scenario(self):
+        f, _ = QFileDialog.getOpenFileName(self, tr("Import…"), str(Path.home()),
+                                           tr("Scenarios (*.toml);;All files (*)"))
+        if not f:
+            return
+        try:
+            sc = self.import_scenario(f)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Topolux", tr("Could not read the scenario:\n{e}", e=exc))
+            return
+        self.overview.notes.setText(tr("{s} was added to your scenarios.", s=sc.title))
+        self.overview.notes.show()
 
     def _output(self, section, on):
         self._apply(presets.set_output(self.cfg, section, on))
