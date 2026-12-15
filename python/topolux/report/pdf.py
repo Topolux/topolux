@@ -33,6 +33,25 @@ def _n(v, digits: int = 3) -> str:
     return _num(v, digits)
 
 
+SPEED_SOURCES = {"photo": "the photo metadata", "positions": "the GNSS positions", "model": "the model"}
+
+
+def shutter_summary(rs: dict) -> str:
+    """One paragraph on the rolling shutter correction of the bundle adjustment."""
+    text = f"{rs.get('images', 0)} photos corrected"
+    if rs.get("images_without_speed"):
+        text += f" ({rs['images_without_speed']} without a flight speed left uncorrected)"
+    src = ", ".join(f"{SPEED_SOURCES.get(k, k)}: {n}" for k, n in (rs.get("speed_from") or {}).items())
+    text += (f". Flight speed {_n(rs.get('speed_m_s'), 1)} m/s (prior from {src}), fitted "
+             f"{_n(rs.get('speed_fitted_m_s'), 1)} m/s and {_n(rs.get('rotation_deg_s'), 2)} °/s.")
+    ef = rs.get("effect") or {}
+    if ef:
+        text += (f" The motion during the readout moved image points by {_n(ef.get('median_px'), 2)} px (median of "
+                 f"the largest shift per photo, at most {_n(ef.get('max_px'), 2)} px); the orientations, orthophotos "
+                 "and check points include it, dense matching uses the corrected mid-readout orientations without it.")
+    return text
+
+
 def write_pdf(data: dict, path: Path) -> Path:
     from xml.sax.saxutils import escape
 
@@ -182,6 +201,15 @@ def write_pdf(data: dict, path: Path) -> Path:
         if pr.get("sigma0") is not None:
             rows.append(["A posteriori sigma0", _n(pr["sigma0"], 3)])
         story.append(table(rows, header=False, col_widths=[70 * mm, width - 70 * mm]))
+        rs = g.get("rolling_shutter") or {}
+        if rs.get("cameras"):
+            story.append(P("Rolling shutter", h3))
+            rows = [["Camera", "Readout (ms)", "Correction"]]
+            rows += [[c.get("label", ""), _n(c["readout_ms"], 1) if c.get("readout_ms") else "-",
+                      P(str(c.get("reason", "")), small)] for c in rs["cameras"]]
+            story.append(table(rows, col_widths=[30 * mm, 24 * mm, width - 54 * mm]))
+            if rs.get("enabled"):
+                story.append(P(shutter_summary(rs), small))
         if g.get("intrinsics"):
             story.append(P("Camera calibration", h3))
             hdr = ["Camera", ""] + list(INTR)

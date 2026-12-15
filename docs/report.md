@@ -32,6 +32,11 @@ five or more photos, and warns when less than half has that many.
 and the number of those photos (from the COLMAP database), and the 3D tie
 points it measures. The weakest photos come first in the PDF.
 
+**Rolling shutter.** The readout time used for each camera and why, the
+photos corrected, the flight speed and where its prior came from, the fitted
+speed and turn rate, and the image shift that the motion during the readout
+caused. See [Rolling shutter](rolling-shutter.md).
+
 **Reprojection errors.** A histogram of the tie point residuals in pixels
 and, per camera, the mean residual vector in an 8 x 6 grid of the sensor.
 A pattern across the sensor (vectors turning around the centre, growing

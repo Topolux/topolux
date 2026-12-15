@@ -117,6 +117,14 @@ code { font-size:13px; }
   <tr><th>Observations used / dropped</th><td>{{ (ob.get('total', 0) - ob.get('dropped', 0)) }} / {{ ob.get('dropped', 0) }}</td></tr>
   {% for r in georef.get('rounds', []) %}<tr><th>Round {{ loop.index }}</th><td>{{ r.iterations }} iterations, {{ r.solver }} ({{ r.backend }}), {{ r.termination }}, {{ r.seconds | num(2) }} s</td></tr>{% endfor %}
 </table>
+{% set rs = georef.get('rolling_shutter') or {} %}{% if rs.get('cameras') %}
+<h3>Rolling shutter</h3>
+<table><tr><th>Camera</th><th>Readout (ms)</th><th>Correction</th></tr>
+{% for c in rs.cameras %}<tr><td>{{ c.label }}</td><td>{{ c.readout_ms | num(1) if c.readout_ms else '-' }}</td><td>{{ c.reason }}</td></tr>{% endfor %}
+</table>
+{% if rs.get('enabled') %}{% set ef = rs.get('effect') or {} %}{% set sf = rs.get('speed_from') or {} %}
+<p>{{ rs.images }} photos corrected{% if rs.get('images_without_speed') %} ({{ rs.images_without_speed }} without a flight speed left uncorrected){% endif %}. Flight speed {{ rs.speed_m_s | num(1) }} m/s (prior from {% for k, n in sf.items() %}{{ {'photo': 'the photo metadata', 'positions': 'the GNSS positions', 'model': 'the model'}[k] }}: {{ n }}{{ ', ' if not loop.last }}{% endfor %}), fitted {{ rs.get('speed_fitted_m_s') | num(1) }} m/s and {{ rs.get('rotation_deg_s') | num(2) }} °/s.{% if ef %} The motion during the readout moved image points by {{ ef.median_px | num(2) }} px (median of the largest shift per photo, at most {{ ef.max_px | num(2) }} px); the orientations, orthophotos and check points include it, dense matching uses the corrected mid-readout orientations without it.{% endif %}</p>
+{% endif %}{% endif %}
 {% if georef.get('intrinsics') %}
 <h3>Camera calibration</h3>
 <table><tr><th>Camera</th><th></th><th>fx</th><th>fy</th><th>cx</th><th>cy</th><th>k1</th><th>k2</th><th>k3</th><th>p1</th><th>p2</th></tr>

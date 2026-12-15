@@ -210,7 +210,7 @@ class MarkingSession:
         return {im.name: i for i, im in self.recon.images.items() if i in self.recon.poses}
 
     def _project_all(self, X: np.ndarray, source: str, skip=()) -> list[Suggestion]:
-        from topolux.core.camera import project
+        from topolux.core.rolling_shutter import pose_project
 
         out = []
         for name, iid in self._registered().items():
@@ -218,7 +218,7 @@ class MarkingSession:
                 continue
             im = self.recon.images[iid]
             pose = self.recon.poses[iid]
-            uv, depth = project(X.reshape(1, 3), pose.R, pose.t, self.recon.cameras[im.camera_id].brown)
+            uv, depth = pose_project(X.reshape(1, 3), pose, self.recon.cameras[im.camera_id])
             u, v = uv[0]
             if not (np.isfinite(u) and np.isfinite(v)) or depth[0] <= 0:
                 continue
@@ -230,6 +230,7 @@ class MarkingSession:
 
     def triangulated(self, point: str):
         """(X in the model frame, reprojection errors px, images) from the marks, or None."""
+        from topolux.core.rolling_shutter import pose_view
         from topolux.georef.triangulate import triangulate
 
         reg = self._registered()
@@ -240,7 +241,8 @@ class MarkingSession:
                 continue
             im = self.recon.images[iid]
             p = self.recon.poses[iid]
-            views.append((self.recon.cameras[im.camera_id].brown, p.R, p.t))
+            cam = self.recon.cameras[im.camera_id]
+            views.append((cam.brown, *pose_view(p, cam, uv)))
             uvs.append(uv)
             names.append(img)
         if len(views) < 2:

@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.16.0
+
+Rolling shutter correction for drone cameras that read the sensor out row
+by row.
+
+- **Bundle adjustment:** for each photo of a rolling shutter camera, the
+  velocity and turn rate during the readout are solved with the position and
+  orientation; every tie point uses the camera of its own image row. Solved
+  in the compiled core and its NumPy twin, which give the same result.
+- **Camera table with sources:** readout times of the DJI Phantom 3 and 4,
+  Inspire 1 (X3, X5), Phantom 2 Vision+, Mavic 2 Pro, Mavic 3 and GoPro
+  Hero 4; Phantom 4 Pro and RTK, Zenmuse P1, Mavic 3 Enterprise and the eBee
+  camera are listed as mechanical or global shutters. `topolux shutter`
+  prints the table.
+- **Settings:** `[adjust] rolling_shutter` (`auto` by default: known rolling
+  shutter cameras are corrected, others are not) and `readout_ms` for a
+  camera that is not in the table; `topolux run --rolling-shutter` and
+  `--readout-ms`; both under Bundle adjustment in the desktop interface.
+- **Flight speed:** taken from the DJI flight speed in the photo metadata,
+  else from the photo times and camera positions, else from the model.
+  Photos without a speed are left uncorrected.
+- **Same model downstream:** orthophoto and true orthophoto (compiled and
+  NumPy kernels), check point and GCP triangulation, and the predicted target
+  positions in GCP marking. Dense matching uses the corrected orientations,
+  and the report states the image shift that remains there.
+- **Quality report and PDF:** a Rolling shutter part with the readout time of
+  each camera, the photos corrected, the speed and its source, and the image
+  shift caused by the motion.
+- **Control point triangulation** is better conditioned (centred and scaled
+  before solving, then refined), which also helps without a rolling shutter.
+- **Sample:** `topolux sample --rolling-shutter` renders the survey row by
+  row from a moving DJI FC330.
+- New page `docs/rolling-shutter.md`.
+
+Checked on synthetic data: on blocks flown at 10 m/s with cross wind, check
+point RMSE drops from 4 to 5 cm to 1.2 to 2 cm with the correction and the
+focal length stays unbiased; on a hovering block it does not change by more
+than 0.5 cm. On the rolling shutter sample the check point error is 0.7 cm
+with the correction and 41.5 cm without.
+
 ## 1.15.0
 
 Vector digitizing: point, line and polygon layers on the orthomosaic, with

@@ -10,6 +10,7 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 POSE_DIM = 6
+MOTION_DIM = 6
 INTR_DIM = 9
 INTRINSIC_NAMES = ("fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3")
 
@@ -42,6 +43,15 @@ class BundleProblem:
     # Offset of the GNSS antenna from the camera centre in the camera frame
     # (m). Centre priors then constrain the antenna A = C + R^T L.
     lever_arm: np.ndarray | None = None     # (N, 3)
+    # Rolling shutter: time of each observation's image row relative to the
+    # pose (s), and per pose the motion during the readout: angular velocity
+    # (rad/s) and velocity (m/s), both in the camera frame. The camera
+    # coordinates of an observation are x = (I + s [omega]x) (R X + t - s v).
+    obs_time: np.ndarray | None = None      # (M,)
+    motion: np.ndarray | None = None        # (N, 6)
+    motion_free: np.ndarray | None = None   # (N, 6) uint8
+    motion_prior: np.ndarray | None = None  # (N, 6)
+    motion_sigma: np.ndarray | None = None  # (N, 6)
 
     def __post_init__(self):
         f64 = lambda a, shape: np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(shape))  # noqa: E731
@@ -70,6 +80,21 @@ class BundleProblem:
         self.point_sigma = nan(self.point_sigma, (P, 3))
         self.lever_arm = f64(np.zeros((N, 3)) if self.lever_arm is None else np.broadcast_to(self.lever_arm, (N, 3)),
                              (N, 3))
+        self.obs_time = f64(np.zeros(M) if self.obs_time is None else np.broadcast_to(self.obs_time, (M,)).copy(), (M,))
+        self.motion = f64(np.zeros((N, 6)) if self.motion is None else self.motion, (N, 6))
+        self.motion_free = u8(self.motion_free, (N, 6), 0)
+        self.motion_prior = nan(self.motion_prior, (N, 6))
+        self.motion_sigma = nan(self.motion_sigma, (N, 6))
+
+    @property
+    def pose_dim(self) -> int:
+        """Parameters per pose in the reduced system: 6, or 12 when motion is estimated."""
+        return POSE_DIM + MOTION_DIM if self.motion_free.any() else POSE_DIM
+
+    def select_observations(self, keep: np.ndarray) -> "BundleProblem":
+        """Copy without the observations where ``keep`` is false."""
+        return replace(self, obs_pose=self.obs_pose[keep], obs_point=self.obs_point[keep],
+                       obs_uv=self.obs_uv[keep], obs_sigma=self.obs_sigma[keep], obs_time=self.obs_time[keep])
 
     @property
     def sizes(self) -> tuple[int, int, int, int]:
@@ -123,7 +148,8 @@ def solve(problem: BundleProblem, options: BundleOptions | None = None, native: 
         s = _core.bundle_adjust(
             p.R, p.t, p.intr, p.pose_cam, p.pose_free, p.intr_free, p.X, p.point_free,
             p.obs_pose, p.obs_point, p.obs_uv, p.obs_sigma, p.center_prior, p.center_sigma, p.lever_arm,
-            p.point_prior, p.point_sigma, options.max_iterations, options.huber, options.function_tolerance,
+            p.point_prior, p.point_sigma, p.obs_time, p.motion, p.motion_free, p.motion_prior, p.motion_sigma,
+            options.max_iterations, options.huber, options.function_tolerance,
             options.parameter_tolerance, options.dense_max_dim, options.pcg_max_iterations, options.pcg_tolerance,
         )
         errors = np.asarray(s.pop("reprojection_errors"))

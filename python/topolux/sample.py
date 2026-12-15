@@ -9,6 +9,12 @@ and surface are kept in ``truth/`` so results can be checked.
 
 The scene is rendered by marching rays through a height grid, so it is
 fully deterministic for a given seed.
+
+With ``rolling_shutter`` (``topolux sample --rolling-shutter``) the photos are
+taken in flight by a rolling shutter camera: each image row is rendered from
+where the drone was when that row was read out (33 ms readout of a DJI
+FC330), and the photos carry DJI flight speeds and sub-second times, so the
+correction of the bundle adjustment can be tried and seen in the report.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from topolux.core.camera import pixel_to_normalized, project
 CRS = "EPSG:32635"  # UTM 35N
 ORIGIN = (660_000.0, 4_540_000.0)  # near Istanbul
 GROUND = 50.0  # ellipsoidal height of the ground (m)
+RS_CAMERA = ("DJI", "FC330", 0.033)  # make, model, readout (s) of the rolling shutter sample
 
 
 @dataclass
@@ -46,6 +53,10 @@ class SampleSpec:
     gnss_bias: tuple[float, float, float] = (1.2, -0.8, 2.5)
     gnss_noise_h: float = 0.8
     gnss_noise_v: float = 1.5
+    # photos taken in flight by a rolling shutter camera (see the module docs)
+    rolling_shutter: bool = False
+    speed: float = 9.0  # flight speed along the lines (m/s)
+    wind: float = 2.5  # drift across the lines (m/s)
 
     @property
     def gsd(self) -> float:
@@ -189,22 +200,31 @@ def look_down(yaw: float) -> np.ndarray:
     return np.stack([x_cam, np.cross(z_cam, x_cam), z_cam])
 
 
-def render(scene: Scene, grid: HeightGrid, R, C, brown, w, h, step: float = 0.4):
-    """Ray march against the height grid, then refine by bisection."""
+def render(scene: Scene, grid: HeightGrid, R, C, brown, w, h, step: float = 0.4, velocity=None,
+           readout: float = 0.0):
+    """Ray march against the height grid, then refine by bisection.
+
+    With ``velocity`` (world, m/s) and ``readout`` (s), each row is seen from
+    the camera centre at its readout time; ``C`` is the centre at mid-readout.
+    """
     uu, vv = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
     xn = pixel_to_normalized(np.stack([uu.ravel(), vv.ravel()], 1), brown)
+    C = np.broadcast_to(np.asarray(C, float), (len(xn), 3))
+    if velocity is not None and readout > 0:
+        s = readout * (vv.ravel() / h - 0.5)
+        C = C + s[:, None] * np.asarray(velocity, float)
     # world directions (rows of [x, y, 1] times R), d_z < 0. Written out rather than with @: the
     # images render in parallel threads, and OpenBLAS in numpy 2.2 for Python 3.10 on Windows
     # crashes when several threads multiply matrices at once.
     d = xn[:, :1] * R[0] + xn[:, 1:2] * R[1] + R[2]
     d /= -d[:, 2:3]  # unit drop in z per unit t
-    t_lo = np.full(len(d), C[2] - grid.zmax - 0.01)
-    t_hi = np.full(len(d), C[2] - grid.zmin + 0.01)
+    t_lo = C[:, 2] - grid.zmax - 0.01
+    t_hi = C[:, 2] - grid.zmin + 0.01
     active = np.arange(len(d))
     t = t_lo.copy()
     while len(active):
         ta = t[active]
-        p = C + ta[:, None] * d[active]
+        p = C[active] + ta[:, None] * d[active]
         below = p[:, 2] <= grid(p[:, 0], p[:, 1])
         hit = active[below]
         t_hi[hit] = ta[below]
@@ -242,18 +262,23 @@ def _dms(deg: float):
     return (_rational(d, 1), _rational(m, 1), _rational(s, 100000))
 
 
-def exif_bytes(lat: float, lon: float, h: float, focal_px: float, index: int) -> bytes:
+def exif_bytes(lat: float, lon: float, h: float, focal_px: float, index: int, seconds: float | None = None,
+               camera: tuple[str, str] = ("Topolux", "Sample camera")) -> bytes:
+    """EXIF of a sample photo; taken ``seconds`` (default ``index``) after 10:00 on the survey day."""
+    secs = float(index if seconds is None else seconds)
+    whole = int(secs)
+    stamp = f"2026:06:01 {10 + whole // 3600:02d}:{whole // 60 % 60:02d}:{whole % 60:02d}"
     exif = Image.Exif()
-    exif[271] = "Topolux"
-    exif[272] = "Sample camera"
-    exif[306] = f"2026:06:01 10:{index // 60:02d}:{index % 60:02d}"
+    exif[271], exif[272] = camera
+    exif[306] = stamp
     focal_mm = 8.8
     exif[0x8769] = {
         37386: _rational(focal_mm),  # FocalLength
         41486: _rational(focal_px / focal_mm),  # FocalPlaneXResolution (pixels per mm)
         41487: _rational(focal_px / focal_mm),
         41488: 4,  # unit: mm
-        36867: f"2026:06:01 10:{index // 60:02d}:{index % 60:02d}",
+        36867: stamp,
+        37521: f"{round((secs - whole) * 1000):03d}"[:3],  # SubSecTimeOriginal (ms)
     }
     exif[0x8825] = {
         1: "N" if lat >= 0 else "S", 2: _dms(lat), 3: "E" if lon >= 0 else "W", 4: _dms(lon),
@@ -262,13 +287,18 @@ def exif_bytes(lat: float, lon: float, h: float, focal_px: float, index: int) ->
     return exif.tobytes()
 
 
-def xmp_bytes(yaw_deg: float, relative_altitude: float) -> bytes:
-    """DJI-style XMP with the gimbal angles of a nadir photo."""
+def xmp_bytes(yaw_deg: float, relative_altitude: float, speed_enu=None) -> bytes:
+    """DJI-style XMP with the gimbal angles of a nadir photo and, optionally, the flight speed (east, north, up)."""
+    speed = ""
+    if speed_enu is not None:  # DJI: X north, Y east, Z down
+        ve, vn, vu = speed_enu
+        speed = (f'drone-dji:FlightXSpeed="{vn:+.2f}" drone-dji:FlightYSpeed="{ve:+.2f}" '
+                 f'drone-dji:FlightZSpeed="{-vu:+.2f}" ')
     return (
         '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
         '<rdf:Description xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
         f'drone-dji:GimbalYawDegree="{yaw_deg:+.2f}" drone-dji:GimbalPitchDegree="-90.00" '
-        f'drone-dji:GimbalRollDegree="+0.00" drone-dji:RelativeAltitude="{relative_altitude:+.2f}"/>'
+        f'drone-dji:GimbalRollDegree="+0.00" {speed}drone-dji:RelativeAltitude="{relative_altitude:+.2f}"/>'
         "</rdf:RDF></x:xmpmeta>"
     ).encode()
 
@@ -312,13 +342,19 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     grid = HeightGrid(scene, min(0.1, spec.gsd))
     brown = np.array([spec.focal_px, spec.focal_px, spec.width / 2 + 3.2, spec.height / 2 - 2.1, spec.k1,
                       0.008, 0.0004, -0.0003, 0, 0, 0, 0])
-    names, centers, poses, yaws = [], [], [], []
+    names, centers, poses, yaws, velocities, times = [], [], [], [], [], []
     k = 0
+    clock = 0.0
     for i, x in enumerate(xs):
         line = ys if i % 2 == 0 else ys[::-1]  # serpentine flight
         yaw = np.pi / 2 if i % 2 == 0 else -np.pi / 2
-        for y in line:
+        heading = 1.0 if i % 2 == 0 else -1.0
+        for j, y in enumerate(line):
             k += 1
+            # in flight: along the line plus a drift across it; times from the distance flown
+            velocities.append(np.array([spec.wind, heading * spec.speed, 0.0]) + rng.normal(0, 0.3, 3) * [1, 1, 0.3])
+            clock += (dy / spec.speed if j else 12.0) if k > 1 else 0.0
+            times.append(clock)
             C = np.array([x + rng.normal(0, 0.3), y + rng.normal(0, 0.3),
                           GROUND + spec.flight_height + rng.normal(0, 0.3)])
             R = look_down(yaw + rng.normal(0, 0.02))
@@ -337,12 +373,17 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     llh = transform(utm, CRS, "EPSG:4979")
     obs = []
 
+    rs = spec.rolling_shutter
+    readout = RS_CAMERA[2] if rs else 0.0
+
     def shoot(n):
-        img, _ = render(scene, grid, poses[n], centers[n], brown, spec.width, spec.height)
+        img, _ = render(scene, grid, poses[n], centers[n], brown, spec.width, spec.height,
+                        velocity=velocities[n] if rs else None, readout=readout)
         lat, lon, h = llh[n]
-        Image.fromarray(img).save(root / "images" / names[n], quality=spec.jpeg_quality,
-                                  exif=exif_bytes(lat, lon, h, spec.focal_px, n),
-                                  xmp=xmp_bytes(yaws[n], spec.flight_height))
+        exif = (exif_bytes(lat, lon, h, spec.focal_px, n, times[n], RS_CAMERA[:2]) if rs
+                else exif_bytes(lat, lon, h, spec.focal_px, n))
+        Image.fromarray(img).save(root / "images" / names[n], quality=spec.jpeg_quality, exif=exif,
+                                  xmp=xmp_bytes(yaws[n], spec.flight_height, velocities[n] if rs else None))
 
     from concurrent.futures import ThreadPoolExecutor
 
@@ -350,11 +391,18 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
         for done, _ in enumerate(ex.map(shoot, range(len(names))), 1):
             if progress:
                 progress(done / len(names))
-    for name, C, R in zip(names, centers, poses):
+    from topolux.core import rolling_shutter as rsm
+
+    for name, C, R, vel in zip(names, centers, poses, velocities):
         t = -R @ C
         for gname, (gx, gy) in scene.targets.items():
             gz = float(grid(np.array([gx]), np.array([gy]))[0])
-            uv, depth = project(np.array([[gx, gy, gz]]), R, t, brown)
+            if rs:
+                u, v, z = rsm.project(np.array([[gx, gy, gz]]), brown, R, t, np.r_[0, 0, 0, R @ vel], readout,
+                                      spec.height, iterations=8)
+                uv, depth = np.c_[u, v], z
+            else:
+                uv, depth = project(np.array([[gx, gy, gz]]), R, t, brown)
             u, v = uv[0]
             if depth[0] > 0 and 20 < u < spec.width - 20 and 20 < v < spec.height - 20:
                 obs.append((gname, name, u, v))
@@ -386,7 +434,7 @@ def make_sample(root, spec: SampleSpec | None = None, progress=None, threads: in
     info = {"images": len(names), "gsd_m": spec.gsd, "extent_local": extent, "crs": CRS,
             "origin": ORIGIN, "buildings": len(scene.boxes), "spec": spec.__dict__}
     (root / "truth" / "info.json").write_text(json.dumps(info, indent=2))
-    (root / "topolux.toml").write_text(SAMPLE_TOML)
+    (root / "topolux.toml").write_text(SAMPLE_TOML + (SAMPLE_TOML_RS if rs else ""))
     return Sample(root, names, np.array(centers), gcps, info)
 
 
@@ -408,4 +456,11 @@ sigma_v = 3.0
 file = "gcp.csv"
 observations = "gcp_obs.csv"
 crs = "EPSG:32635"
+"""
+
+SAMPLE_TOML_RS = """
+[adjust]
+# the photos were taken in flight by a DJI FC330 (rolling shutter, 33 ms readout in
+# the camera table); "auto" corrects it, false shows the result without the correction
+rolling_shutter = "auto"
 """

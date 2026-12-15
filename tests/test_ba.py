@@ -421,10 +421,7 @@ def test_precision_with_unseen_pose(adjusted, native):
 
     if native and not accel.native_available():
         pytest.skip("compiled core not built")
-    p = adjusted.copy()
-    keep = p.obs_pose != 3  # a pose with no tie points would make the system singular
-    p.obs_pose, p.obs_point, p.obs_uv = p.obs_pose[keep], p.obs_point[keep], p.obs_uv[keep]
-    p.obs_sigma = p.obs_sigma[keep] if np.ndim(p.obs_sigma) else p.obs_sigma
+    p = adjusted.select_observations(adjusted.obs_pose != 3)  # a pose with no tie points makes it singular
     est = estimate(p, BundleOptions(huber=0), native=native)
     assert est["weak_poses"] == 1 and "error" not in est
     assert est["intrinsics"][0]["sigma"]["fx"] > 0

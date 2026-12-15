@@ -55,3 +55,22 @@ def test_sample_cli(tmp_path, capsys):
                     "--image-size", "320x240"]) == 0
     assert len(list((out / "images").glob("*.JPG"))) == 4
     assert cli_main(["-q", "sample", str(out)]) == 1  # will not overwrite
+
+
+def test_rolling_shutter_sample(tmp_path):
+    """Photos taken in flight: DJI FC330 metadata, flight speeds, sub-second times, targets where measured."""
+    s = make_sample(tmp_path, SampleSpec(**SMALL, rolling_shutter=True, speed=12.0), threads=2)
+    metas = [read_image_meta(tmp_path / "images" / n) for n in s.names]
+    assert {(m.make, m.model) for m in metas} == {("DJI", "FC330")}
+    assert all(m.speed is not None and 10 < np.hypot(m.speed[0], m.speed[1]) < 14 for m in metas)
+    gap = metas[1].timestamp - metas[0].timestamp
+    assert 0 < gap < 10 and gap % 1 != 0  # times from the distance flown, with milliseconds
+    assert 'rolling_shutter = "auto"' in (tmp_path / "topolux.toml").read_text()
+    with open(tmp_path / "gcp_obs.csv") as fh:
+        rows = list(csv.DictReader(fh))
+    assert rows
+    for r in rows[:6]:  # the measurements follow the row-by-row rendering
+        img = np.asarray(Image.open(tmp_path / "images" / r["image"]).convert("L"), dtype=float)
+        u, v = int(round(float(r["u"]) - 0.5)), int(round(float(r["v"]) - 0.5))
+        win = img[v - 2:v + 3, u - 2:u + 3]
+        assert win.max() - win.min() > 80, (r, win)

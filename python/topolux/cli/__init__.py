@@ -69,6 +69,10 @@ def cmd_run(a) -> int:
         cfg.compute.threads = a.threads
     if a.no_native:
         cfg.compute.native = False
+    if a.rolling_shutter is not None:
+        cfg.adjust.rolling_shutter = {"on": True, "off": False}.get(a.rolling_shutter, "auto")
+    if a.readout_ms is not None:
+        cfg.adjust.readout_ms = a.readout_ms
     force = a.force or ()
     times: dict[str, float] = {}
 
@@ -83,6 +87,23 @@ def cmd_run(a) -> int:
         if k in ctx.artifacts:
             print(f"{k:10s} {ctx.artifacts[k]}")
     print(format_times(times, wall))
+    return 0
+
+
+def cmd_shutter(a) -> int:
+    from topolux.core.rolling_shutter import KNOWN, lookup
+
+    rows = list(KNOWN.values())
+    if a.camera:
+        found = lookup("", a.camera)
+        if found is None:
+            print(f"{a.camera}: not in the table; set [adjust] readout_ms to correct it")
+            return 1
+        rows = [found]
+    for r in rows:
+        kind = "rolling" if r.rolling else "global"
+        ms = f"{r.readout_ms:g} ms" if r.readout_ms else "-"
+        print(f"{r.model:22s} {kind:8s} {ms:>7s}  {r.note}  [{r.source}]")
     return 0
 
 
@@ -418,7 +439,7 @@ def cmd_sample(a) -> int:
     base = SampleSpec()
     # keep the field of view and the overlaps when the image size changes
     spec = SampleSpec(nx=a.strips, ny=a.images_per_strip, seed=a.seed, width=w, height=h,
-                      focal_px=base.focal_px * w / base.width)
+                      focal_px=base.focal_px * w / base.width, rolling_shutter=a.rolling_shutter)
     n = spec.nx * spec.ny
     sample = make_sample(root, spec, threads=a.threads or 0,
                          progress=None if a.quiet else (lambda f: print(f"\rrendering {round(f * n)}/{n}", end="")))
@@ -539,7 +560,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", nargs="+", metavar="STAGE", help="rerun these stages, or 'all'")
     s.add_argument("--threads", type=int)
     s.add_argument("--no-native", action="store_true", help="use the NumPy kernels")
+    s.add_argument("--rolling-shutter", choices=("auto", "on", "off"),
+                   help="rolling shutter correction (default: [adjust] rolling_shutter, auto)")
+    s.add_argument("--readout-ms", type=float, help="sensor readout time in ms (overrides the camera table)")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("shutter", help="list the cameras with a known shutter type and readout time")
+    s.add_argument("camera", nargs="?", help="EXIF model to look up, for example FC330")
+    s.set_defaults(func=cmd_shutter)
 
     s = sub.add_parser("status", help="show which stages are done")
     s.add_argument("-c", "--config", default=".")
@@ -624,6 +652,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--images-per-strip", type=int, default=5)
     s.add_argument("--image-size", default="1200x900", help="WIDTHxHEIGHT in pixels")
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--rolling-shutter", action="store_true",
+                   help="photos taken in flight by a rolling shutter camera (DJI FC330, 33 ms readout)")
     s.add_argument("--threads", type=int)
     s.add_argument("--overwrite", action="store_true")
     s.set_defaults(func=cmd_sample)

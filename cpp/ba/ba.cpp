@@ -1,9 +1,10 @@
 // Bundle adjustment: Levenberg-Marquardt on the Schur-reduced camera system.
 //
 // Parameters per pose: a rotation increment w applied on the left
-// (R <- exp([w]x) R) and a translation increment; per camera group the
-// intrinsics fx, fy, cx, cy, k1, k2, p1, p2, k3; per point its position.
-// Jacobians come from forward-mode differentiation (Jet<18>).
+// (R <- exp([w]x) R) and a translation increment, followed by the rolling
+// shutter motion when it is estimated; per camera group the intrinsics fx,
+// fy, cx, cy, k1, k2, p1, p2, k3; per point its position. Jacobians come
+// from forward-mode differentiation (Jet<18>, Jet<24> with motion).
 #include "ba.hpp"
 
 #include <algorithm>
@@ -28,8 +29,8 @@
 namespace topolux {
 namespace {
 
-constexpr int kJ = 18;  // pose 0..5, intrinsics 6..14, point 15..17
-using J18 = Jet<kJ>;
+constexpr int kJ = 24;  // largest jet: pose 0..5, motion 6..11, intrinsics 12..20, point 21..23
+constexpr int kMaxPose = 12;
 constexpr double kMinDiag = 1e-6;
 constexpr double kMaxDiag = 1e32;
 constexpr double kMinDepth = 1e-9;
@@ -146,15 +147,24 @@ double huber_rho(double z, double k, double* weight) {
   return z;
 }
 
+// ``mo`` (angular velocity, velocity; may be null) and the row time ``s``
+// apply the rolling shutter model x = (I + s [omega]x) (x0 - s v).
 template <typename T>
 bool project_obs(const double* R, const double* t, const double* in, const T w[3], const T dt[3], const T f[9],
-                 const T X[3], T uv[2]) {
+                 const T X[3], const T* mo, double s, T uv[2]) {
   T y[3];
   for (int i = 0; i < 3; ++i) y[i] = R[3 * i] * X[0] + R[3 * i + 1] * X[1] + R[3 * i + 2] * X[2];
   T xc[3];
   xc[0] = y[0] + (w[1] * y[2] - w[2] * y[1]) + t[0] + dt[0];
   xc[1] = y[1] + (w[2] * y[0] - w[0] * y[2]) + t[1] + dt[1];
   xc[2] = y[2] + (w[0] * y[1] - w[1] * y[0]) + t[2] + dt[2];
+  if (mo && s != 0.0) {
+    const T z0 = xc[0] - s * mo[3], z1 = xc[1] - s * mo[4], z2 = xc[2] - s * mo[5];
+    const T o0 = s * mo[0], o1 = s * mo[1], o2 = s * mo[2];
+    xc[0] = z0 + (o1 * z2 - o2 * z1);
+    xc[1] = z1 + (o2 * z0 - o0 * z2);
+    xc[2] = z2 + (o0 * z1 - o1 * z0);
+  }
   if (!(value_of(xc[2]) > kMinDepth)) return false;
   const T xn = xc[0] / xc[2], yn = xc[1] / xc[2];
   const T r2 = xn * xn + yn * yn, r4 = r2 * r2, r6 = r4 * r2;
@@ -175,21 +185,26 @@ class Solver {
     N_ = p.n_poses;
     C_ = p.n_cams;
     P_ = p.n_points;
-    n_red_ = kPoseDim * N_ + kIntrDim * C_;
+    bool motion_free = false;
+    if (p.motion && p.motion_free && p.obs_time)
+      for (int64_t u = 0; u < 6 * N_ && !motion_free; ++u) motion_free = p.motion_free[u] != 0;
+    pd_ = motion_free ? kPoseDim + 6 : kPoseDim;
+    xo_ = pd_ + kIntrDim;
+    n_red_ = pd_ * N_ + kIntrDim * C_;
     build_point_index();
     build_structure();
   }
 
   BaSummary run();
   BaCovariance covariance(const std::vector<int64_t>& cols);
-  double evaluate(const double* R, const double* t, const double* intr, const double* X) const;
+  double evaluate(const double* R, const double* t, const double* intr, const double* X, const double* motion) const;
 
  private:
   // -- structure ----------------------------------------------------------
   int64_t block_of_pose(int64_t i) const { return i; }
   int64_t block_of_cam(int64_t c) const { return N_ + c; }
-  int block_dim(int64_t b) const { return b < N_ ? kPoseDim : kIntrDim; }
-  int64_t block_offset(int64_t b) const { return b < N_ ? kPoseDim * b : kPoseDim * N_ + kIntrDim * (b - N_); }
+  int block_dim(int64_t b) const { return b < N_ ? pd_ : kIntrDim; }
+  int64_t block_offset(int64_t b) const { return b < N_ ? pd_ * b : pd_ * N_ + kIntrDim * (b - N_); }
   uint64_t key(int64_t a, int64_t b) const { return (uint64_t)a * (uint64_t)(N_ + C_) + (uint64_t)b; }
 
   void build_point_index() {
@@ -246,22 +261,33 @@ class Solver {
   }
 
   // -- linearization --------------------------------------------------------
-  bool linearize_obs(int64_t k, const double* R, const double* t, const double* intr, const double* X,
-                     ObsLin& out) const {
+  // D = 18 (pose, intrinsics, point) or 24 (pose, motion, intrinsics, point).
+  template <int D>
+  bool linearize_obs_t(int64_t k, const double* R, const double* t, const double* intr, const double* X,
+                       ObsLin& out) const {
+    using JT = Jet<D>;
+    constexpr int pd = D - 12;
     const int64_t i = p_.obs_pose[k], j = p_.obs_point[k];
     const int64_t c = p_.pose_cam[i];
     const uint8_t* pf = p_.pose_free + 6 * i;
     const uint8_t* cf = p_.intr_free + 9 * c;
     const bool xf = !p_.point_free || p_.point_free[j];
     const double* in = intr + 12 * c;
-    J18 w[3], dt[3], f[9], Xj[3], uv[2];
+    const double s = p_.obs_time ? p_.obs_time[k] : 0.0;
+    JT w[3], dt[3], f[9], Xj[3], mo[6], uv[2];
     for (int a = 0; a < 3; ++a) {
-      w[a] = pf[a] ? J18(0.0, a) : J18(0.0);
-      dt[a] = pf[3 + a] ? J18(0.0, 3 + a) : J18(0.0);
-      Xj[a] = xf ? J18(X[3 * j + a], 15 + a) : J18(X[3 * j + a]);
+      w[a] = pf[a] ? JT(0.0, a) : JT(0.0);
+      dt[a] = pf[3 + a] ? JT(0.0, 3 + a) : JT(0.0);
+      Xj[a] = xf ? JT(X[3 * j + a], pd + 9 + a) : JT(X[3 * j + a]);
     }
-    for (int a = 0; a < 9; ++a) f[a] = cf[a] ? J18(in[a], 6 + a) : J18(in[a]);
-    out.valid = project_obs(R + 9 * i, t + 3 * i, in, w, dt, f, Xj, uv);
+    for (int a = 0; a < 9; ++a) f[a] = cf[a] ? JT(in[a], pd + a) : JT(in[a]);
+    const bool moving = p_.motion && s != 0.0;
+    if (moving) {
+      const double* m = p_.motion + 6 * i;
+      const uint8_t* mf = p_.motion_free ? p_.motion_free + 6 * i : nullptr;
+      for (int a = 0; a < 6; ++a) mo[a] = (pd == 12 && mf && mf[a]) ? JT(m[a], 6 + a) : JT(m[a]);
+    }
+    out.valid = project_obs(R + 9 * i, t + 3 * i, in, w, dt, f, Xj, moving ? mo : nullptr, s, uv);
     if (!out.valid) {
       out.cost = 0;
       return false;
@@ -271,19 +297,24 @@ class Solver {
     double r1 = (uv[1].a - p_.obs_uv[2 * k + 1]) * inv;
     double weight;
     out.cost = 0.5 * huber_rho(r0 * r0 + r1 * r1, o_.huber, &weight);
-    const double s = std::sqrt(weight) * inv;
+    const double sw = std::sqrt(weight) * inv;
     out.r[0] = r0 * std::sqrt(weight);
     out.r[1] = r1 * std::sqrt(weight);
-    for (int a = 0; a < kJ; ++a) {
-      out.J[0][a] = uv[0].v[a] * s;
-      out.J[1][a] = uv[1].v[a] * s;
+    for (int a = 0; a < D; ++a) {
+      out.J[0][a] = uv[0].v[a] * sw;
+      out.J[1][a] = uv[1].v[a] * sw;
     }
     return true;
   }
 
+  bool linearize_obs(int64_t k, const double* R, const double* t, const double* intr, const double* X,
+                     ObsLin& out) const {
+    return pd_ == kMaxPose ? linearize_obs_t<24>(k, R, t, intr, X, out) : linearize_obs_t<18>(k, R, t, intr, X, out);
+  }
+
   struct Touch {
     int64_t block;
-    double W[kIntrDim * 3];  // dim x 3
+    double W[kMaxPose * 3];  // dim x 3
   };
 
   struct PointLin {
@@ -316,18 +347,19 @@ class Solver {
       const int64_t i = p_.obs_pose[k];
       const int64_t bp = block_of_pose(i), bc = block_of_cam(p_.pose_cam[i]);
       // point terms
+      const int xo = xo_, io = pd_;
       for (int a = 0; a < 3; ++a) {
         for (int b = 0; b < 3; ++b)
-          pl.V[3 * a + b] += ol.J[0][15 + a] * ol.J[0][15 + b] + ol.J[1][15 + a] * ol.J[1][15 + b];
-        pl.gx[a] += ol.J[0][15 + a] * ol.r[0] + ol.J[1][15 + a] * ol.r[1];
+          pl.V[3 * a + b] += ol.J[0][xo + a] * ol.J[0][xo + b] + ol.J[1][xo + a] * ol.J[1][xo + b];
+        pl.gx[a] += ol.J[0][xo + a] * ol.r[0] + ol.J[1][xo + a] * ol.r[1];
       }
       Touch& tp = touch_of(pl, bp);
-      for (int a = 0; a < 6; ++a)
-        for (int b = 0; b < 3; ++b) tp.W[3 * a + b] += ol.J[0][a] * ol.J[0][15 + b] + ol.J[1][a] * ol.J[1][15 + b];
+      for (int a = 0; a < pd_; ++a)
+        for (int b = 0; b < 3; ++b) tp.W[3 * a + b] += ol.J[0][a] * ol.J[0][xo + b] + ol.J[1][a] * ol.J[1][xo + b];
       Touch& tc = touch_of(pl, bc);
       for (int a = 0; a < 9; ++a)
         for (int b = 0; b < 3; ++b)
-          tc.W[3 * a + b] += ol.J[0][6 + a] * ol.J[0][15 + b] + ol.J[1][6 + a] * ol.J[1][15 + b];
+          tc.W[3 * a + b] += ol.J[0][io + a] * ol.J[0][xo + b] + ol.J[1][io + a] * ol.J[1][xo + b];
       if (global) add_camera_terms(bp, bc, ol);
     }
     // control point prior
@@ -358,67 +390,88 @@ class Solver {
   }
 
   void add_camera_terms(int64_t bp, int64_t bc, const ObsLin& ol) {
-    double Upp[36], Upc[54], Ucc[81];
-    for (int a = 0; a < 6; ++a)
-      for (int b = 0; b < 6; ++b) Upp[6 * a + b] = ol.J[0][a] * ol.J[0][b] + ol.J[1][a] * ol.J[1][b];
-    for (int a = 0; a < 6; ++a)
-      for (int b = 0; b < 9; ++b) Upc[9 * a + b] = ol.J[0][a] * ol.J[0][6 + b] + ol.J[1][a] * ol.J[1][6 + b];
+    const int pd = pd_, io = pd_;
+    double Upp[kMaxPose * kMaxPose], Upc[kMaxPose * 9], Ucc[81];
+    for (int a = 0; a < pd; ++a)
+      for (int b = 0; b < pd; ++b) Upp[pd * a + b] = ol.J[0][a] * ol.J[0][b] + ol.J[1][a] * ol.J[1][b];
+    for (int a = 0; a < pd; ++a)
+      for (int b = 0; b < 9; ++b) Upc[9 * a + b] = ol.J[0][a] * ol.J[0][io + b] + ol.J[1][a] * ol.J[1][io + b];
     for (int a = 0; a < 9; ++a)
-      for (int b = 0; b < 9; ++b) Ucc[9 * a + b] = ol.J[0][6 + a] * ol.J[0][6 + b] + ol.J[1][6 + a] * ol.J[1][6 + b];
-    add_block(bp, bp, Upp, 6, 6);
-    add_block(bp, bc, Upc, 6, 9);
+      for (int b = 0; b < 9; ++b)
+        Ucc[9 * a + b] = ol.J[0][io + a] * ol.J[0][io + b] + ol.J[1][io + a] * ol.J[1][io + b];
+    add_block(bp, bp, Upp, pd, pd);
+    add_block(bp, bc, Upc, pd, 9);
     add_block(bc, bc, Ucc, 9, 9);
     const int64_t op = block_offset(bp), oc = block_offset(bc);
-    for (int a = 0; a < 6; ++a) {
+    for (int a = 0; a < pd; ++a) {
       atomic_add(gc_[op + a], ol.J[0][a] * ol.r[0] + ol.J[1][a] * ol.r[1]);
-      atomic_add(diag_[op + a], Upp[7 * a]);
+      atomic_add(diag_[op + a], Upp[(pd + 1) * a]);
     }
     for (int a = 0; a < 9; ++a) {
-      atomic_add(gc_[oc + a], ol.J[0][6 + a] * ol.r[0] + ol.J[1][6 + a] * ol.r[1]);
+      atomic_add(gc_[oc + a], ol.J[0][io + a] * ol.r[0] + ol.J[1][io + a] * ol.r[1]);
       atomic_add(diag_[oc + a], Ucc[10 * a]);
     }
   }
 
+  // Camera position priors and, with free motion, the motion priors.
   void add_pose_priors(double& cost) {
-    if (!p_.center_prior) return;
+    const bool motion = pd_ == kMaxPose && p_.motion_sigma && p_.motion_prior;
+    if (!p_.center_prior && !motion) return;
+    const int pd = pd_;
     for (int64_t i = 0; i < N_; ++i) {
-      const double* cs = p_.center_sigma + 3 * i;
-      if (!(cs[0] > 0) && !(cs[1] > 0) && !(cs[2] > 0)) continue;
-      const uint8_t* pf = p_.pose_free + 6 * i;
-      using J6 = Jet<6>;
-      J6 w[3], tt[3];
-      for (int a = 0; a < 3; ++a) {
-        w[a] = pf[a] ? J6(0.0, a) : J6(0.0);
-        // The prior holds the antenna position A = C + R^T L = -R^T (t - L).
-        const double ta = p_.t[3 * i + a] - (p_.lever_arm ? p_.lever_arm[3 * i + a] : 0.0);
-        tt[a] = pf[3 + a] ? J6(ta, 3 + a) : J6(ta);
-      }
-      // A = -R^T ((t - L) - w x (t - L))
-      J6 v[3];
-      v[0] = tt[0] - (w[1] * tt[2] - w[2] * tt[1]);
-      v[1] = tt[1] - (w[2] * tt[0] - w[0] * tt[2]);
-      v[2] = tt[2] - (w[0] * tt[1] - w[1] * tt[0]);
-      const double* R = p_.R + 9 * i;
-      double J[3][6], r[3];
-      int rows = 0;
-      for (int a = 0; a < 3; ++a) {
-        if (!(cs[a] > 0)) continue;
-        J6 Ca = -(R[a] * v[0] + R[3 + a] * v[1] + R[6 + a] * v[2]);
-        r[rows] = (Ca.a - p_.center_prior[3 * i + a]) / cs[a];
-        for (int b = 0; b < 6; ++b) J[rows][b] = Ca.v[b] / cs[a];
-        rows++;
-      }
-      double U[36] = {};
+      double U[kMaxPose * kMaxPose] = {};
+      bool any = false;
       const int64_t op = block_offset(block_of_pose(i));
-      for (int q = 0; q < rows; ++q) {
-        cost += 0.5 * r[q] * r[q];
+      const double* cs = p_.center_prior ? p_.center_sigma + 3 * i : nullptr;
+      if (cs && ((cs[0] > 0) || (cs[1] > 0) || (cs[2] > 0))) {
+        const uint8_t* pf = p_.pose_free + 6 * i;
+        using J6 = Jet<6>;
+        J6 w[3], tt[3];
+        for (int a = 0; a < 3; ++a) {
+          w[a] = pf[a] ? J6(0.0, a) : J6(0.0);
+          // The prior holds the antenna position A = C + R^T L = -R^T (t - L).
+          const double ta = p_.t[3 * i + a] - (p_.lever_arm ? p_.lever_arm[3 * i + a] : 0.0);
+          tt[a] = pf[3 + a] ? J6(ta, 3 + a) : J6(ta);
+        }
+        // A = -R^T ((t - L) - w x (t - L))
+        J6 v[3];
+        v[0] = tt[0] - (w[1] * tt[2] - w[2] * tt[1]);
+        v[1] = tt[1] - (w[2] * tt[0] - w[0] * tt[2]);
+        v[2] = tt[2] - (w[0] * tt[1] - w[1] * tt[0]);
+        const double* R = p_.R + 9 * i;
+        double J[3][6], r[3];
+        int rows = 0;
+        for (int a = 0; a < 3; ++a) {
+          if (!(cs[a] > 0)) continue;
+          J6 Ca = -(R[a] * v[0] + R[3 + a] * v[1] + R[6 + a] * v[2]);
+          r[rows] = (Ca.a - p_.center_prior[3 * i + a]) / cs[a];
+          for (int b = 0; b < 6; ++b) J[rows][b] = Ca.v[b] / cs[a];
+          rows++;
+        }
+        for (int q = 0; q < rows; ++q) {
+          cost += 0.5 * r[q] * r[q];
+          for (int a = 0; a < 6; ++a) {
+            for (int b = 0; b < 6; ++b) U[pd * a + b] += J[q][a] * J[q][b];
+            gc_[op + a] += J[q][a] * r[q];
+          }
+        }
+        any = rows > 0;
+      }
+      if (motion) {
+        const uint8_t* mf = p_.motion_free + 6 * i;
         for (int a = 0; a < 6; ++a) {
-          for (int b = 0; b < 6; ++b) U[6 * a + b] += J[q][a] * J[q][b];
-          gc_[op + a] += J[q][a] * r[q];
+          const double sg = p_.motion_sigma[6 * i + a];
+          if (!mf[a] || !(sg > 0)) continue;
+          const double r = (p_.motion[6 * i + a] - p_.motion_prior[6 * i + a]) / sg;
+          cost += 0.5 * r * r;
+          U[(pd + 1) * (6 + a)] += 1.0 / (sg * sg);
+          gc_[op + 6 + a] += r / sg;
+          any = true;
         }
       }
-      for (int a = 0; a < 6; ++a) diag_[op + a] += U[7 * a];
-      add_block(i, i, U, 6, 6);
+      if (!any) continue;
+      for (int a = 0; a < pd; ++a) diag_[op + a] += U[(pd + 1) * a];
+      add_block(i, i, U, pd, pd);
     }
   }
 
@@ -455,11 +508,11 @@ class Solver {
         if (!inverse3(Vd, Vi)) continue;
         // T_a = W_a Vi  (dim x 3)
         const size_t nt = pl.touch.size();
-        T.resize(nt * 27);
+        T.resize(nt * 36);
         for (size_t u = 0; u < nt; ++u) {
           const int da = block_dim(pl.touch[u].block);
           const double* W = pl.touch[u].W;
-          double* Tu = T.data() + 27 * u;
+          double* Tu = T.data() + 36 * u;
           for (int a = 0; a < da; ++a)
             for (int b = 0; b < 3; ++b)
               Tu[3 * a + b] = W[3 * a] * Vi[b] + W[3 * a + 1] * Vi[3 + b] + W[3 * a + 2] * Vi[6 + b];
@@ -467,10 +520,10 @@ class Solver {
           for (int a = 0; a < da; ++a)
             atomic_add(rhs_[oa + a], Tu[3 * a] * pl.gx[0] + Tu[3 * a + 1] * pl.gx[1] + Tu[3 * a + 2] * pl.gx[2]);
         }
-        double M[81];
+        double M[kMaxPose * kMaxPose];
         for (size_t u = 0; u < nt; ++u) {
           const int da = block_dim(pl.touch[u].block);
-          const double* Tu = T.data() + 27 * u;
+          const double* Tu = T.data() + 36 * u;
           for (size_t v = u; v < nt; ++v) {
             const int db = block_dim(pl.touch[v].block);
             const double* Wv = pl.touch[v].W;
@@ -560,7 +613,7 @@ class Solver {
     for (int64_t a = 0; a < nb; ++a) {
       const int da = block_dim(a);
       const int64_t oa = block_offset(a);
-      double acc[9] = {};
+      double acc[kMaxPose] = {};
       for (const auto& e : rows_[a]) {
         const int db = block_dim(e.b);
         const int64_t ob = block_offset(e.b);
@@ -661,7 +714,7 @@ class Solver {
     return true;
   }
 
-  size_t S_size_diag() const { return (size_t)kPoseDim * kPoseDim * N_ + (size_t)kIntrDim * kIntrDim * C_; }
+  size_t S_size_diag() const { return (size_t)pd_ * pd_ * N_ + (size_t)kIntrDim * kIntrDim * C_; }
 
   // -- back substitution -----------------------------------------------------
   // Computes point steps and the model's predicted reduction.
@@ -706,21 +759,28 @@ class Solver {
   }
 
   void apply_step(const std::vector<double>& dc, const std::vector<double>& dx, std::vector<double>& R,
-                  std::vector<double>& t, std::vector<double>& intr, std::vector<double>& X) const {
+                  std::vector<double>& t, std::vector<double>& intr, std::vector<double>& X,
+                  std::vector<double>& M) const {
     R.assign(p_.R, p_.R + 9 * N_);
     t.assign(p_.t, p_.t + 3 * N_);
     intr.assign(p_.intr, p_.intr + 12 * C_);
     X.assign(p_.X, p_.X + 3 * P_);
+    if (p_.motion)
+      M.assign(p_.motion, p_.motion + 6 * N_);
+    else
+      M.clear();
     for (int64_t i = 0; i < N_; ++i) {
-      const double* d = dc.data() + kPoseDim * i;
+      const double* d = dc.data() + pd_ * i;
       double dR[9], Rn[9];
       rodrigues(d, dR);
       matmul3(dR, p_.R + 9 * i, Rn);
       std::memcpy(R.data() + 9 * i, Rn, sizeof Rn);
       for (int a = 0; a < 3; ++a) t[3 * i + a] += d[3 + a];
+      if (pd_ == kMaxPose)
+        for (int a = 0; a < 6; ++a) M[6 * i + a] += d[6 + a];
     }
     for (int64_t c = 0; c < C_; ++c)
-      for (int a = 0; a < kIntrDim; ++a) intr[12 * c + a] += dc[kPoseDim * N_ + kIntrDim * c + a];
+      for (int a = 0; a < kIntrDim; ++a) intr[12 * c + a] += dc[pd_ * N_ + kIntrDim * c + a];
     for (int64_t u = 0; u < 3 * P_; ++u) X[u] += dx[u];
   }
 
@@ -745,6 +805,8 @@ class Solver {
   BaProblem& p_;
   BaOptions o_;
   int64_t N_, C_, P_, n_red_;
+  int pd_ = kPoseDim;  // parameters per pose block
+  int xo_ = kPoseDim + kIntrDim;  // first point derivative in the observation Jacobian
   std::vector<int64_t> pt_start_, pt_obs_;
   std::unordered_map<uint64_t, int64_t> pairs_;
   std::vector<Pair> pair_list_;
@@ -757,7 +819,8 @@ class Solver {
   double v_ridge_ = 0;
 };
 
-double Solver::evaluate(const double* R, const double* t, const double* intr, const double* X) const {
+double Solver::evaluate(const double* R, const double* t, const double* intr, const double* X,
+                        const double* motion) const {
   double cost = 0;
 #ifdef _OPENMP
 #pragma omp parallel for reduction(+ : cost) schedule(static)
@@ -767,8 +830,10 @@ double Solver::evaluate(const double* R, const double* t, const double* intr, co
     const int64_t c = p_.pose_cam[i];
     const double* in = intr + 12 * c;
     const double w[3] = {0, 0, 0};
+    const double s = p_.obs_time ? p_.obs_time[k] : 0.0;
+    const double* mo = motion ? motion + 6 * i : nullptr;
     double uv[2];
-    if (!project_obs<double>(R + 9 * i, t + 3 * i, in, w, w, in, X + 3 * j, uv)) continue;
+    if (!project_obs<double>(R + 9 * i, t + 3 * i, in, w, w, in, X + 3 * j, mo, s, uv)) continue;
     const double inv = 1.0 / p_.obs_sigma[k];
     const double r0 = (uv[0] - p_.obs_uv[2 * k]) * inv, r1 = (uv[1] - p_.obs_uv[2 * k + 1]) * inv;
     cost += 0.5 * huber_rho(r0 * r0 + r1 * r1, o_.huber, nullptr);
@@ -797,6 +862,14 @@ double Solver::evaluate(const double* R, const double* t, const double* intr, co
         cost += 0.5 * r * r;
       }
   }
+  if (pd_ == kMaxPose && motion && p_.motion_sigma && p_.motion_prior) {
+    for (int64_t u = 0; u < 6 * N_; ++u) {
+      const double sg = p_.motion_sigma[u];
+      if (!p_.motion_free[u] || !(sg > 0)) continue;
+      const double r = (motion[u] - p_.motion_prior[u]) / sg;
+      cost += 0.5 * r * r;
+    }
+  }
   return cost;
 }
 
@@ -809,9 +882,9 @@ BaSummary Solver::run() {
   s.solver = dense ? "dense_schur" : "iterative_schur";
   double lambda = o_.initial_lambda;
   double nu = 2.0;
-  double cost = evaluate(p_.R, p_.t, p_.intr, p_.X);
+  double cost = evaluate(p_.R, p_.t, p_.intr, p_.X, p_.motion);
   s.initial_cost = cost;
-  std::vector<double> dc, dx, Rn, tn, In, Xn;
+  std::vector<double> dc, dx, Rn, tn, In, Xn, Mn;
   s.termination = "max_iterations";
   for (int it = 0; it < o_.max_iterations; ++it) {
     const double lin_cost = assemble(lambda);
@@ -848,8 +921,8 @@ BaSummary Solver::run() {
       s.termination = "parameter_tolerance";
       break;
     }
-    apply_step(dc, dx, Rn, tn, In, Xn);
-    const double new_cost = evaluate(Rn.data(), tn.data(), In.data(), Xn.data());
+    apply_step(dc, dx, Rn, tn, In, Xn, Mn);
+    const double new_cost = evaluate(Rn.data(), tn.data(), In.data(), Xn.data(), p_.motion ? Mn.data() : nullptr);
     const double actual = cost - new_cost;
     const double rho = pred > 0 ? actual / pred : -1.0;
     s.iterations++;
@@ -858,6 +931,7 @@ BaSummary Solver::run() {
       std::memcpy(p_.t, tn.data(), sizeof(double) * tn.size());
       std::memcpy(p_.intr, In.data(), sizeof(double) * In.size());
       std::memcpy(p_.X, Xn.data(), sizeof(double) * Xn.size());
+      if (p_.motion) std::memcpy(p_.motion, Mn.data(), sizeof(double) * Mn.size());
       rec.accepted = true;
       rec.cost = new_cost;
       s.accepted++;
@@ -971,8 +1045,10 @@ void reprojection_errors(const BaProblem& p, double* out) {
     const int64_t i = p.obs_pose[k], j = p.obs_point[k];
     const double* in = p.intr + 12 * p.pose_cam[i];
     const double w[3] = {0, 0, 0};
+    const double s = p.obs_time ? p.obs_time[k] : 0.0;
+    const double* mo = p.motion ? p.motion + 6 * i : nullptr;
     double uv[2];
-    if (!project_obs<double>(p.R + 9 * i, p.t + 3 * i, in, w, w, in, p.X + 3 * j, uv)) {
+    if (!project_obs<double>(p.R + 9 * i, p.t + 3 * i, in, w, w, in, p.X + 3 * j, mo, s, uv)) {
       out[k] = std::numeric_limits<double>::quiet_NaN();
       continue;
     }

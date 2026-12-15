@@ -60,6 +60,8 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
           ("project", "boundary"): "Processing area", ("project", "exclude"): "Left-out photos",
           ("check", "max_exposure_ev"): "Max exposure difference (EV)",
           ("check", "flight_height"): "Flight height (m, 0 = from the photos)",
+          ("adjust", "rolling_shutter"): "Rolling shutter correction",
+          ("adjust", "readout_ms"): "Readout time (ms, empty = camera table)",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
 
 

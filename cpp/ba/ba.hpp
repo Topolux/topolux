@@ -37,6 +37,16 @@ struct BaProblem {
   const double* lever_arm = nullptr;      // n_poses * 3, antenna offset in the camera frame: A = C + R^T L
   const double* point_prior = nullptr;    // n_points * 3 (may be null)
   const double* point_sigma = nullptr;    // n_points * 3
+  // Rolling shutter: time of each observation's image row relative to the
+  // pose (s), and per pose the motion during the readout, angular velocity
+  // (rad/s) and velocity (m/s) in the camera frame:
+  // x = (I + s [omega]x) (R X + t - s v). With any motion_free set the pose
+  // block of the reduced system has 12 parameters (pose, then motion).
+  const double* obs_time = nullptr;       // n_obs (may be null)
+  double* motion = nullptr;               // n_poses * 6 (may be null)
+  const uint8_t* motion_free = nullptr;   // n_poses * 6 (may be null)
+  const double* motion_prior = nullptr;   // n_poses * 6
+  const double* motion_sigma = nullptr;   // n_poses * 6
 };
 
 struct BaOptions {
@@ -80,8 +90,8 @@ BaSummary bundle_adjust(BaProblem& p, const BaOptions& opt);
 // matrix with the points eliminated, no damping) at the current parameters.
 // Scaled by the variance factor they are the covariance of the pose and
 // intrinsic parameters. ``cols`` are indices into the reduced vector
-// (6 per pose, then 9 per camera). Dimensions that are fixed or unobserved
-// have free = 0 and carry no meaning.
+// (6 per pose, 12 when motion is free, then 9 per camera). Dimensions that
+// are fixed or unobserved have free = 0 and carry no meaning.
 struct BaCovariance {
   std::vector<double> columns;  // cols.size() * reduced_dim, one column after another
   std::vector<uint8_t> free;    // reduced_dim

@@ -3,6 +3,8 @@
 #pragma once
 #include <cstdint>
 
+#include "../common/rolling.hpp"
+
 namespace topolux {
 
 struct OrthoGrid {
@@ -15,6 +17,7 @@ struct OrthoImage {
   const uint8_t* data;  // h x w x channels, row-major
   int64_t height, width, channels;
   const float* fdata = nullptr;  // float pixels instead of ``data`` (e.g. reflectance); NaN = no data
+  RollingShutter shutter;        // motion during the readout (rolling shutter poses)
 };
 
 // brown: 12 parameters; R: 3x3 row-major world-to-camera; t: 3.

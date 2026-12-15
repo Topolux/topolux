@@ -83,7 +83,7 @@ def overlap_counts(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, c
         img = np.ones((h, w, 1), np.uint8)
         accel.ortho_accumulate(height, spec.x_left, spec.y_top, res, brown, pose.R, pose.t, img, best, wsum, acc,
                                edge_margin=0.0, blend=1e9, visibility=True, buffer_scale=1.0,
-                               occlusion_tol=max(1.0, 3.0 * res))
+                               occlusion_tol=max(1.0, 3.0 * res), motion=pose.motion, readout=pose.readout)
     count = np.rint(wsum).astype(np.int16)
     count[~np.isfinite(height)] = -1
     return count, spec
