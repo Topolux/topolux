@@ -399,3 +399,4 @@ class Pipeline:
             raise PipelineError(str(exc)) from exc
         finally:
             reset_progress_hook(hook)
+            memory.release()

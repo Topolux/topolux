@@ -264,6 +264,24 @@ def retry_smaller(fn, what: str, start: int | None = None, retries: int = RETRIE
     raise AssertionError("unreachable")
 
 
+def release() -> None:
+    """Hand memory freed by a finished step back to the system.
+
+    Python and the C library keep freed blocks for reuse; after a large step
+    (dense matching, bundle adjustment) they can hold gigabytes that the next
+    step, or a step running beside it, then cannot get. Collect garbage and,
+    on Linux, trim the C library's heaps.
+    """
+    import gc
+
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
+
+
 def message(what: str, nbytes: int, exc: BaseException | None = None) -> str:
     free = available_ram()
     text = (f"{what} did not fit in memory, even in smaller pieces (last budget {nbytes / GB:.1f} GB"
