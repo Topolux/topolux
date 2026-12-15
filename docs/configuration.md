@@ -260,6 +260,7 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 | `true_ortho` | `true` | Depth-buffer visibility test against the DSM. |
 | `blend` | 0.05 | Seam blending width; 0 gives hard seams. |
 | `occlusion_tol` | 1.0 | Depth tolerance of the visibility test (m). |
+| `edits` | `"ortho_edits.geojson"` | Source edits: polygons that take their colour from a chosen photo, beside `topolux.toml`; `""` turns them off. Changed edits rebuild only the tiles they touch. See [seamline editing](seamlines.md). |
 
 ## `[splat]`
 

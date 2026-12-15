@@ -28,6 +28,7 @@ from topolux.gui.widgets import Card, StatCard, button, label
 # artifact -> (title, icon); anything else is listed under its own key
 OUTPUT_TITLES = {
     "ortho": ("Orthomosaic (GeoTIFF)", "map"),
+    "ortho_sources": ("Photo of each orthomosaic cell (GeoTIFF)", "layers"),
     "dsm": ("Surface model, DSM (GeoTIFF)", "layers"),
     "dtm": ("Terrain model, DTM (GeoTIFF)", "layers"),
     "dense_las": ("Point cloud (LAS)", "cube"),

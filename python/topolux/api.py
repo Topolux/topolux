@@ -757,6 +757,94 @@ class Project:
             result["layer"] = name
         return result
 
+    # -- seamline editing -------------------------------------------------------------------
+    def source_edits(self) -> list:
+        """Areas of the orthomosaic given to a chosen photo (:class:`topolux.raster.seams.SourceEdit`), in order."""
+        from topolux.raster import seams
+
+        return seams.load_edits(self.config)
+
+    def set_source_edits(self, edits) -> Path:
+        """Replace the source edits; the next run of the orthomosaic rebuilds only the tiles that change."""
+        from topolux.raster import seams
+
+        crs = None
+        if self.outputs().get("oriented"):
+            crs = self._measure_frame()[1]
+        return seams.save_edits(self.config, list(edits), crs)
+
+    def add_source_edit(self, photo: str, polygon) -> list:
+        """Give the area inside ``polygon`` [(x, y), ...] (project coordinates) to ``photo``; returns all edits.
+
+        The photo must be one of the aligned photos. A later edit wins where two overlap.
+        """
+        from topolux.raster import seams
+
+        names = set(self.photo_names())
+        if names and photo not in names:
+            raise ValueError(f"{photo!r} is not one of the aligned photos")
+        edits = self.source_edits() + [seams.SourceEdit(photo, [tuple(p[:2]) for p in polygon])]
+        self.set_source_edits(edits)
+        return edits
+
+    def remove_source_edit(self, index: int) -> list:
+        """Remove the edit at ``index`` (0 is the first); returns the edits left."""
+        edits = self.source_edits()
+        if not -len(edits) <= index < len(edits):
+            raise IndexError(f"there is no source edit {index}")
+        del edits[index]
+        self.set_source_edits(edits)
+        return edits
+
+    def clear_source_edits(self) -> None:
+        self.set_source_edits([])
+
+    def photo_names(self) -> list[str]:
+        """Names of the aligned photos (empty before alignment)."""
+        oriented = self.outputs().get("oriented")
+        if oriented is None:
+            return []
+        from topolux.core.model import Reconstruction
+
+        recon = Reconstruction.load(oriented)
+        return sorted(recon.images[i].name for i in recon.registered_ids)
+
+    def photos_at(self, x: float, y: float, z: float | None = None, limit: int | None = None) -> list:
+        """Photos that see the point (x, y[, z]) in project coordinates, nearest to their centre first.
+
+        Without ``z`` the height comes from the DSM. Returns :class:`topolux.raster.seams.PhotoChoice` items.
+        """
+        from topolux.raster import seams
+
+        recon, _ = self._frame()
+        if z is None:
+            z = self._height_at(x, y, recon)
+        return seams.photos_at(recon, float(x), float(y), float(z), self.config.ortho.edge_margin, limit)
+
+    def source_photo_at(self, x: float, y: float) -> str | None:
+        """The photo the orthomosaic takes at (x, y), from its source map; None where there is none."""
+        from topolux.raster import seams
+
+        ortho = self.outputs().get("ortho")
+        sm = seams.SourceMap.beside(ortho) if ortho else None
+        return sm.photo_at(float(x), float(y)) if sm else None
+
+    def _height_at(self, x, y, recon) -> float:
+        grid = self.outputs().get("dsm_grid")
+        if grid is not None:
+            from topolux.raster.volume import HeightSurface
+
+            surf = HeightSurface.from_grid(grid, recon.frame.offset, "DSM")
+            r = surf.spec.res
+            z, _ = surf.window(x - r, y - r, x + r, y + r, margin=1)
+            z = z[np.isfinite(z)]
+            if len(z):
+                return float(np.median(z))
+        pts = getattr(recon, "points", None)
+        if pts is not None and len(pts):
+            return float(np.median(np.asarray(pts)[:, 2])) + float(recon.frame.offset[2])
+        return float(recon.frame.offset[2])
+
     def _measure_frame(self):
         """(frame offset, CRS) of the reconstruction, cached while the oriented model is unchanged."""
         oriented = self.outputs().get("oriented")

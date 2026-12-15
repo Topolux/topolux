@@ -29,6 +29,8 @@ from topolux.raster.tiles import resample_window
 log = logging.getLogger(__name__)
 # working bytes per output cell of one tile besides its bands: heights, best view angle, view masks
 ORTHO_BYTES_PER_CELL = 48
+# extra bytes per cell when the source map is kept or areas are given to chosen photos
+SOURCE_BYTES_PER_CELL = 40
 
 
 @dataclass
@@ -113,7 +115,8 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                 image_root: Path | None = None, image_scale: float = 0.5, edge_margin: float = 0.02,
                 prefetch: int = 4, loader=load_image, visibility: bool = True, blend: float = 0.05,
                 occlusion_tol: float = 1.0, tile: int | None = None, sink=None,
-                cache_images: int = 16, bands: int = 3, floating: bool = False) -> OrthoResult:
+                cache_images: int = 16, bands: int = 3, floating: bool = False, forced=None, label_sink=None,
+                todo=None, skip=None) -> OrthoResult:
     """Build a (true) orthomosaic.
 
     With ``visibility`` each image keeps a depth buffer of the DSM, so cells
@@ -129,11 +132,23 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
     With ``floating`` the loader returns float32 images of ``bands`` channels
     (NaN = no data) and the result is float32 with NaN where no image covers a
     cell, for example reflectance; otherwise RGBA uint8.
+
+    Photo sources (seamline editing):
+
+    * ``label_sink(window, ids)`` gets for each tile an int32 array of the
+      image id whose view of each cell is best (-1 where none sees it).
+    * ``forced(x_left, y_top, res, nrows, ncols)`` returns an int32 grid of
+      image ids (-1 = free) for a window in model coordinates, or None. A cell
+      given to an image is coloured from that image alone, without blending;
+      where that image does not see the cell the usual choice stays.
+    * ``todo(window)`` returning False skips a tile, and ``skip(window)`` is
+      called for it instead (for example to copy it from an earlier result).
     """
     same = not resolution or abs(resolution - dsm_spec.res) < 1e-12
     spec = dsm_spec if same else dsm_spec.with_resolution(resolution)
     z_min, z_max = _height_range(dsm)
-    t = tiles.budget_tile(tile, ORTHO_BYTES_PER_CELL + 4 * bands)
+    extra = SOURCE_BYTES_PER_CELL if (forced is not None or label_sink is not None) else 0
+    t = tiles.budget_tile(tile, ORTHO_BYTES_PER_CELL + extra + 4 * bands)
     ids = []
     for i in recon.registered_ids:
         fp = footprint(recon, i, z_min, z_max)
@@ -171,6 +186,11 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
 
         wins = list(tiles.windows(spec.nrows, spec.ncols, t, halo))
         for k_tile, w in enumerate(wins):
+            if todo is not None and not todo(w):
+                if skip is not None:
+                    skip(w)
+                report_progress((k_tile + 1) / len(wins), "")
+                continue
             hs = w.spec(spec)
             if same:
                 height = np.ascontiguousarray(dsm[w.halo], dtype=np.float32)
@@ -179,21 +199,29 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
             best = np.full((hs.nrows, hs.ncols), np.inf, dtype=np.float32)
             wsum = np.zeros((hs.nrows, hs.ncols), dtype=np.float32)
             acc = np.zeros((hs.nrows, hs.ncols, bands if floating else 3), dtype=np.float32)
-            todo = []
+            labels = np.full((hs.nrows, hs.ncols), -1, np.int32) if label_sink is not None else None
+            fmap = forced(hs.x_left, hs.y_top, spec.res, hs.nrows, hs.ncols) if forced is not None else None
+            if fmap is not None and not (fmap >= 0).any():
+                fmap = None
+            if fmap is not None:
+                fbest = np.full_like(best, np.inf)
+                fwsum = np.zeros_like(wsum)
+                facc = np.zeros_like(acc)
+            jobs = []
             for i, (r0, r1, c0, c1) in ids:
                 r0, r1, c0, c1 = max(r0, w.hr0), min(r1, w.hr1), max(c0, w.hc0), min(c1, w.hc1)
                 core = r0 < w.r1 and r1 > w.r0 and c0 < w.c1 and c1 > w.c0
                 if r1 > r0 and c1 > c0 and core:
-                    todo.append((i, (r0 - w.hr0, r1 - w.hr0, c0 - w.hc0, c1 - w.hc0)))
+                    jobs.append((i, (r0 - w.hr0, r1 - w.hr0, c0 - w.hc0, c1 - w.hc0)))
             pending = deque()
-            queue = iter(todo)
+            queue = iter(jobs)
             for item in queue:
                 pending.append((item, fetch(item[0])))
                 if len(pending) >= max(1, prefetch):
                     break
             done_in_tile = 0
             while pending:
-                report_progress((k_tile + done_in_tile / max(len(todo), 1)) / len(wins), "")
+                report_progress((k_tile + done_in_tile / max(len(jobs), 1)) / len(wins), "")
                 done_in_tile += 1
                 (i, (r0, r1, c0, c1)), fut = pending.popleft()
                 nxt = next(queue, None)
@@ -212,23 +240,46 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                 pose = recon.poses[i]
                 h = np.ascontiguousarray(height[r0:r1, c0:c1])
                 bs = _buffer_scale(h, float(pose.center[2]), 0.5 * (brown[0] + brown[1]), spec.res)
+                x0, y0 = hs.x_left + c0 * spec.res, hs.y_top - r0 * spec.res
                 b = np.ascontiguousarray(best[r0:r1, c0:c1])
+                before = b.copy() if labels is not None else None
                 ws = np.ascontiguousarray(wsum[r0:r1, c0:c1])
                 ac = np.ascontiguousarray(acc[r0:r1, c0:c1])
-                n = accel.ortho_accumulate(
-                    h, hs.x_left + c0 * spec.res, hs.y_top - r0 * spec.res, spec.res,
-                    brown, pose.R, pose.t, img, b, ws, ac, edge_margin=edge_margin, blend=blend,
-                    visibility=visibility, buffer_scale=bs, occlusion_tol=occlusion_tol,
-                    motion=pose.motion, readout=pose.readout,
-                )
+                kw = dict(edge_margin=edge_margin, visibility=visibility, buffer_scale=bs, occlusion_tol=occlusion_tol,
+                          motion=pose.motion, readout=pose.readout)
+                n = accel.ortho_accumulate(h, x0, y0, spec.res, brown, pose.R, pose.t, img, b, ws, ac, blend=blend,
+                                           **kw)
                 if n:
                     best[r0:r1, c0:c1] = b
                     wsum[r0:r1, c0:c1] = ws
                     acc[r0:r1, c0:c1] = ac
                     used[i] = used.get(i, 0) + n
+                    if labels is not None:
+                        lab = labels[r0:r1, c0:c1]
+                        lab[b < before] = i
+                if fmap is not None:
+                    mine = fmap[r0:r1, c0:c1] == i
+                    if mine.any():
+                        fb = np.ascontiguousarray(fbest[r0:r1, c0:c1])
+                        fb[~mine] = -np.inf  # other cells are closed to this image
+                        fw = np.ascontiguousarray(fwsum[r0:r1, c0:c1])
+                        fa = np.ascontiguousarray(facc[r0:r1, c0:c1])
+                        if accel.ortho_accumulate(h, x0, y0, spec.res, brown, pose.R, pose.t, img, fb, fw, fa,
+                                                  blend=0.0, **kw):
+                            fbest[r0:r1, c0:c1][mine] = fb[mine]
+                            fwsum[r0:r1, c0:c1] = fw
+                            facc[r0:r1, c0:c1] = fa
                 while len(cache) > max(cache_images, prefetch):
                     cache.popitem(last=False)
+            if fmap is not None:
+                take = (fmap >= 0) & (fwsum > 0)
+                wsum[take] = fwsum[take]
+                acc[take] = facc[take]
+                if labels is not None:
+                    labels[take] = fmap[take]
             rgba = _finish_float(wsum[w.inner], acc[w.inner]) if floating else _finish(wsum[w.inner], acc[w.inner])
+            if labels is not None:
+                label_sink(w, labels[w.inner])
             if sink is not None:
                 sink(w, rgba)
             else:

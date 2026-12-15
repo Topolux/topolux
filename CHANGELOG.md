@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.23.0
+
+Seamline editing for the orthomosaic.
+
+- **Source map:** the orthomosaic step also writes `ortho_sources.tif`, the
+  number of the photo each cell comes from on the orthomosaic grid, with the
+  photo names in `ortho_sources.json`. The borders between photos are the
+  seamlines.
+- **Source edits:** a polygon and a photo; inside the polygon only that
+  photo colours the orthomosaic. Cells the photo does not see, out of its
+  frame or hidden by the surface model, keep the usual choice, so an edit
+  leaves no holes. A later edit wins where edits overlap.
+- **Kept in the project:** the edits are a GeoJSON polygon layer beside
+  `topolux.toml` (`[ortho] edits`, default `ortho_edits.geojson`), in the
+  project's coordinate system, so every later run keeps them and a GIS can
+  read them.
+- **Only the changed tiles:** when only the edits change, the next run
+  rebuilds the orthomosaic tiles the changed or removed edits touch and
+  copies the others from the last result; the result equals a full rebuild.
+  Any other change rebuilds everything with the edits.
+- **Map page:** a **Seamlines** panel draws the seams over the orthomosaic,
+  can tint each photo's area, names the photo under the cursor, lets you
+  draw an area and pick its photo from the photos that see it (nearest to
+  their centre first), lists and removes edits, and updates the orthomosaic.
+- **`topolux seams`:** `photos`, `add` (corners or a vector file), `list`,
+  `remove`, `clear` and `apply`. From Python: `Project.photos_at`,
+  `Project.source_photo_at`, `Project.add_source_edit`,
+  `Project.remove_source_edit`, `Project.source_edits` and
+  `Project.set_source_edits`; `topolux.raster.seams` for the files.
+- The orthomosaic step's memory estimate includes the source map and the
+  edit pass, so tiles stay within the memory budget.
+- The control points screenshot in the documentation shows the current page.
+- Documentation: `docs/seamlines.md`.
+
 ## 1.22.0
 
 glTF and OGC 3D Tiles: the textured mesh and the point cloud for web maps,

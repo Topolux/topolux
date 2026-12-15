@@ -1221,4 +1221,31 @@ TR: dict[str, str] = {
     "e.g. GCP7": "ör. YKN7",
     "{p} is marked in this photo. Click again to move the mark, right click to remove it.":
         "{p} bu fotoğrafta işaretli. İşareti taşımak için yeniden tıklayın, kaldırmak için sağ tıklayın.",
+    "Builds again only the parts of the orthomosaic the edits change":
+        "Ortofotonun yalnızca düzenlemelerin değiştirdiği kısımlarını yeniden üretir",
+    "Click the corners of the area, double-click the last one.": "Alanın köşelerine tıklayın, sonuncuya çift tıklayın.",
+    "Colour each photo's area": "Her fotoğrafın alanını renklendir",
+    "Draw area": "Alan çiz",
+    "Edited areas": "Düzenlenen alanlar",
+    "New area": "Yeni alan",
+    "No photo here": "Burada fotoğraf yok",
+    "No photo sees this area.": "Bu alanı gören fotoğraf yok.",
+    "Photo here: {name}": "Buradaki fotoğraf: {name}",
+    "Photos that see the middle of the area, nearest to their centre first:":
+        "Alanın ortasını gören fotoğraflar, merkezine en yakın olan önce:",
+    "Seamlines": "Dikiş çizgileri",
+    "Seamlines show once the orthomosaic is ready.": "Dikiş çizgileri ortofoto hazır olunca görünür.",
+    "Show seamlines": "Dikiş çizgilerini göster",
+    "Take an area from another photo": "Bir alanı başka fotoğraftan al",
+    "The edits apply when the orthomosaic is updated.": "Düzenlemeler ortofoto güncellenince uygulanır.",
+    "The orthomosaic is up to date with the edits.": "Ortofoto düzenlemelerle güncel.",
+    "Update orthomosaic": "Ortofotoyu güncelle",
+    "Update the orthomosaic once to see which photo each area comes from.":
+        "Her alanın hangi fotoğraftan geldiğini görmek için ortofotoyu bir kez güncelleyin.",
+    "Use this photo": "Bu fotoğrafı kullan",
+    "Which photo each area of the orthomosaic comes from; take an area from another photo":
+        "Ortofotonun her alanının hangi fotoğraftan geldiği; bir alanı başka fotoğraftan alma",
+    "now": "şu an",
+    "{d} from the photo centre": "fotoğraf merkezinden {d}",
+    "Photo of each orthomosaic cell (GeoTIFF)": "Ortofoto hücrelerinin kaynak fotoğrafı (GeoTIFF)",
 }
