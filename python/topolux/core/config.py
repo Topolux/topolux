@@ -477,13 +477,14 @@ class CloudSection(_Section):
 class ComputeSection(_Section):
     threads: int = 0  # 0 = all cores
     native: bool = True  # use the compiled core when it is installed
-    tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = whole grid at once
+    tile_size: int = 4096  # raster tile side in cells for DSM and ortho; 0 = as large as the memory allows
     # steps that do not depend on each other (e.g. mesh, orthomosaic, ground filter) run at the
     # same time, up to this many; 1 runs one step after the other
     parallel_stages: int = 3
-    # memory Topolux may use, in GB; 0 = 75 % of the computer's memory. Sets how many images match
-    # at once in the dense step, whether a large block is processed in parts ("split") and whether
-    # a merged cloud fits in one COPC file.
+    # memory Topolux may use, in GB; 0 = 75 % of the memory available (computer, container or job
+    # limit). Every heavy step sizes its pieces from it (raster bands and tiles, chunks of points,
+    # images matched at once) and steps running side by side share it; it also decides whether a
+    # large block is processed in parts ("split") and whether a cloud fits in one COPC file.
     max_memory_gb: float = 0.0
     # "auto": a block too large for the memory is processed in parts (submodels), each adjusted on
     # its own and merged at the end; "off": always as one block (needs the memory)
