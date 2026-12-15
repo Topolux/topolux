@@ -16,6 +16,7 @@
 #endif
 
 #include "../ba/ba.hpp"
+#include "../cloud/compare.hpp"
 #include "../cloud/features.hpp"
 #include "../cloud/planes.hpp"
 #include "../cloud/octree.hpp"
@@ -613,6 +614,50 @@ static nb::tuple py_segment_planes(CArray<const double, nb::shape<-1, 3>> xyz, d
                         to_numpy<double, 3>(std::move(normal)), to_numpy<double, 1>(std::move(curvature)));
 }
 
+static nb::tuple py_nearest_distances(CArray<const double, nb::shape<-1, 3>> ref,
+                                      CArray<const double, nb::shape<-1, 3>> query, double cell, double max_dist) {
+  if (cell <= 0) throw std::invalid_argument("nearest_distances: cell must be positive");
+  const int64_t n = (int64_t)query.shape(0);
+  std::vector<double> dist(n);
+  std::vector<int64_t> index(n);
+  {
+    nb::gil_scoped_release release;
+    topolux::nearest_distances(ref.data(), (int64_t)ref.shape(0), query.data(), n, cell, max_dist, dist.data(),
+                               index.data());
+  }
+  return nb::make_tuple(to_numpy<double, 1>(std::move(dist)), to_numpy<int64_t, 1>(std::move(index)));
+}
+
+static nb::tuple py_normals_at(CArray<const double, nb::shape<-1, 3>> pts, CArray<const double, nb::shape<-1, 3>> core,
+                               double radius) {
+  if (radius <= 0) throw std::invalid_argument("normals_at: radius must be positive");
+  const int64_t n = (int64_t)core.shape(0);
+  std::vector<double> normal(3 * n);
+  std::vector<int32_t> count(n);
+  {
+    nb::gil_scoped_release release;
+    topolux::normals_at(pts.data(), (int64_t)pts.shape(0), core.data(), n, radius, normal.data(), count.data());
+  }
+  return nb::make_tuple(to_numpy<double, 3>(std::move(normal)), to_numpy<int32_t, 1>(std::move(count)));
+}
+
+static nb::tuple py_cylinder_stats(CArray<const double, nb::shape<-1, 3>> pts,
+                                   CArray<const double, nb::shape<-1, 3>> core,
+                                   CArray<const double, nb::shape<-1, 3>> normal, double radius, double half_length) {
+  if (radius <= 0 || half_length <= 0) throw std::invalid_argument("cylinder_stats: sizes must be positive");
+  if (normal.shape(0) != core.shape(0)) throw std::invalid_argument("cylinder_stats: one normal per core point");
+  const int64_t n = (int64_t)core.shape(0);
+  std::vector<int32_t> count(n);
+  std::vector<double> mean(n), stdev(n);
+  {
+    nb::gil_scoped_release release;
+    topolux::cylinder_stats(pts.data(), (int64_t)pts.shape(0), core.data(), normal.data(), n, radius, half_length,
+                            count.data(), mean.data(), stdev.data());
+  }
+  return nb::make_tuple(to_numpy<int32_t, 1>(std::move(count)), to_numpy<double, 1>(std::move(mean)),
+                        to_numpy<double, 1>(std::move(stdev)));
+}
+
 static nb::object py_octree_levels(CArray<const int32_t, nb::shape<-1, 3>> cells, int max_depth) {
   const int64_t n = (int64_t)cells.shape(0);
   if (max_depth < 0 || max_depth > 14) throw std::invalid_argument("octree_levels: max_depth must be in 0..14");
@@ -712,6 +757,9 @@ NB_MODULE(_core, m) {
         "COPC octree level of each point (cells in claim order, finest grid of 128 * 2^max_depth).");
   m.def("census_sgm", &py_census_sgm, "left"_a, "right"_a, "dmin"_a, "nd"_a, "p1"_a, "p2"_a, "uniqueness"_a,
         "max_diff"_a);
+  m.def("nearest_distances", &py_nearest_distances, "ref"_a, "query"_a, "cell"_a, "max_dist"_a);
+  m.def("normals_at", &py_normals_at, "pts"_a, "core"_a, "radius"_a);
+  m.def("cylinder_stats", &py_cylinder_stats, "pts"_a, "core"_a, "normal"_a, "radius"_a, "half_length"_a);
   m.def("segment_planes", &py_segment_planes, "xyz"_a, "radius"_a, "max_angle"_a, "max_dist"_a, "min_points"_a);
   m.def("voxel_features", &py_voxel_features, "keys"_a, "bits"_a, "cnt"_a, "s1"_a, "s2"_a, "sv"_a, "feat"_a,
         "normal"_a, "mv"_a);

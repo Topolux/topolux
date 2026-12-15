@@ -15,6 +15,7 @@
 - [Quality report](report.md): overlap map, photo counts, reprojection errors, camera calibration with standard deviations, control point vectors, PDF.
 - [Terrain products](terrain.md): contour lines, cut and fill volumes, the processing-area polygon.
 - [Measuring](measure.md): coordinates, distances, areas, profiles, cross-sections with DXF and volumes, on the map, in the CLI and in Python.
+- [Comparing point clouds](compare.md): distances to a reference cloud or an earlier survey, nearest point (C2C) and M3C2 with a level of detection.
 - [Vector digitizing](digitize.md): point, line and polygon layers with attributes and snapping, GeoPackage, Shapefile, DXF, index statistics per field and application maps.
 - [3D drawing](draw3d.md): points, lines and polygons on the textured mesh and the oblique photos with snapping, right angles, rectangles, shared walls and heights, cadastre layers for DXF and GeoPackage.
 - [Building extraction](extract.md): building candidates from the height models, classes and facade points: footprints on the walls, roof planes, LOD2 solids, accept or reject, CityJSON, OBJ and 3D DXF.

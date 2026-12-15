@@ -216,6 +216,36 @@ def cmd_volume(a) -> int:
     return 0
 
 
+def cmd_compare(a) -> int:
+    from topolux.measure.compare import CompareSettings, compare
+
+    cloud = Path(a.cloud).resolve() if a.cloud else None
+    if cloud is None:
+        from topolux.api import Project
+
+        outs = Project(_config_path(a.config)).outputs()
+        cloud = outs.get("dense_cloud") or outs.get("dense_las")
+        if cloud is None:
+            raise ValueError("this project has no dense cloud yet; run it or give one with --cloud")
+    st = CompareSettings(method=a.method, max_distance=a.max_distance, normal_radius=a.normal_radius,
+                         cylinder_radius=a.cylinder_radius, core_spacing=a.core_spacing,
+                         registration_error=a.registration_error)
+    s = compare(cloud, Path(a.reference).resolve(), a.out, st)
+    label = "distance to the nearest reference point" if a.method == "c2c" else "M3C2 distance (signed)"
+    print(f"{cloud.name} against {Path(a.reference).name}: {label}")
+    if not s.get("count"):
+        print("  no point of the cloud is within the maximum distance of the reference")
+        return 1
+    print(f"  values     {s['count']:12d}   (without a value: {s['without_value']})")
+    for k, name in (("mean", "mean"), ("median", "median"), ("std", "std. dev."), ("rms", "RMS"),
+                    ("p5", "5 %"), ("p95", "95 %"), ("min", "min"), ("max", "max")):
+        print(f"  {name:<10} {s[k]:12.4f} m")
+    if a.method == "m3c2":
+        print(f"  significant  {100 * s['significant_share']:.1f} % of the core points (95 % level of detection)")
+    print(f"  written to {s['output']}")
+    return 0
+
+
 def cmd_check(a) -> int:
     from topolux.api import Project
 
@@ -677,6 +707,22 @@ def build_parser() -> argparse.ArgumentParser:
     from topolux.cli.extract import add_parser as add_extract
 
     add_extract(sub)
+
+    s = sub.add_parser("compare", help="distances from a point cloud to a reference cloud (C2C or M3C2)")
+    s.add_argument("reference", help="reference cloud: LAS, LAZ or PLY (for example a laser scan)")
+    s.add_argument("--cloud", help="cloud to compare (default: the project's dense cloud)")
+    s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
+    s.add_argument("--method", choices=["c2c", "m3c2"], default="c2c",
+                   help="c2c: nearest point; m3c2: signed, along local normals, with a level of detection")
+    s.add_argument("--max-distance", type=float, default=5.0,
+                   help="metres; farther points get no value (M3C2: half length of the cylinder)")
+    s.add_argument("--normal-radius", type=float, default=0.0, help="M3C2 normal scale in m (default 4 x spacing)")
+    s.add_argument("--cylinder-radius", type=float, default=0.0, help="M3C2 cylinder radius in m (default 2 x spacing)")
+    s.add_argument("--core-spacing", type=float, default=0.0, help="M3C2 core point spacing in m (default: radius)")
+    s.add_argument("--registration-error", type=float, default=0.0,
+                   help="M3C2: registration error in m added to the level of detection")
+    s.add_argument("--out", help="output folder (default: next to the cloud)")
+    s.set_defaults(func=cmd_compare)
 
     s = sub.add_parser("check", help="check the photos before processing: blur, exposure, copies, GPS, overlap")
     s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")

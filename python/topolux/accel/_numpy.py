@@ -1035,3 +1035,68 @@ def octree_levels(cells: np.ndarray, max_depth: int) -> np.ndarray:
         keep[first] = False
         left = left[keep]
     return level
+
+
+def _query_chunks(n_query, n_ref, budget=2**26):
+    step = max(1, budget // max(8 * n_ref, 1))
+    for s in range(0, n_query, step):
+        yield s, min(n_query, s + step)
+
+
+def nearest_distances(ref, query, cell, max_dist):
+    """Brute force nearest reference point; see :func:`topolux.accel.nearest_distances`."""
+    ref = np.asarray(ref, np.float64).reshape(-1, 3)
+    query = np.asarray(query, np.float64).reshape(-1, 3)
+    dist = np.full(len(query), np.nan)
+    index = np.full(len(query), -1, np.int64)
+    if not len(ref):
+        return dist, index
+    for s, e in _query_chunks(len(query), len(ref)):
+        d2 = ((query[s:e, None, :] - ref[None, :, :]) ** 2).sum(axis=2)
+        j = np.argmin(d2, axis=1)
+        d = np.sqrt(d2[np.arange(e - s), j])
+        ok = d <= max_dist
+        dist[s:e][ok] = d[ok]
+        index[s:e][ok] = j[ok]
+    return dist, index
+
+
+def normals_at(pts, core, radius):
+    """PCA normals of the points around core points; see :func:`topolux.accel.normals_at`."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 3)
+    core = np.asarray(core, np.float64).reshape(-1, 3)
+    normal = np.zeros((len(core), 3))
+    count = np.zeros(len(core), np.int32)
+    for s, e in _query_chunks(len(core), len(pts)):
+        for i in range(s, e):
+            d = pts - core[i]
+            d = d[(d * d).sum(axis=1) <= radius * radius]
+            count[i] = len(d)
+            if len(d) < 3:
+                continue
+            w, v = np.linalg.eigh(np.cov(d.T, bias=True))
+            nv = v[:, 0] / np.linalg.norm(v[:, 0])
+            normal[i] = -nv if nv[2] < 0 else nv
+    return normal, count
+
+
+def cylinder_stats(pts, core, normal, radius, half_length):
+    """Points in a cylinder along each normal; see :func:`topolux.accel.cylinder_stats`."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 3)
+    core = np.asarray(core, np.float64).reshape(-1, 3)
+    normal = np.asarray(normal, np.float64).reshape(-1, 3)
+    count = np.zeros(len(core), np.int32)
+    mean = np.full(len(core), np.nan)
+    stdev = np.full(len(core), np.nan)
+    for i in range(len(core)):
+        if not normal[i].any():
+            continue
+        d = pts - core[i]
+        along = d @ normal[i]
+        keep = (np.abs(along) <= half_length) & ((d * d).sum(axis=1) - along * along <= radius * radius)
+        a = along[keep]
+        count[i] = len(a)
+        if len(a):
+            mean[i] = a.mean()
+            stdev[i] = a.std(ddof=1) if len(a) > 1 else 0.0
+    return count, mean, stdev

@@ -28,6 +28,7 @@ if(TOPOLUX_BUILD_CORE)
   nanobind_add_module(_core NB_STATIC
     cpp/bindings/module.cpp
     cpp/ba/ba.cpp
+    cpp/cloud/compare.cpp
     cpp/cloud/features.cpp
     cpp/cloud/octree.cpp
     cpp/cloud/planes.cpp

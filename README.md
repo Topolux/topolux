@@ -172,6 +172,16 @@ topolux measure export measurements.gpkg -c survey
 
 See [measuring](docs/measure.md).
 
+Distances from the dense cloud to a laser scan or an earlier survey, as the
+nearest point or signed along the surface normal (M3C2) with a level of
+detection, for clouds of any size:
+
+```
+topolux compare scan.laz --method m3c2 --max-distance 1 -c survey
+```
+
+See [comparing point clouds](docs/compare.md).
+
 Point, line and polygon layers drawn on the orthomosaic with an attribute
 table and snapping, heights from the DSM or DTM, index statistics per field
 and variable-rate application maps, to GeoPackage, Shapefile or DXF:
