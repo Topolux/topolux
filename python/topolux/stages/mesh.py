@@ -9,7 +9,7 @@ import numpy as np
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage
 from topolux.core.registry import MESH_BACKENDS, STAGES
-from topolux.io.pointcloud import read_ply as read_cloud
+from topolux.io.cloudsource import PointSource, load_thinned
 from topolux.mesh import engines as _engines  # noqa: F401  (registers the built-in engines)
 from topolux.mesh.engines import MeshInput
 from topolux.mesh.mesh import write_obj, write_ply
@@ -18,6 +18,8 @@ from topolux.raster import tiles
 from topolux.stages._util import image_root
 
 log = logging.getLogger(__name__)
+# working bytes per point while meshing (normals, neighbours, the octree of the reconstruction)
+MESH_BYTES_PER_POINT = 600
 
 OBLIQUE_SHARE = 0.2  # share of tilted photos from which ``auto`` meshes the dense cloud in 3D
 
@@ -67,8 +69,9 @@ class MeshStage(BaseStage):
         cloud = colors = None
         backend = pick_mesh_backend(m.backend, recon, ctx.has("dense_cloud"), dsm is not None)
         if backend != "dsm" and ctx.has("dense_cloud"):
-            xyz, colors, _ = read_cloud(ctx.artifact("dense_cloud"))
-            cloud = np.asarray(xyz, np.float64)
+            # surface reconstruction needs the points together: as many as the budget allows
+            cloud, colors = load_thinned(PointSource.open(ctx.artifact("dense_cloud")), MESH_BYTES_PER_POINT,
+                                         "Meshing")
         engine = MESH_BACKENDS.get(backend)
         engine = engine() if isinstance(engine, type) else engine
         centers = np.array([recon.poses[i].center for i in recon.registered_ids], np.float64).reshape(-1, 3)

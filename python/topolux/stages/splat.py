@@ -14,7 +14,7 @@ import numpy as np
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import SPLAT_BACKENDS, STAGES
-from topolux.io.pointcloud import read_ply
+from topolux.io.cloudsource import PointSource, load_thinned
 from topolux.splat import engines  # noqa: F401  (registers the built-in trainers)
 from topolux.splat.engines import SplatError, TrainOptions, warn_if_large
 from topolux.splat.gaussians import init_from_points, write_ply
@@ -41,7 +41,9 @@ class SplatStage(BaseStage):
         c = cfg.splat
         recon = Reconstruction.load(ctx.artifact("oriented"))
         if ctx.has("dense_cloud"):
-            xyz, rgb, _ = read_ply(ctx.artifact("dense_cloud"))
+            # only the starting Gaussians are needed: an even selection, read piece by piece
+            xyz, rgb = load_thinned(PointSource.open(ctx.artifact("dense_cloud")), 200, "Gaussian splats",
+                                    max_points=c.max_points)
             source = "dense"
         else:
             xyz, rgb = recon.points, recon.colors

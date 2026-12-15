@@ -573,3 +573,26 @@ def test_building_candidates_page(survey, tmp_path_factory, monkeypatch):
     assert page.cands.count() == 3
     i18n.set_language("en")
     page.close()
+
+
+def test_same_products_under_the_smallest_memory_budget(survey, tmp_path):
+    """Every step sizes its work from [compute] max_memory_gb: a tiny budget changes how, not what."""
+    root, scene, _, ctx = survey
+    import shutil
+
+    small = tmp_path / "small"
+    shutil.copytree(root, small, ignore=shutil.ignore_patterns("out"))
+    text = (root / "topolux.toml").read_text()
+    text = text.replace("threads = 2", 'threads = 2\nmax_memory_gb = 0.01\nsplit = "off"')
+    (small / "topolux.toml").write_text(text)
+    got = topolux.Project(small).run()
+    for key in ("dsm", "dtm"):
+        a, _ = read_geotiff(ctx.artifacts[key])
+        b, _ = read_geotiff(got.artifacts[key])
+        assert np.allclose(a, b, equal_nan=True, atol=1e-4), key
+    a, _ = read_geotiff(ctx.artifacts["ortho"])
+    b, _ = read_geotiff(got.artifacts["ortho"])
+    assert np.mean(np.abs(a.astype(int) - b.astype(int)) > 2) < 0.01
+    _, _, c1 = read_las(ctx.artifacts["classified_las"], with_classification=True)
+    _, _, c2 = read_las(got.artifacts["classified_las"], with_classification=True)
+    assert np.array_equal(np.bincount(c1, minlength=8), np.bincount(c2, minlength=8))

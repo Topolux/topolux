@@ -104,40 +104,9 @@ def write_las(path, xyz: np.ndarray, rgb: np.ndarray | None = None, offset=(0.0,
 
     ``classification`` holds ASPRS codes per point (1 unclassified, 2 ground).
     """
-    xyz = np.asarray(xyz, dtype=np.float64)
     off = np.asarray(offset, dtype=np.float64)
-    true_min = xyz.min(axis=0) + off if len(xyz) else off
-    true_max = xyz.max(axis=0) + off if len(xyz) else off
-    las_off = np.floor(off)  # integer offset keeps scaled ints small
-    ints = np.rint((xyz + (off - las_off)) / scale).astype(np.int64)
-    if len(ints) and (np.abs(ints).max() >= 2**31):
-        raise ValueError("coordinates too far from the offset for LAS int32 storage")
-    rec = np.zeros(
-        len(xyz),
-        dtype=[("X", "<i4"), ("Y", "<i4"), ("Z", "<i4"), ("intensity", "<u2"), ("flags", "u1"),
-               ("classification", "u1"), ("scan_angle", "i1"), ("user_data", "u1"), ("source_id", "<u2"),
-               ("red", "<u2"), ("green", "<u2"), ("blue", "<u2")],
-    )
-    rec["X"], rec["Y"], rec["Z"] = ints[:, 0], ints[:, 1], ints[:, 2]
-    rec["flags"] = 0b00001001  # return 1 of 1
-    rec["classification"] = 1 if classification is None else np.asarray(classification, np.uint8)
-    if rgb is not None:
-        c = np.asarray(rgb, dtype=np.uint16) * 257  # 8 bit -> 16 bit
-        rec["red"], rec["green"], rec["blue"] = c[:, 0], c[:, 1], c[:, 2]
-    today = date.today()
-    header = struct.pack(
-        "<4sHHIHH8sBB32s32sHHHIIBHI5I3d3d6d",
-        b"LASF", 0, 0, 0, 0, 0, b"\0" * 8, 1, 2,
-        b"Topolux".ljust(32, b"\0"), b"Topolux".ljust(32, b"\0"),
-        today.timetuple().tm_yday, today.year, 227, 227, 0, 2, 26, len(rec),
-        len(rec), 0, 0, 0, 0,
-        scale, scale, scale, *las_off,
-        true_max[0], true_min[0], true_max[1], true_min[1], true_max[2], true_min[2],
-    )
-    assert len(header) == 227
-    with open(path, "wb") as fh:
-        fh.write(header)
-        rec.tofile(fh)
+    with LasAppender(path, off, scale) as w:
+        w.add(np.asarray(xyz, np.float64) + off, rgb, classification)
 
 
 def read_las(path, with_classification: bool = False):
@@ -245,6 +214,17 @@ class LasAppender:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class LasWriter(LasAppender):
+    """:class:`LasAppender` for points in the stored frame: true coordinates are ``xyz + offset``."""
+
+    def __init__(self, path, offset=(0.0, 0.0, 0.0), scale: float = 0.001):
+        self.true_offset = np.asarray(offset, np.float64).reshape(3)
+        super().__init__(path, self.true_offset, scale)
+
+    def write(self, xyz, rgb=None, classification=None) -> None:
+        self.add(np.asarray(xyz, np.float64) + self.true_offset, rgb, classification)
 
 
 _LAS2_DTYPE = np.dtype([("X", "<i4"), ("Y", "<i4"), ("Z", "<i4"), ("intensity", "<u2"), ("flags", "u1"),

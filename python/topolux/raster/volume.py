@@ -17,16 +17,20 @@ polygon: ``cut`` is material above the base, ``fill`` the space below it.
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from topolux import accel
+from topolux.core import memory
 from topolux.raster.grid import GridSpec, resample_bilinear, sample_bilinear
 from topolux.vector.model import Feature, polygon_area, ring_area
 
 BASES = ("triangulated", "lowest", "mean", "fixed", "surface")
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -57,11 +61,9 @@ class HeightSurface:
         from topolux.raster.geotiff import GeoTiffReader
 
         r = GeoTiffReader(path)
-        a = r.read()[..., 0].astype(np.float32)
-        if r.geo.nodata is not None:
-            a[a == r.geo.nodata] = np.nan
-        a[a <= -9998] = np.nan
-        return cls(a, GridSpec(r.geo.x_left, r.geo.y_top, r.geo.res, r.rows, r.cols), 0.0, name or str(path))
+        # windows are read when needed: a large raster is never loaded whole
+        return cls(_TiffHeights(r), GridSpec(r.geo.x_left, r.geo.y_top, r.geo.res, r.rows, r.cols), 0.0,
+                   name or str(path))
 
     def window(self, xmin, ymin, xmax, ymax, margin: int = 2) -> tuple[np.ndarray, GridSpec]:
         """Absolute heights (float64) of the cells covering the bounds, and their grid."""
@@ -71,8 +73,51 @@ class HeightSurface:
         r1, c1 = min(s.nrows, r1 + margin), min(s.ncols, c1 + margin)
         if r1 <= r0 or c1 <= c0:
             raise ValueError(f"the polygon lies outside the {self.name}")
-        sub = np.asarray(self.grid[r0:r1, c0:c1], np.float64) + self.z_offset
-        return sub, GridSpec(s.x_left + c0 * s.res, s.y_top - r0 * s.res, s.res, r1 - r0, c1 - c0)
+        spec = GridSpec(s.x_left + c0 * s.res, s.y_top - r0 * s.res, s.res, r1 - r0, c1 - c0)
+        k = coarsen_for(spec.nrows * spec.ncols)
+        if k == 1:
+            return np.asarray(self.grid[r0:r1, c0:c1], np.float64) + self.z_offset, spec
+        # too many cells for the memory budget: k x k block means, read in bands of rows
+        from topolux.raster.contours import block_mean
+
+        log.warning("%s: %d x %d cells do not fit the memory budget; working on %.3f m cells",
+                    self.name, spec.nrows, spec.ncols, s.res * k)
+        band = max(1, memory.rows_for((c1 - c0) * 16) // k) * k
+        parts = [block_mean(np.asarray(self.grid[b:min(r1, b + band), c0:c1], np.float32), k)
+                 for b in range(r0, r1, band)]
+        sub = np.concatenate(parts).astype(np.float64) + self.z_offset
+        return sub, GridSpec(spec.x_left, spec.y_top, s.res * k, sub.shape[0], sub.shape[1])
+
+
+# working bytes per cell of a volume window: heights, base, mask, fills and differences
+VOLUME_BYTES_PER_CELL = 80
+
+
+def coarsen_for(cells: int, bytes_per_cell: float = VOLUME_BYTES_PER_CELL, share: float = 0.5) -> int:
+    """Block size that brings ``cells`` within ``share`` of the memory budget (1 when they fit)."""
+    k = 1
+    while cells / (k * k) * bytes_per_cell > memory.piece(share):
+        k += 1
+    return k
+
+
+class _TiffHeights:
+    """Read-only 2D view of band 1 of a GeoTIFF: ``view[r0:r1, c0:c1]`` reads only that window."""
+
+    def __init__(self, reader):
+        self.reader = reader
+        self.shape = (reader.rows, reader.cols)
+        self.ndim = 2
+
+    def __getitem__(self, key):
+        rs, cs = key
+        r0, r1, _ = rs.indices(self.shape[0])
+        c0, c1, _ = cs.indices(self.shape[1])
+        a = self.reader.read(r0, c0, max(r1 - r0, 0), max(c1 - c0, 0))[..., 0].astype(np.float32)
+        if self.reader.geo.nodata is not None:
+            a[a == self.reader.geo.nodata] = np.nan
+        a[a <= -9998] = np.nan
+        return a
 
 
 def triangulate(ring: np.ndarray) -> np.ndarray:
@@ -124,7 +169,7 @@ def triangulate(ring: np.ndarray) -> np.ndarray:
 
 def rasterize_triangles(xyz: np.ndarray, tris: np.ndarray, spec: GridSpec) -> np.ndarray:
     """Heights of the triangulated surface at the cell centres of ``spec`` (NaN outside)."""
-    out = np.full((spec.nrows, spec.ncols), np.nan)
+    out = memory.array((spec.nrows, spec.ncols), np.float64, fill=np.nan)
     xs, ys = spec.cell_centers()
     for t in tris:
         p = xyz[t]
@@ -133,19 +178,22 @@ def rasterize_triangles(xyz: np.ndarray, tris: np.ndarray, spec: GridSpec) -> np
         r0, r1, c0, c1 = spec.window(x0, y0, x1, y1)
         if r1 <= r0 or c1 <= c0:
             continue
-        X, Y = np.meshgrid(xs[c0:c1], ys[r0:r1])
         (ax, ay, az), (bx, by, bz), (cx, cy, cz) = p
         det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
         if abs(det) < 1e-18:
             continue
-        w1 = ((by - cy) * (X - cx) + (cx - bx) * (Y - cy)) / det
-        w2 = ((cy - ay) * (X - cx) + (ax - cx) * (Y - cy)) / det
-        w3 = 1.0 - w1 - w2
-        tol = -1e-9
-        inside = (w1 >= tol) & (w2 >= tol) & (w3 >= tol)
-        block = out[r0:r1, c0:c1]
-        take = inside & np.isnan(block)
-        block[take] = (w1 * az + w2 * bz + w3 * cz)[take]
+        step = memory.rows_for((c1 - c0) * 80)  # a large triangle is filled in bands of rows
+        for b0 in range(r0, r1, step):
+            b1 = min(r1, b0 + step)
+            X, Y = np.meshgrid(xs[c0:c1], ys[b0:b1])
+            w1 = ((by - cy) * (X - cx) + (cx - bx) * (Y - cy)) / det
+            w2 = ((cy - ay) * (X - cx) + (ax - cx) * (Y - cy)) / det
+            w3 = 1.0 - w1 - w2
+            tol = -1e-9
+            inside = (w1 >= tol) & (w2 >= tol) & (w3 >= tol)
+            block = out[b0:b1, c0:c1]
+            take = inside & np.isnan(block)
+            block[take] = (w1 * az + w2 * bz + w3 * cz)[take]
     return out
 
 

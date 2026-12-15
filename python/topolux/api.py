@@ -506,19 +506,22 @@ class Project:
             pass
         return CandidateStore(self.config.workdir / "extract" / "candidates.json", crs)
 
-    def _extract_points(self):
-        """(xyz, classes or None) of the classified or dense cloud, in project coordinates."""
-        from topolux.io.pointcloud import read_las, read_ply
+    def _extract_points(self, bounds=None, pad: float = 5.0):
+        """(xyz, classes or None) of the classified or dense cloud, in project coordinates.
+
+        Only the points within ``pad`` of ``bounds`` are kept; the cloud is read piece by piece.
+        """
+        from topolux.io.cloudsource import PointSource, read_region
 
         outs = self.outputs()
-        if outs.get("classified_las"):
-            xyz, _, cls = read_las(outs["classified_las"], with_classification=True)
-            return xyz, cls
-        if outs.get("dense_las"):
-            return read_las(outs["dense_las"])[0], None
+        for key in ("classified_las", "dense_las"):
+            if outs.get(key):
+                return read_region(PointSource.open(outs[key]), bounds, pad, what="Building extraction")
         if outs.get("dense_cloud"):
             offset, _ = self._measure_frame()
-            return np.asarray(read_ply(outs["dense_cloud"])[0], np.float64) + np.asarray(offset), None
+            xyz, _ = read_region(PointSource.open(outs["dense_cloud"]), None if bounds is None else
+                                 bounds, pad, offset=offset, what="Building extraction")
+            return xyz, None
         return None, None
 
     def extract_buildings(self, region=None, *, min_height: float = 2.5, min_area: float = 20.0,
@@ -550,13 +553,7 @@ class Project:
             bounds = tuple(float(v) for v in region)
             if len(bounds) != 4:
                 raise ValueError("region is 'boundary' or a box (xmin, ymin, xmax, ymax)")
-        xyz, cls = self._extract_points()
-        if xyz is not None and bounds is not None:
-            pad = 5.0
-            sel = ((xyz[:, 0] >= bounds[0] - pad) & (xyz[:, 0] <= bounds[2] + pad)
-                   & (xyz[:, 1] >= bounds[1] - pad) & (xyz[:, 1] <= bounds[3] + pad))
-            xyz = xyz[sel]
-            cls = cls[sel] if cls is not None else None
+        xyz, cls = self._extract_points(bounds)
         found = extract.find(surf["DSM"], surf["DTM"], xyz, cls, bounds, walls=walls, settings=settings,
                              min_height=min_height, min_area=min_area, res=res)
         if boundary is not None:

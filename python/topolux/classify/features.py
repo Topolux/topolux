@@ -34,14 +34,20 @@ def _keys(ijk: np.ndarray) -> np.ndarray:
     return (ijk[:, 0] << (2 * _BITS)) | (ijk[:, 1] << _BITS) | ijk[:, 2]
 
 
-def voxel_features(xyz: np.ndarray, voxel: float, values: np.ndarray | None = None) -> Features:
-    """Shape features of every point; ``values`` (one per point) are averaged over the same neighbourhood."""
+def voxel_features(xyz: np.ndarray, voxel: float, values: np.ndarray | None = None,
+                   origin: np.ndarray | None = None) -> Features:
+    """Shape features of every point; ``values`` (one per point) are averaged over the same neighbourhood.
+
+    ``origin`` fixes the voxel grid (default: the lowest corner of ``xyz``), so that the points of
+    one tile get the same voxels as in the whole cloud.
+    """
     xyz = np.asarray(xyz, np.float64)
     n = len(xyz)
     if n == 0:
         z = np.zeros(0)
         return Features(z.astype(np.int64), z, z, z, z, np.zeros((0, 3)), z.astype(np.int64))
-    ijk = np.floor((xyz - xyz.min(axis=0)) / voxel).astype(np.int64) + 1
+    lo = xyz.min(axis=0) if origin is None else np.asarray(origin, np.float64)
+    ijk = np.floor((xyz - lo) / voxel).astype(np.int64) + 1
     if ijk.max() >= (1 << _BITS) - 1:
         raise ValueError(f"point cloud too large for voxel size {voxel} m")
     key, inv = np.unique(_keys(ijk), return_inverse=True)

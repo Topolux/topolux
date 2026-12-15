@@ -8,7 +8,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from topolux import accel
+from topolux.core import memory
 from topolux.raster.grid import GridSpec
+from topolux.raster.tiles import grid_stats
 from topolux.vector.model import Feature, Layer
 
 _NICE = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0)
@@ -34,21 +36,30 @@ def auto_interval(zmin: float, zmax: float, max_levels: int = MAX_AUTO_LEVELS) -
 
 
 def block_mean(grid: np.ndarray, k: int) -> np.ndarray:
-    """Mean of k x k blocks; a block with fewer than half valid cells is no data."""
+    """Mean of k x k blocks; a block with fewer than half valid cells is no data.
+
+    ``grid`` may be a memory map: it is read in bands of block rows sized from the memory budget.
+    """
+    nr, nc = grid.shape
     if k <= 1:
         return np.asarray(grid, np.float32)
-    nr, nc = grid.shape
     br, bc = math.ceil(nr / k), math.ceil(nc / k)
-    pad = np.full((br * k, bc * k), np.nan, np.float32)
-    pad[:nr, :nc] = grid
-    blocks = pad.reshape(br, k, bc, k)
-    valid = np.isfinite(blocks)
-    count = valid.sum(axis=(1, 3))
-    total = np.where(valid, blocks, 0.0).sum(axis=(1, 3), dtype=np.float64)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        out = total / count
-    out[count * 2 < k * k] = np.nan
-    return out.astype(np.float32)
+    out = np.empty((br, bc), np.float32)
+    step = memory.rows_for(bc * k * k * 16)  # block rows per band: the band, its mask and sums
+    for b0 in range(0, br, step):
+        b1 = min(br, b0 + step)
+        r0, r1 = b0 * k, min(nr, b1 * k)
+        pad = np.full(((b1 - b0) * k, bc * k), np.nan, np.float32)
+        pad[:r1 - r0, :nc] = grid[r0:r1]
+        blocks = pad.reshape(b1 - b0, k, bc, k)
+        valid = np.isfinite(blocks)
+        count = valid.sum(axis=(1, 3))
+        total = np.where(valid, blocks, 0.0).sum(axis=(1, 3), dtype=np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            band = total / count
+        band[count * 2 < k * k] = np.nan
+        out[b0:b1] = band
+    return out
 
 
 def chaikin(xy: np.ndarray, closed: bool, passes: int) -> np.ndarray:
@@ -89,11 +100,11 @@ def build_contours(grid: np.ndarray, spec: GridSpec, params: ContourParams | Non
     on their right when seen from above.
     """
     p = params or ContourParams()
-    g = np.asarray(grid, np.float32)
-    valid = np.isfinite(g)
-    if not valid.any():
+    g = grid  # may be a memory map: read in bands
+    st = grid_stats(g)
+    if not st["valid"]:
         return Layer(name, crs=crs, fields={"elevation": "REAL", "type": "TEXT"}), {"lines": 0}
-    zmin, zmax = float(np.nanmin(g)) + z_offset, float(np.nanmax(g)) + z_offset
+    zmin, zmax = st["min"] + z_offset, st["max"] + z_offset
     interval = p.interval if p.interval > 0 else auto_interval(zmin, zmax)
     res = p.resolution if p.resolution > 0 else max(spec.res, interval)
     k = max(1, int(round(res / spec.res)))

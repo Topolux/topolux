@@ -9,7 +9,8 @@ import numpy as np
 from topolux.core.model import Reconstruction
 from topolux.core.pipeline import BaseStage
 from topolux.core.registry import STAGES
-from topolux.io.pointcloud import read_ply, write_las
+from topolux.io.cloudsource import PointSource
+from topolux.io.pointcloud import LasWriter
 from topolux.raster import tiles
 from topolux.raster.dtm import SmrfParams, build_dtm
 from topolux.raster.geotiff import GeoInfo
@@ -48,16 +49,17 @@ class DtmStage(BaseStage):
         c = ctx.config.dtm
         recon = Reconstruction.load(ctx.artifact("oriented"))
         if ctx.has("dense_cloud"):
-            xyz, rgb, _ = read_ply(ctx.artifact("dense_cloud"))
-            xyz = np.asarray(xyz, np.float64)
+            # read piece by piece: a dense cloud can be larger than the memory budget
+            points = PointSource.open(ctx.artifact("dense_cloud"))
         else:
-            xyz, rgb = recon.points, recon.colors
+            points = PointSource.from_arrays(recon.points, recon.colors)
         dsm, spec = tiles.open_grid(ctx.artifact("dsm_grid"))
         params = SmrfParams(c.cell, c.slope, c.window, c.elevation_threshold, c.elevation_scaling)
         out = ctx.stage_dir(self.name)
         grid_path = out / "dtm_grid.npy"
         # filled band by band into a grid on disk: a fine DSM grid can have hundreds of millions of cells
-        dtm, res = build_dtm(xyz, spec, params, coverage=dsm, out=tiles.create_grid(grid_path, spec))
+        dtm, res = build_dtm(points, spec, params, coverage=dsm, out=tiles.create_grid(grid_path, spec),
+                             workdir=out)
         dtm.flush()
         off = recon.frame.offset
         tif = out / "dtm.tif"
@@ -65,11 +67,14 @@ class DtmStage(BaseStage):
                                                      recon.frame.crs, -9999.0), off[2], threads=ctx.threads)
         save_png(out / "dtm_preview.png", colorize_heights(dtm, spec.res))
         las = out / "cloud_classified.las"
-        write_las(las, xyz, rgb, offset=np.asarray(off), classification=np.where(res.ground, 2, 1))
+        with LasWriter(las, offset=np.asarray(off)) as w:
+            for a, xyz, rgb in points.chunks():
+                w.write(xyz, rgb, classification=np.where(res.ground[a:a + len(xyz)], 2, 1))
+        n_ground = int(np.count_nonzero(res.ground))
         top = max_height(dsm, dtm)
         ctx.metrics[self.name] = {
-            "points": int(len(xyz)), "ground_points": int(res.ground.sum()),
-            "ground_fraction": float(res.ground.mean()) if len(xyz) else 0.0,
+            "points": points.n, "ground_points": n_ground,
+            "ground_fraction": n_ground / points.n if points.n else 0.0,
             "object_cells": int(res.object_cells.sum()), "filter_cell_m": res.spec.res,
             "max_object_height_m": top,
         }
