@@ -54,6 +54,8 @@ SGM_PRESETS = {
 MAX_DISPARITIES = 512
 MIN_ANGLE = math.radians(2.0)
 MAX_ANGLE = math.radians(45.0)
+MAX_VIEW_ANGLE = math.radians(45.0)  # pairs looking in more different directions are not rectified well
+MAX_SCALE_RATIO = 1.5  # nor pairs whose ground resolution differs more (mixed flying heights)
 
 
 # --- pair selection ---------------------------------------------------------------------------------
@@ -75,6 +77,18 @@ def nadir_share(recon: Reconstruction, max_tilt_deg: float = 20.0) -> float:
     return float(np.mean(down >= math.cos(math.radians(max_tilt_deg))))
 
 
+def split_views(recon: Reconstruction, max_tilt_deg: float = 20.0) -> tuple[list[int], list[int]]:
+    """Registered images split into near-vertical (nadir) and tilted (oblique) ones.
+
+    Needs a georeferenced frame (z up); otherwise every image counts as oblique.
+    """
+    ids = list(recon.registered_ids)
+    if not ids or not recon.frame.is_georeferenced:
+        return [], ids
+    down = -view_dirs(recon, ids)[:, 2] >= math.cos(math.radians(max_tilt_deg))
+    return [i for i, d in zip(ids, down) if d], [i for i, d in zip(ids, down) if not d]
+
+
 def angle_weight(angle: float) -> float:
     """Preference for a triangulation angle: rises up to 8 degrees, flat to 30, then falls."""
     if angle < MIN_ANGLE or angle > MAX_ANGLE:
@@ -94,14 +108,21 @@ class StereoPair:
 
 
 def choose_pairs(recon: Reconstruction, partners: int = 2, min_shared: int = 30,
-                 max_points: int = 400) -> list[StereoPair]:
+                 max_points: int = 400, images=None) -> list[StereoPair]:
     """Up to ``partners`` stereo partners per image, ranked by shared tie points and angle.
 
-    A pair chosen by both of its images is kept once.
+    A pair chosen by both of its images is kept once. Pairs whose viewing
+    directions differ by more than 45 degrees, or whose distances to the
+    shared points differ by more than 1.5 times (a nadir flight at 400 m and
+    one at 150 m), are left out: semi-global matching needs similar views.
+    ``images`` limits the pairs to those images.
     """
     seen: dict[int, list[int]] = defaultdict(list)  # point index -> images
     pidx = {int(p): k for k, p in enumerate(recon.point_ids)}
+    allowed = None if images is None else {int(i) for i in images}
     for i in recon.registered_ids:
+        if allowed is not None and i not in allowed:
+            continue
         obs = recon.observations.get(i)
         if obs is None:
             continue
@@ -126,8 +147,14 @@ def choose_pairs(recon: Reconstruction, partners: int = 2, min_shared: int = 30,
         X = recon.points[sel]
         ra = X - recon.poses[a].center
         rb = X - recon.poses[b].center
-        cos = np.sum(ra * rb, 1) / (np.linalg.norm(ra, axis=1) * np.linalg.norm(rb, axis=1))
+        da, db = np.linalg.norm(ra, axis=1), np.linalg.norm(rb, axis=1)
+        cos = np.sum(ra * rb, 1) / (da * db)
         ang = float(np.median(np.arccos(np.clip(cos, -1, 1))))
+        ratio = float(np.median(da / db))
+        if max(ratio, 1.0 / ratio) > MAX_SCALE_RATIO:
+            continue
+        if float(np.dot(recon.poses[a].R[2], recon.poses[b].R[2])) < math.cos(MAX_VIEW_ANGLE):
+            continue
         w = angle_weight(ang)
         if w <= 0:
             continue
@@ -319,7 +346,8 @@ class SgmDense:
         plan = make_plan(cfg, recon, gsd)
         p = SGM_PRESETS[cfg.preset]
         support = int(cfg.min_pairs if cfg.min_pairs is not None else p["support"])
-        pairs = choose_pairs(recon, partners=int(cfg.pairs_per_image or p["partners"]))
+        pairs = choose_pairs(recon, partners=int(cfg.pairs_per_image or p["partners"]),
+                             images=inp.extra.get("sgm_images"))
         if not pairs:
             raise RuntimeError("SGM dense matching found no image pairs with enough shared tie points")
         support = min(support, max(1, len(pairs)))

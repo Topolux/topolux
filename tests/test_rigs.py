@@ -233,6 +233,18 @@ def test_plan_presets_and_sensor_list():
     np.testing.assert_allclose(ts, 0)
 
 
+def test_preset_keeps_other_folders_out_of_the_rig():
+    """A second, high nadir flight in its own folder stays out of the five-camera rig."""
+    names = [f"{s}/IMG_{i:04d}.JPG" for s in ("nadir", "forward", "backward", "left", "right") for i in range(1, 5)]
+    names += [f"high/IMG_{i:04d}.JPG" for i in range(1, 7)]  # the same numbering as the rig photos
+    pl = corerig.plan(names, {}, RigSection(preset="oblique-5x45"))
+    assert pl.active and len(pl.sensors) == 5 and pl.complete_frames == 4
+    assert not any(n.startswith("high/") for n in pl.sensor_of)
+    # folders named otherwise: every sub folder is a camera, as without a preset
+    other = [n.replace("nadir/", "cam1/").replace("forward/", "cam2/") for n in names if n[:4] in ("nadi", "forw")]
+    assert set(corerig.plan(other, {}, RigSection(preset="oblique-5x45", mode="on")).sensors) == {"cam1", "cam2"}
+
+
 def test_footprints_and_oblique_pairs():
     from topolux.check.footprint import camera_axes
     from topolux.sfm.pairs import footprints, oblique_pairs
@@ -289,7 +301,11 @@ def test_imageset_splits_rig_cameras(tmp_path):
 
 
 def test_rig_sample_pipeline(tmp_path):
-    """Five-camera oblique sample: the rig constants come back, and the cameras are better tied."""
+    """Five-camera oblique sample with a second, higher nadir flight (a cadastre block).
+
+    The rig constants come back, the high photos join the same adjustment
+    outside the rig, and dense matching never pairs photos of the two heights.
+    """
     pytest.importorskip("pycolmap")
     import json
 
@@ -297,8 +313,10 @@ def test_rig_sample_pipeline(tmp_path):
     from topolux.sample import SampleSpec, make_sample
 
     s = make_sample(tmp_path, SampleSpec(nx=2, ny=3, width=480, height=360, focal_px=525.0, flight_height=40.0,
-                                         buildings=14, rig="oblique-5x45"), threads=4)
-    assert len(s.names) == 30 and (tmp_path / "images" / "forward" / "IMG_0001.JPG").exists()
+                                         buildings=14, rig="oblique-5x45", high_nadir=100.0), threads=4)
+    high = [n for n in s.names if n.startswith("high/")]
+    assert len(s.names) == 30 + len(high) and len(high) >= 4
+    assert (tmp_path / "images" / "forward" / "IMG_0001.JPG").exists()
     truth = {d["name"]: d for d in json.loads((tmp_path / "truth" / "rig.json").read_text())["sensors"]}
     pr = Project(tmp_path / "topolux.toml")
     pr.run(until="adjust")
@@ -314,4 +332,24 @@ def test_rig_sample_pipeline(tmp_path):
         assert np.all(np.abs(np.subtract(row["offset_m"], want["offset_m"])) < 0.1 + 4 * sd), row
         assert row["sigma"]["rotation_deg"][0] is not None
     metrics = json.loads((tmp_path / "topolux_out" / "import" / "metrics.json").read_text())
-    assert metrics["rig"]["active"] and metrics["cameras"] == 5
+    assert metrics["rig"]["active"] and metrics["rig"]["photos"] == 30 and metrics["cameras"] == 6
+    assert acc["cp_stats"]["rmse_xyz"] < 0.02
+    # the high flight: every photo oriented, near its true position, never paired with a low photo
+    import csv
+
+    from topolux.core.model import Reconstruction
+    from topolux.dense import sgm
+
+    rec = Reconstruction.load(tmp_path / "topolux_out" / "adjust" / "model")
+    assert len(rec.registered_ids) == len(s.names)
+    true_c = {r["image"]: np.array([float(r["x"]), float(r["y"]), float(r["z"])])
+              for r in csv.DictReader(open(tmp_path / "truth" / "cameras.csv"))}
+    for i in rec.registered_ids:
+        name = rec.images[i].name
+        assert ("rig_frame" in rec.images[i].meta) != name.startswith("high/")
+        assert np.linalg.norm(rec.poses[i].center + np.asarray(rec.frame.offset) - true_c[name]) < 0.3, name
+    assert 0.1 < sgm.nadir_share(rec) < 0.8  # a mixed block: SGM and PatchMatch together with CUDA
+    pairs = sgm.choose_pairs(rec, partners=3)
+    assert pairs
+    for p in pairs:
+        assert rec.images[p.left].name.startswith("high/") == rec.images[p.right].name.startswith("high/")

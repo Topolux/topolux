@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 
 import numpy as np
 
@@ -68,7 +69,10 @@ class ColmapDense:
             )
         plan = make_plan(cfg, inp.recon, ground_sampling_distance(inp.recon))
         ws = inp.workdir / "colmap_dense"
+        only = inp.extra.get("ref_names")  # depth maps for these images only (hybrid blocks)
         stamp = {"plan": plan.to_dict(), "model": model_fingerprint(inp.engine_model), "limit": inp.extra.get("limit")}
+        if only is not None:
+            stamp["refs"] = sorted(only)
         resumed = prepare_workspace(ws, stamp, reuse=cfg.reuse)
         log.info("dense settings: %s%s", plan.describe(), " (resuming)" if resumed else "")
         seconds: dict[str, float] = {}
@@ -83,7 +87,8 @@ class ColmapDense:
           {("max_image_size",): plan.max_image_size}, span=(0.0, 0.05))
         stereo = ws / "stereo"
         names = read_stereo_cfg(stereo / "patch-match.cfg")
-        refs = select_views(inp.recon, names, plan.min_views) if plan.view_selection else names
+        cand = names if only is None else [n for n in names if n in set(only)] or names
+        refs = select_views(inp.recon, cand, plan.min_views) if plan.view_selection else cand
         planned = len(refs)
         if inp.extra.get("limit"):
             refs = central_views(inp.recon, refs, int(inp.extra["limit"]))
@@ -132,6 +137,61 @@ class ColmapDense:
                                       "image_size": plan.max_image_size, "depth_maps": len(refs),
                                       "depth_maps_planned": planned, "images": len(names), "gpu_jobs": gpus,
                                       "resumed": resumed, **seconds})
+
+
+@DENSE_BACKENDS.register("hybrid")
+class HybridDense:
+    """Nadir and oblique images in one block: SGM for the nadir part, PatchMatch for the rest.
+
+    Semi-global matching is fast and accurate on near-vertical pairs; tilted
+    views of facades need PatchMatch. The nadir images still serve as source
+    images for the oblique depth maps, and the two clouds are joined.
+    """
+
+    name = "hybrid"
+
+    def __init__(self, colmap: ColmapDense | None = None, sgm=None, max_tilt_deg: float = 20.0):
+        self.colmap = colmap
+        self.sgm = sgm
+        self.max_tilt_deg = max_tilt_deg
+
+    def run(self, inp: DenseInput, cfg: DenseSection) -> DenseResult:
+        from topolux.dense.sgm import SgmDense, split_views
+
+        nadir, oblique = split_views(inp.recon, self.max_tilt_deg)
+        progress = inp.extra.get("progress") or (lambda *_a, **_k: None)
+        share = len(oblique) / max(1, len(nadir) + len(oblique))
+        parts, xyzs, rgbs = {}, [], []
+
+        def part(lo, hi):
+            return lambda f, msg="": progress(lo + (hi - lo) * float(f), msg)
+
+        if oblique:
+            extra = {**inp.extra, "ref_names": [inp.recon.images[i].name for i in oblique],
+                     "progress": part(0.0, share)}
+            res = (self.colmap or ColmapDense()).run(replace(inp, extra=extra), cfg)
+            parts["colmap"] = res.info
+            xyzs.append(res.xyz)
+            rgbs.append(res.rgb)
+        if len(nadir) >= 2:
+            extra = {**inp.extra, "sgm_images": nadir, "progress": part(share, 1.0)}
+            try:
+                res = (self.sgm or SgmDense()).run(replace(inp, extra=extra), cfg)
+            except RuntimeError as exc:  # too few nadir pairs: the PatchMatch cloud covers the area
+                log.warning("SGM on the nadir images: %s", exc)
+            else:
+                parts["sgm"] = res.info
+                xyzs.append(res.xyz)
+                rgbs.append(res.rgb)
+        if not xyzs:
+            raise RuntimeError("dense matching found nothing to match in the nadir or the oblique images")
+        xyz = np.concatenate([np.asarray(x, np.float64).reshape(-1, 3) for x in xyzs])
+        rgb = None
+        if all(c is not None for c in rgbs):
+            rgb = np.concatenate([np.asarray(c, np.uint8).reshape(-1, 3) for c in rgbs])
+        return DenseResult(xyz, rgb, {"engine": "hybrid", "points": int(len(xyz)), "preset": cfg.preset,
+                                      "nadir_images": len(nadir), "oblique_images": len(oblique),
+                                      "parts": parts})
 
 
 def _share(plan) -> float:

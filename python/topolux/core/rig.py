@@ -106,12 +106,21 @@ def folder_of(name: str) -> str:
     return "" if parent == "." else parent
 
 
-def _sensor_names(names: list[str], cfg) -> dict[str, str]:
-    """Sensor of each photo: the configured folders, else the sub folder."""
+def _sensor_names(names: list[str], cfg, preset: RigPreset | None = None) -> dict[str, str]:
+    """Sensor of each photo: the configured folders, else the sub folder.
+
+    With a preset whose camera names match some of the sub folders, only those
+    folders belong to the rig: photos in other folders (a second, higher nadir
+    flight, say) stay single photos in the same block.
+    """
     out: dict[str, str] = {}
     folders = {}
     for s in cfg.sensors:
         folders[(s.folder or s.name).strip("/\\").replace("\\", "/")] = s.name
+    if not folders and preset is not None and preset.sensors:
+        known = {name for name, *_ in preset.sensors}
+        if any(PurePosixPath(folder_of(n)).name in known for n in names):
+            folders = {name: name for name in known}
     for n in names:
         f = folder_of(n)
         if folders:
@@ -182,7 +191,7 @@ def plan(names: list[str], times: dict[str, float | None], cfg) -> RigPlan:
     if preset is not None and not preset.rigid:
         out.reason = f"{preset.name}: one camera on a gimbal, no rig"
         return out
-    sensor_of = _sensor_names(names, cfg)
+    sensor_of = _sensor_names(names, cfg, preset)
     sensors = sorted(set(sensor_of.values()))
     explicit = cfg.mode == "on" or preset is not None or bool(cfg.sensors)
     if len(sensors) < 2:

@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 
 NADIR_SHARE = 0.8  # share of near-vertical images that makes a block a nadir survey
+MIXED_SHARE = 0.1  # below this share of nadir images a block is all oblique or close range
 
 
 def pick_backend(name: str, colmap: str, engine_model, recon: Reconstruction | None = None,
@@ -28,22 +29,25 @@ def pick_backend(name: str, colmap: str, engine_model, recon: Reconstruction | N
     """Dense engine for ``backend = "auto"``.
 
     Nadir surveys use semi-global matching (``sgm``): it runs on the CPU and
-    takes minutes where PatchMatch takes most of an hour. The ``quality``
-    preset and other blocks (oblique, close range) use COLMAP PatchMatch when
-    COLMAP has CUDA, and SGM otherwise. Without tie points the sparse cloud
-    is all there is.
+    takes minutes where PatchMatch takes most of an hour. With a CUDA build of
+    COLMAP, the ``quality`` preset and oblique or close-range blocks use
+    COLMAP PatchMatch, and blocks that mix nadir and oblique images use both
+    (``hybrid``: SGM for the nadir images, PatchMatch for the oblique ones).
+    Without CUDA every block uses SGM. Without tie points the sparse cloud is
+    all there is.
     """
     if name != "auto":
         return name
     from topolux.dense.sgm import nadir_share
 
     have_points = recon is None or (len(recon.points) > 0 and len(recon.poses) >= 2)
-    if recon is not None and have_points and preset != "quality" and nadir_share(recon) >= NADIR_SHARE:
+    share = nadir_share(recon) if recon is not None and have_points else 0.0
+    if recon is not None and have_points and preset != "quality" and share >= NADIR_SHARE:
         return "sgm"
     if engine_model is not None:
         try:
             if colmap_runner(colmap, auto_download=False).gpu_usable():
-                return "colmap"
+                return "hybrid" if preset != "quality" and MIXED_SHARE <= share < NADIR_SHARE else "colmap"
         except (ColmapError, OSError):
             pass
     if have_points and _has_opencv():

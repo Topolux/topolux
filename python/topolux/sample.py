@@ -21,6 +21,10 @@ a small town: a nadir camera and four cameras tilted 45 degrees forward,
 backward, left and right, all fixed to each other and released together.
 Each camera writes into its own folder with the same file name per moment,
 as such heads do, and the rig constants are kept in ``truth/rig.json``.
+With ``high_nadir`` (``topolux sample --rig --high-nadir 100``) a second,
+single nadir camera also flies over the town at that height, as cadastre
+blocks combine a low oblique flight with a high nadir one; its photos are in
+``images/high`` and are adjusted in the same block, outside the rig.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ class SampleSpec:
     wind: float = 2.5  # drift across the lines (m/s)
     # five-camera oblique head (see the module docs): "" or a rigid preset such as "oblique-5x45"
     rig: str = ""
+    high_nadir: float = 0.0  # with ``rig``: height of a second, nadir-only flight (m); 0 = none
 
     @property
     def gsd(self) -> float:
@@ -505,6 +510,12 @@ def _place_targets(scene: Scene, rng, xs, ys, dx, dy):
         scene.targets[name] = (x, y)
 
 
+def _flight_lines(lo: float, hi: float, step: float) -> np.ndarray:
+    """Evenly spaced lines from ``lo`` to ``hi`` at most ``step`` apart (at least two)."""
+    n = max(2, int(np.ceil((hi - lo) / step)) + 1)
+    return np.linspace(lo, hi, n)
+
+
 def _make_rig_sample(root: Path, spec: SampleSpec, progress, threads: int) -> Sample:
     """Five-camera oblique head over a small town (see the module docs)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -582,15 +593,38 @@ def _make_rig_sample(root: Path, spec: SampleSpec, progress, threads: int) -> Sa
                 shots.append((nm, Ri, Ci))
                 names.append(nm)
                 centers.append(Ci)
+    n_rig = len(shots)
+    if spec.high_nadir > 0:
+        # second flight: one nadir camera high above the flown area, 60 % forward and 50 % side overlap
+        hfw, hfh = fw * spec.high_nadir / spec.flight_height, fh * spec.high_nadir / spec.flight_height
+        hx = _flight_lines(extent[0], extent[2], hfh * 0.5)
+        hy = _flight_lines(extent[1], extent[3], hfw * 0.4)
+        for i, x in enumerate(hx):
+            line = hy if i % 2 == 0 else hy[::-1]
+            yaw = np.pi / 2 if i % 2 == 0 else -np.pi / 2
+            for y in line:
+                k += 1
+                C = np.array([x + rng.normal(0, 0.3), y + rng.normal(0, 0.3),
+                              GROUND + spec.high_nadir + rng.normal(0, 0.3)])
+                R = look_down(yaw + rng.normal(0, 0.02))
+                frames.append((k, C, R, -np.degrees(yaw)))
+                nm = f"high/IMG_{k:04d}.JPG"
+                shots.append((nm, R, C))
+                names.append(nm)
+                centers.append(C)
+        (root / "images" / "high").mkdir(parents=True, exist_ok=True)
     for name, *_ in sensors:
         (root / "images" / name).mkdir(parents=True, exist_ok=True)
     gnss = np.array(spec.gnss_bias) + rng.normal(0, 1, (len(frames), 3)) * [
         spec.gnss_noise_h, spec.gnss_noise_h, spec.gnss_noise_v]
     llh = transform(np.array([[ORIGIN[0] + C[0], ORIGIN[1] + C[1], C[2]] for _, C, _, _ in frames]) + gnss,
                     CRS, "EPSG:4979")
+    n_frames_rig = n_rig // len(sensors)
+
     def shoot(n):
         nm, R, C = shots[n]
-        f = n // len(sensors)
+        f = n // len(sensors) if n < n_rig else n_frames_rig + (n - n_rig)
+        height = spec.flight_height if n < n_rig else spec.high_nadir
         img, _ = render(scene, grid, R, C, brown, spec.width, spec.height, step=0.3)
         lat, lon, h = llh[f]
         exif = exif_bytes(lat, lon, h, spec.focal_px, f, float(f * 2.0), ("Topolux", "Oblique head"))
@@ -599,7 +633,7 @@ def _make_rig_sample(root: Path, spec: SampleSpec, progress, threads: int) -> Sa
         # gimbal heading: of the view for the tilted cameras, of the image top for the nadir camera
         yaw = float(np.degrees(np.arctan2(view[0], view[1]))) if pitch > -80 else frames[f][3]
         Image.fromarray(img).save(root / "images" / nm, quality=spec.jpeg_quality, exif=exif,
-                                  xmp=xmp_bytes(yaw, spec.flight_height, None, pitch))
+                                  xmp=xmp_bytes(yaw, height, None, pitch))
 
     with ThreadPoolExecutor(max_workers=max(1, min(threads, 8))) as ex:
         for done, _ in enumerate(ex.map(shoot, range(len(shots))), 1):
@@ -622,7 +656,8 @@ def _make_rig_sample(root: Path, spec: SampleSpec, progress, threads: int) -> Sa
 
     write_geotiff(root / "truth" / "dsm.tif", scene.height(TX, TY).astype(np.float32)[..., None],
                   GeoInfo(ORIGIN[0] + extent[0], ORIGIN[1] + extent[3], tres, CRS, -9999.0))
-    info = {"images": len(names), "frames": len(frames), "cameras": len(sensors), "gsd_m": spec.gsd,
+    info = {"images": len(names), "frames": n_frames_rig, "cameras": len(sensors), "gsd_m": spec.gsd,
+            "high_nadir_images": len(shots) - n_rig,
             "extent_local": extent, "crs": CRS, "origin": ORIGIN, "buildings": len(scene.boxes),
             "spec": spec.__dict__}
     (root / "truth" / "info.json").write_text(json.dumps(info, indent=2))

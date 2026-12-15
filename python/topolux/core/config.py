@@ -315,9 +315,10 @@ class RigSection(_Section):
 
 class DenseSection(_Section):
     enabled: bool = True
-    # "auto": semi-global matching for nadir surveys (CPU, fast); COLMAP PatchMatch for the
-    # quality preset and oblique or close-range blocks when COLMAP has CUDA, SGM otherwise;
-    # "sgm", "colmap" (needs CUDA) or "sparse"
+    # "auto": semi-global matching for nadir surveys (CPU, fast); with a CUDA build of COLMAP,
+    # PatchMatch for the quality preset and oblique or close-range blocks, and "hybrid" (SGM for
+    # the nadir images, PatchMatch for the oblique ones) for mixed blocks; SGM without CUDA;
+    # "sgm", "colmap" (needs CUDA), "hybrid" (needs CUDA) or "sparse"
     backend: str = "auto"
     # Speed against detail. Each preset sets the keys below that are left empty
     # (see docs/dense.md); a key that is set always wins over the preset.
@@ -622,7 +623,7 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         '# preset = "oblique-5x45"',
         "",
         "[dense]",
-        'backend = "auto"   # COLMAP PatchMatch with CUDA, else the sparse cloud',
+        'backend = "auto"   # SGM for nadir flights, COLMAP PatchMatch for oblique views with CUDA',
         "",
         "[dsm]",
         "# resolution = 0.05",

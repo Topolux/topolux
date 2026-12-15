@@ -453,7 +453,13 @@ def cmd_sample(a) -> int:
         print(f"--image-size wants WIDTHxHEIGHT, not {size!r}")
         return 2
     base = SampleSpec()
-    extra = dict(flight_height=40.0, buildings=30, rig=rig) if rig else {}
+    extra = dict(flight_height=40.0, buildings=30, rig=rig, high_nadir=a.high_nadir or 0.0) if rig else {}
+    if a.high_nadir and not rig:
+        print("--high-nadir adds a second flight to the --rig sample; use it with --rig")
+        return 2
+    if a.high_nadir and a.high_nadir <= 40.0:
+        print("--high-nadir wants a height above the oblique flight (40 m), e.g. 100")
+        return 2
     # keep the field of view and the overlaps when the image size changes
     spec = SampleSpec(nx=a.strips or (3 if rig else 5), ny=a.images_per_strip or (4 if rig else 5), seed=a.seed,
                       width=w, height=h, focal_px=base.focal_px * w / base.width,
@@ -464,9 +470,8 @@ def cmd_sample(a) -> int:
         if rig not in PRESETS or not PRESETS[rig].rigid:
             print(f"--rig wants a camera rig such as oblique-5x45, not {rig!r} (see topolux rigs)")
             return 2
-    n = spec.nx * spec.ny * (len(PRESETS[rig].sensors) if rig else 1)
     sample = make_sample(root, spec, threads=a.threads or 0,
-                         progress=None if a.quiet else (lambda f: print(f"\rrendering {round(f * n)}/{n}", end="")))
+                         progress=None if a.quiet else (lambda f: print(f"\rrendering {round(f * 100)} %", end="")))
     if not a.quiet:
         print()
     print(f"sample survey in {sample.root}: {len(sample.names)} images, {len(sample.gcps)} control points")
@@ -686,6 +691,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="photos taken in flight by a rolling shutter camera (DJI FC330, 33 ms readout)")
     s.add_argument("--rig", nargs="?", const="oblique-5x45", metavar="PRESET",
                    help="five-camera oblique head over a small town (default preset oblique-5x45)")
+    s.add_argument("--high-nadir", type=float, metavar="HEIGHT",
+                   help="with --rig: a second, nadir-only flight at this height in metres (e.g. 100)")
     s.add_argument("--threads", type=int)
     s.add_argument("--overwrite", action="store_true")
     s.set_defaults(func=cmd_sample)
