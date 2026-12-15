@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsPathItem,
     QGraphicsPixmapItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
@@ -119,9 +120,11 @@ class _Raster:
         return np.concatenate([g, g, g, np.full_like(g, 255)], axis=2)
 
 
-# measuring tools: vertices needed, and whether the shape is a closed ring
-SKETCH_MIN = {"point": 1, "distance": 2, "profile": 2, "sections": 2, "area": 3, "volume": 3}
-SKETCH_CLOSED = {"area", "volume"}
+# measuring and drawing tools: vertices needed, and whether the shape is a closed ring
+SKETCH_MIN = {"point": 1, "distance": 2, "profile": 2, "sections": 2, "area": 3, "volume": 3, "line": 2,
+              "polygon": 3}
+SKETCH_CLOSED = {"area", "volume", "polygon"}
+HANDLE_PX = 8.0  # how near (screen pixels) the mouse must be to grab a vertex or an edge
 
 
 def _pen(color, width: float, style=Qt.SolidLine) -> QPen:
@@ -142,6 +145,8 @@ class MapView(QGraphicsView):
 
     moved = Signal(float, float, object)  # x, y, value
     sketch_done = Signal(str, list)  # tool, [(x, y), ...] in map coordinates
+    edit_changed = Signal(list)  # the edited shape's vertices after a move, insert or removal
+    picked = Signal(float, float)  # a click on the map with no tool on (x, y)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -187,6 +192,16 @@ class MapView(QGraphicsView):
         self.sketch_path = QGraphicsPathItem()
         self.sketch_path.setZValue(30)
         self.scene().addItem(self.sketch_path)
+        # snapping: (vertices, closed) of the shapes to snap to
+        self.snapping = False
+        self.snap_targets: list = []
+        self.snap_px = 10.0
+        self.snap_hit: str | None = None
+        # vertex editing of one shape
+        self.edit_pts: list[tuple[float, float]] | None = None
+        self.edit_closed = False
+        self._drag: int | None = None
+        self._press = None
 
     # -- layers -----------------------------------------------------------------
     def set_layer(self, layer: data.RasterLayer | None) -> bool:
@@ -272,14 +287,108 @@ class MapView(QGraphicsView):
 
     # -- measuring ----------------------------------------------------------------
     def set_tool(self, tool: str | None) -> None:
-        """Turn a measuring tool on (``point``, ``distance``, ``area``, ...) or off (None)."""
+        """Turn a measuring or drawing tool on (``point``, ``distance``, ``line``, ``polygon`` ...) or off (None)."""
         if tool is not None and tool not in SKETCH_MIN:
             raise ValueError(f"unknown tool {tool!r}")
+        if tool is not None:
+            self.edit_pts = None
         self.tool = tool
         self.sketch = []
-        self.setDragMode(QGraphicsView.NoDrag if tool else QGraphicsView.ScrollHandDrag)
-        self.viewport().setCursor(Qt.CrossCursor if tool else Qt.OpenHandCursor)
+        self._grab_mode()
         self._draw_sketch()
+
+    def _grab_mode(self):
+        busy = self.tool is not None or self.edit_pts is not None
+        self.setDragMode(QGraphicsView.NoDrag if busy else QGraphicsView.ScrollHandDrag)
+        self.viewport().setCursor(Qt.CrossCursor if busy else Qt.OpenHandCursor)
+
+    # -- snapping -------------------------------------------------------------------
+    def map_per_px(self) -> float:
+        """Map units per screen pixel at the current zoom."""
+        if self.raster is None:
+            return 1.0
+        return self.raster.geo.res / max(abs(self.transform().m11()), 1e-12)
+
+    def snapped(self, x: float, y: float) -> tuple[float, float]:
+        """(x, y) moved onto the nearest vertex or edge in reach when snapping is on."""
+        self.snap_hit = None
+        if not self.snapping:
+            return x, y
+        from topolux.digitize import snap
+
+        targets = list(self.snap_targets)
+        if self.tool is not None and self.sketch:  # the shape being drawn: close a ring on its first vertex
+            targets.append((np.asarray(self.sketch, float), False))
+        hit = snap(x, y, self.snap_px * self.map_per_px(), targets)
+        if hit is None:
+            return x, y
+        self.snap_hit = hit[2]
+        return hit[0], hit[1]
+
+    # -- editing vertices -----------------------------------------------------------
+    def begin_edit(self, pts, closed: bool) -> None:
+        """Show the vertices of a shape as handles: drag one to move it, click an edge to add one,
+        right-click a vertex to remove it. ``edit_changed`` carries the new vertices."""
+        self.tool = None
+        self.sketch = []
+        self.edit_pts = [(float(p[0]), float(p[1])) for p in pts]
+        self.edit_closed = bool(closed)
+        self._drag = None
+        self._grab_mode()
+        self._draw_sketch()
+
+    def end_edit(self) -> None:
+        self.edit_pts = None
+        self._drag = None
+        self._grab_mode()
+        self._draw_sketch()
+
+    def _edit_min(self) -> int:
+        return 3 if self.edit_closed else (1 if len(self.edit_pts or ()) == 1 else 2)
+
+    def move_vertex(self, i: int, x: float, y: float, emit: bool = True) -> None:
+        self.edit_pts[i] = (float(x), float(y))
+        self._draw_sketch()
+        if emit:
+            self.edit_changed.emit(list(self.edit_pts))
+
+    def insert_vertex(self, i: int, x: float, y: float, emit: bool = True) -> None:
+        """Put a new vertex before vertex ``i`` (``len``: after the last)."""
+        self.edit_pts.insert(i, (float(x), float(y)))
+        self._draw_sketch()
+        if emit:
+            self.edit_changed.emit(list(self.edit_pts))
+
+    def remove_vertex(self, i: int) -> bool:
+        if self.edit_pts is None or len(self.edit_pts) <= self._edit_min():
+            return False
+        self.edit_pts.pop(i)
+        self._draw_sketch()
+        self.edit_changed.emit(list(self.edit_pts))
+        return True
+
+    def _near_vertex(self, x: float, y: float) -> int | None:
+        pts = np.asarray(self.edit_pts, float)
+        d = np.hypot(pts[:, 0] - x, pts[:, 1] - y)
+        i = int(np.argmin(d))
+        return i if d[i] <= HANDLE_PX * self.map_per_px() else None
+
+    def _near_edge(self, x: float, y: float) -> tuple[int, float, float] | None:
+        """(index to insert at, x, y) of the nearest point on an edge in reach."""
+        pts = np.asarray(self.edit_pts, float)
+        if len(pts) < 2:
+            return None
+        a = pts if self.edit_closed else pts[:-1]
+        b = np.roll(pts, -1, axis=0) if self.edit_closed else pts[1:]
+        ab = b - a
+        ll = (ab ** 2).sum(axis=1)
+        t = np.clip(((np.array([x, y]) - a) * ab).sum(axis=1) / np.where(ll > 0, ll, 1.0), 0.0, 1.0)
+        q = a + t[:, None] * ab
+        d = np.hypot(q[:, 0] - x, q[:, 1] - y)
+        j = int(np.argmin(d))
+        if d[j] > HANDLE_PX * self.map_per_px():
+            return None
+        return j + 1, float(q[j, 0]), float(q[j, 1])
 
     def add_vertex(self, x: float, y: float) -> None:
         if self.tool is None:
@@ -321,25 +430,37 @@ class MapView(QGraphicsView):
             self.scene().removeItem(it)
         self._sketch_items = []
         path = QPainterPath()
-        pts = self._scene_pts(self.sketch)
+        editing = self.edit_pts is not None
+        pts = self._scene_pts(self.edit_pts if editing else self.sketch)
+        closed = self.edit_closed if editing else self.tool in SKETCH_CLOSED
         if pts:
             path.moveTo(pts[0])
             for q in pts[1:]:
                 path.lineTo(q)
-            if self.hover_xy is not None:
+            if self.hover_xy is not None and not editing:
                 path.lineTo(self._scene_pts([self.hover_xy])[0])
-            if self.tool in SKETCH_CLOSED and len(pts) >= 2:
+            if closed and len(pts) >= 2:
                 path.lineTo(pts[0])
         c = theme.colors()
-        self.sketch_path.setPen(_pen(c.warn, 2.2, Qt.DashLine))
+        col = c.accent if editing else c.warn
+        self.sketch_path.setPen(_pen(col, 2.2, Qt.SolidLine if editing else Qt.DashLine))
         self.sketch_path.setPath(path)
         for q in pts:
-            it = QGraphicsEllipseItem(-4, -4, 8, 8)
-            it.setBrush(QColor(c.warn))
-            it.setPen(QPen(QColor(0, 0, 0, 180), 1))
+            it = QGraphicsRectItem(-4.5, -4.5, 9, 9) if editing else QGraphicsEllipseItem(-4, -4, 8, 8)
+            it.setBrush(QColor("white") if editing else QColor(col))
+            it.setPen(QPen(QColor(col) if editing else QColor(0, 0, 0, 180), 1.6 if editing else 1))
             it.setFlag(QGraphicsItem.ItemIgnoresTransformations)
             it.setPos(q)
             it.setZValue(31)
+            self.scene().addItem(it)
+            self._sketch_items.append(it)
+        if self.snap_hit and self.hover_xy is not None:  # where the next click lands
+            it = QGraphicsRectItem(-7, -7, 14, 14) if self.snap_hit == "vertex" else QGraphicsEllipseItem(-6, -6, 12,
+                                                                                                          12)
+            it.setPen(_pen(c.accent, 2.0))
+            it.setFlag(QGraphicsItem.ItemIgnoresTransformations)
+            it.setPos(self._scene_pts([self.hover_xy])[0])
+            it.setZValue(32)
             self.scene().addItem(it)
             self._sketch_items.append(it)
 
@@ -354,7 +475,7 @@ class MapView(QGraphicsView):
         c = theme.colors()
         for sh in self.shapes:
             chosen = bool(sh.get("chosen"))
-            col = QColor(c.accent if chosen else "#ffffff")
+            col = QColor(c.accent if chosen else sh.get("color") or "#ffffff")
             pts = self._scene_pts(np.asarray(sh["coords"], float)[:, :2])
             if not pts:
                 continue
@@ -373,6 +494,12 @@ class MapView(QGraphicsView):
                     path.lineTo(q)
                 if sh["kind"] in SKETCH_CLOSED:
                     path.closeSubpath()
+                    for hole in sh.get("holes", ()):  # drawn with the even-odd rule: holes stay open
+                        hq = self._scene_pts(np.asarray(hole, float)[:, :2])
+                        path.moveTo(hq[0])
+                        for v in hq[1:]:
+                            path.lineTo(v)
+                        path.closeSubpath()
                 it = QGraphicsPathItem(path)
                 it.setPen(_pen(col, 3.0 if chosen else 2.0))
                 if sh["kind"] in SKETCH_CLOSED:
@@ -434,29 +561,65 @@ class MapView(QGraphicsView):
         if self.tool is not None:
             self.finish_sketch()
             return
+        if self.edit_pts is not None:
+            return
         self.fit_all()
 
+    def _world_at(self, ev) -> tuple[float, float]:
+        p = self.mapToScene(ev.position().toPoint())
+        return self.raster.world(p.x(), p.y())
+
     def mousePressEvent(self, ev):  # noqa: N802
+        self._press = ev.position()
         if self.tool is not None and self.raster is not None:
             self.setFocus()
             if ev.button() == Qt.LeftButton:
-                p = self.mapToScene(ev.position().toPoint())
-                self.add_vertex(*self.raster.world(p.x(), p.y()))
+                self.add_vertex(*self.snapped(*self._world_at(ev)))
                 return
             if ev.button() in (Qt.RightButton, Qt.MiddleButton):
                 self._pan = ev.position()
                 return
+        if self.edit_pts is not None and self.raster is not None:
+            self.setFocus()
+            x, y = self._world_at(ev)
+            i = self._near_vertex(x, y)
+            if ev.button() == Qt.LeftButton:
+                if i is None:
+                    hit = self._near_edge(x, y)
+                    if hit is not None:
+                        self.insert_vertex(hit[0], hit[1], hit[2], emit=False)
+                        i = hit[0]
+                self._drag = i
+                if i is None:
+                    self._pan = ev.position()
+                return
+            if ev.button() == Qt.RightButton and i is not None:
+                self.remove_vertex(i)
+                return
+            self._pan = ev.position()
+            return
         super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev):  # noqa: N802
+        if self._drag is not None:
+            self._drag = None
+            self.edit_changed.emit(list(self.edit_pts))
+            return
         if self._pan is not None:
             self._pan = None
             self.debounce.start()
             return
         super().mouseReleaseEvent(ev)
         self.debounce.start()
+        press, self._press = self._press, None
+        if (self.tool is None and self.edit_pts is None and self.raster is not None and press is not None
+                and ev.button() == Qt.LeftButton and (ev.position() - press).manhattanLength() < 4):
+            self.picked.emit(*self._world_at(ev))
 
     def keyPressEvent(self, ev):  # noqa: N802
+        if self.edit_pts is not None and ev.key() == Qt.Key_Escape:
+            self.end_edit()
+            return
         if self.tool is not None:
             if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
                 self.finish_sketch()
@@ -482,8 +645,11 @@ class MapView(QGraphicsView):
             return
         p = self.mapToScene(ev.position().toPoint())
         x, y = self.raster.world(p.x(), p.y())
-        if self.tool is not None and self.sketch:
-            self.hover_xy = (x, y)
+        if self._drag is not None:
+            self.hover_xy = self.snapped(x, y)
+            self.move_vertex(self._drag, *self.hover_xy, emit=False)
+        elif self.tool is not None and (self.sketch or self.snapping):
+            self.hover_xy = self.snapped(x, y)
             self._draw_sketch()
         val = None
         try:
@@ -617,22 +783,33 @@ class MapPage(QWidget):
         self.measure_btn.setCheckable(True)
         self.measure_btn.toggled.connect(self._measure_toggled)
         bar.addWidget(self.measure_btn)
+        self.digitize_btn = button(tr("Digitize"), "flat", "pen", tip=tr("Draw points, lines and polygons with "
+                                                                          "attributes; import and export GIS files"))
+        self.digitize_btn.setCheckable(True)
+        self.digitize_btn.toggled.connect(self._digitize_toggled)
+        bar.addWidget(self.digitize_btn)
         self.open_btn = button(tr("Open file"), "flat", "external", self._open_file)
         bar.addWidget(self.open_btn)
         outer.addLayout(bar)
         self.stack = QStackedLayout()
         self.view = MapView()
         self.view.moved.connect(self._moved)
+        from topolux.gui.digitize_panel import DigitizePanel
         from topolux.gui.measure_panel import MeasurePanel
 
         self.panel = MeasurePanel(self.view)
-        self.panel.shapes_changed.connect(lambda: self.view.set_shapes(self.panel.shapes()))
+        self.panel.shapes_changed.connect(self._shapes)
         self.panel.setVisible(False)
+        self.digitize = DigitizePanel(self.view)
+        self.digitize.shapes_changed.connect(self._shapes)
+        self.digitize.setVisible(False)
+        self.digitize.active = False
         frame = QWidget()
         fl = QHBoxLayout(frame)
         fl.setContentsMargins(0, 0, 0, 0)
         fl.addWidget(self.view, 1)
         fl.addWidget(self.panel)
+        fl.addWidget(self.digitize)
         self.empty = QWidget()
         el = QVBoxLayout(self.empty)
         el.addStretch(1)
@@ -658,6 +835,7 @@ class MapPage(QWidget):
     def set_outputs(self, outputs: dict, workdir: Path | None, project=None):
         self.outputs, self.workdir = outputs, workdir
         self.panel.set_project(project, outputs)
+        self.digitize.set_project(project, outputs)
         cur = self.layer_pick.currentData()
         self.layers = data.raster_layers(outputs)
         self.layer_pick.blockSignals(True)
@@ -720,10 +898,24 @@ class MapPage(QWidget):
             txt += f"   Z {val:.2f} m"
         self.coords.setText(f"{txt}   {crs}")
 
+    def _shapes(self):
+        """Measurements and drawn layers together on the map."""
+        self.view.set_shapes(self.panel.shapes() + self.digitize.shapes())
+
     def _measure_toggled(self, on: bool):
+        if on and self.digitize_btn.isChecked():
+            self.digitize_btn.setChecked(False)
         self.panel.setVisible(on)
         if not on:
             self.panel.set_tool(None)
+
+    def _digitize_toggled(self, on: bool):
+        if on and self.measure_btn.isChecked():
+            self.measure_btn.setChecked(False)
+        self.digitize.setVisible(on)
+        self.digitize.active = on
+        if not on:
+            self.digitize.set_tool(None)
 
     def _open_file(self):
         from PySide6.QtCore import QUrl

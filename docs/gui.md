@@ -148,6 +148,11 @@ points. Drag to move, wheel to zoom, double-click or **Fit** to see it all.
 **Measure** opens the measuring panel: coordinates, distances, areas,
 profiles, cross-sections and volumes drawn on the map and saved with the
 project (see [measuring](measure.md)).
+**Digitize** opens the drawing panel: point, line and polygon layers with
+an attribute table, snapping, vertex editing and heights from the DSM or
+DTM, index statistics per polygon and application maps, import and export
+of GeoPackage, Shapefile, GeoJSON, KML and DXF (see
+[vector digitizing](digitize.md)).
 
 ![3D view](assets/gui-3d.jpg)
 

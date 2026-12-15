@@ -13,6 +13,7 @@
 - [Quality report](report.md): overlap map, photo counts, reprojection errors, camera calibration with standard deviations, control point vectors, PDF.
 - [Terrain products](terrain.md): contour lines, cut and fill volumes, the processing-area polygon.
 - [Measuring](measure.md): coordinates, distances, areas, profiles, cross-sections with DXF and volumes, on the map, in the CLI and in Python.
+- [Vector digitizing](digitize.md): point, line and polygon layers with attributes and snapping, GeoPackage, Shapefile, DXF, index statistics per field and application maps.
 - [Point classification](classification.md): ground, vegetation, buildings and noise in the dense cloud.
 - [Gaussian splatting](splat.md): photorealistic 3D models with gsplat on a CUDA GPU.
 - [Large projects in parts](distributed.md): split into submodels, run them in parallel or on several machines, merge.

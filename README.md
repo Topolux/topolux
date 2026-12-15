@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.14.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.15.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -168,6 +168,18 @@ topolux measure export measurements.gpkg -c survey
 ```
 
 See [measuring](docs/measure.md).
+
+Point, line and polygon layers drawn on the orthomosaic with an attribute
+table and snapping, heights from the DSM or DTM, index statistics per field
+and variable-rate application maps, to GeoPackage, Shapefile or DXF:
+
+```
+topolux vector new Parcels -g polygon --field crop:text -c survey
+topolux vector import fields.kml --name Fields -c survey
+topolux vector rx Fields --index ndvi --zones 3 --rates 120,100,80 --out rx.shp -c survey
+```
+
+See [vector digitizing](docs/digitize.md).
 
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
 `dtm/cloud_classified.las`, `contours/contours.gpkg` and `.dxf`,

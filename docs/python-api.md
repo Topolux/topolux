@@ -24,6 +24,14 @@ cross-sections or volume on the DSM and DTM and returns a `Measurement`
 `project.measurements()`, and `project.export_measurements("m.gpkg")` writes
 the saved ones to GeoPackage, CSV, GeoJSON or DXF. See [measuring](measure.md).
 
+`project.vectors()` holds the drawn layers; `project.add_vector(layer,
+coords)` adds a shape (with `height="dsm"` or `"dtm"` in 3D),
+`project.import_vectors(path)` and `project.export_vectors(path)` read and
+write GeoPackage, Shapefile, GeoJSON, KML and DXF,
+`project.vector_stats(layer, "ndvi")` gives index statistics per polygon and
+`project.prescription_map(layer, "ndvi", rates=[...])` makes an application
+map. See [vector digitizing](digitize.md).
+
 ## Background runs
 
 ```python

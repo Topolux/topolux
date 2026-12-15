@@ -82,6 +82,11 @@ def test_every_text_has_a_turkish_translation():
     texts |= {t for _, t, _ in measure_panel.TOOLS} | {h for _, _, h in measure_panel.TOOLS}
     texts |= {lab for lab, _, _ in measure_panel.ROWS.values()} | set(measure_panel.KIND_TITLES.values())
     texts |= {lab for _, lab, _ in measure_panel.PROFILE_ROWS}
+    from topolux.gui import digitize_panel
+
+    texts |= {t for _, t in digitize_panel.GEOMETRY_TITLES} | {t for _, t in digitize_panel.COLORS}
+    texts |= {t for _, t in digitize_panel.FIELD_TYPES} | set(digitize_panel.HINTS.values())
+    texts |= set(digitize_panel.RASTER_TITLES.values()) | {digitize_panel.IMPORT_FILTER}
     missing = sorted(t for t in texts if t not in TR)
     assert not missing, missing
     for en, tr_text in TR.items():  # the same {fields} on both sides
@@ -680,3 +685,219 @@ def test_map_page_measuring(qapp, tmp_path):
     assert page.view._shape_items  # the saved area is drawn on the map
     page.measure_btn.setChecked(False)
     assert page.panel.isHidden() and page.view.tool is None
+
+
+# -- vector digitizing (1.15.0) ---------------------------------------------------------------------------
+
+def _vector_project(tmp_path):
+    """A real Project on a stand-in run: the sloping DSM of the measuring tests and an NDVI map 0.1 ... 0.9 from
+    west to east, beside a reflectance mosaic."""
+    from topolux.api import Project
+    from topolux.raster.geotiff import GeoInfo, write_geotiff
+    from topolux.raster.grid import GridSpec
+    from topolux.raster.volume import HeightSurface
+
+    dsm = _height_tif(tmp_path)
+    refl_dir = tmp_path / "reflectance"
+    refl_dir.mkdir()
+    geo = GeoInfo(1000.0, 2100.0, 0.5, "EPSG:32635", -9999.0)
+    ndvi = np.tile(np.linspace(0.1, 0.9, 200, dtype=np.float32), (200, 1))[..., None]
+    write_geotiff(refl_dir / "ndvi.tif", ndvi, geo)
+    write_geotiff(refl_dir / "reflectance.tif", np.repeat(ndvi, 4, axis=2), geo)
+    spec = GridSpec(1000.0, 2100.0, 0.5, 200, 200)
+    x = spec.x_left + (np.arange(spec.ncols) + 0.5) * spec.res
+    plane = np.tile(0.1 * (x - spec.x_left), (spec.nrows, 1)).astype(np.float32)
+    outputs = {"dsm": dsm, "dsm_grid": tmp_path / "dsm_grid.npy", "reflectance": refl_dir / "reflectance.tif"}
+
+    class StandIn(Project):
+        def outputs(self):
+            return dict(outputs)
+
+        def _measure_frame(self):
+            return (0.0, 0.0, 0.0), "EPSG:32635"
+
+        def surfaces(self):
+            return {"DSM": HeightSurface(plane + 50.0, spec, 0.0, "DSM")}
+
+    project = StandIn(Config(base_dir=tmp_path))
+    return project, outputs
+
+
+def test_map_snapping_and_vertex_editing(qapp, tmp_path):
+    from topolux.gui import data
+    from topolux.gui.mapview import MapView
+
+    view = MapView()
+    view.resize(400, 300)
+    assert view.set_layer(data.RasterLayer("dsm", "DSM", _height_tif(tmp_path), None))
+    view.fit_all()
+    square = np.array([[1010.0, 2090.0], [1050.0, 2090.0], [1050.0, 2050.0], [1010.0, 2050.0]])
+    view.snap_targets = [(square, True)]
+    view.snapping = False
+    assert view.snapped(1010.2, 2089.9)[:2] == (1010.2, 2089.9)  # off: the click stays where it was
+    view.snapping = True
+    tol = view.snap_px * view.map_per_px()
+    assert view.snapped(1010.0 + tol / 3, 2090.0 - tol / 3)[:2] == (1010.0, 2090.0)
+    x, y = view.snapped(1030.0, 2090.0 + tol / 3)[:2]  # on the north edge
+    assert x == pytest.approx(1030.0) and y == pytest.approx(2090.0)
+    assert view.snapped(1030.0, 2070.0)[:2] == (1030.0, 2070.0)  # far from every edge
+    view.set_tool("polygon")
+    view.add_vertex(*view.snapped(1010.0 + tol / 4, 2090.0)[:2])
+    assert view.sketch[0] == (1010.0, 2090.0)
+    view.set_tool(None)
+
+    changed = []
+    view.edit_changed.connect(changed.append)
+    view.begin_edit(square, True)
+    assert view.edit_pts == [tuple(p) for p in square] and view.tool is None
+    view.move_vertex(0, 1005.0, 2095.0)
+    assert changed[-1][0] == (1005.0, 2095.0)
+    view.insert_vertex(1, 1030.0, 2095.0)
+    assert len(changed[-1]) == 5
+    view.remove_vertex(1)
+    view.remove_vertex(1)
+    assert len(view.edit_pts) == 3
+    view.remove_vertex(1)  # a polygon keeps three vertices
+    assert len(view.edit_pts) == 3
+    view.set_shapes([{"kind": "polygon", "coords": square, "holes": [square[:3] * 0 + [1020, 2080]],
+                      "color": "#ff0000", "label": "", "chosen": False}])
+    view.grab()
+    view.end_edit()
+    assert view.edit_pts is None
+
+
+def test_digitize_panel(qapp, tmp_path):
+    from topolux.gui.digitize_panel import DigitizePanel, keep_heights, parse_rates
+    from topolux.gui.mapview import MapView
+
+    assert parse_rates("120, 100 80") == [120.0, 100.0, 80.0]
+    assert parse_rates("1,5; 2,5") == [1.5, 2.5] and parse_rates(" ") is None
+    old = np.array([[0.0, 0.0, 5.0], [1.0, 0.0, 6.0]])
+    assert np.allclose(keep_heights(old, [(0, 0), (2, 0)]), [[0, 0, 5], [2, 0, np.nan]], equal_nan=True)
+
+    project, outputs = _vector_project(tmp_path)
+    view = MapView()
+    view.resize(500, 400)
+    panel = DigitizePanel(view)
+    panel.set_project(None, {})
+    assert not panel.new_btn.isEnabled() and not panel.draw_btn.isEnabled()
+    panel.set_project(project, outputs)
+    assert panel.new_btn.isEnabled() and panel.layer_pick.count() == 0
+    assert [panel.raster.itemData(i) for i in range(panel.raster.count())] == ["ndvi", "dsm"]
+    assert not panel.heights.model().item(panel.heights.findData("dtm")).isEnabled()
+    view.set_layer(__import__("topolux.gui.data", fromlist=["x"]).RasterLayer("dsm", "DSM", outputs["dsm"], None))
+    view.fit_all()
+
+    # a polygon layer, drawn on the map
+    panel.show_new_form(True)
+    assert not panel.new_form.isHidden() and panel.new_name.text() == "Layer"
+    lay = panel.new_layer("Parcels", "Polygon", "#3fa7ff")
+    assert lay is not None and panel.tool == "draw" and view.tool == "polygon" and panel.new_form.isHidden()
+    for p in [(1010, 2090), (1050, 2090), (1050, 2050), (1010, 2050)]:
+        view.add_vertex(*p)
+    view.finish_sketch()
+    for p in [(1060, 2090), (1090, 2090), (1090, 2050), (1060, 2050)]:
+        view.add_vertex(*p)
+    view.finish_sketch()
+    store = project.vectors()
+    assert len(store.layer("Parcels").features) == 2 and panel.table.rowCount() == 2
+    assert panel.selected == 2 and "Parcels  ·  2" in panel.layer_pick.currentText()
+    assert not panel.analysis.isHidden() and panel.stats_btn.isEnabled()
+
+    # attributes: a field, then a value typed in the table; a wrong value comes back as it was
+    assert panel.add_field("crop", "TEXT") and panel.add_field("visits", "INTEGER")
+    assert not panel.add_field("crop")
+    assert "crop" in panel.status.text()
+    panel.table.item(0, 1).setText("wheat")
+    assert store.layer("Parcels").get(1).props["crop"] == "wheat"
+    panel.table.item(0, 2).setText("2.5")
+    assert store.layer("Parcels").get(1).props.get("visits") is None and panel.table.item(0, 2).text() == ""
+    panel.table.item(0, 2).setText("3")
+    assert store.layer("Parcels").get(1).props["visits"] == 3
+
+    # choosing on the map, editing vertices with the heights kept
+    panel.set_tool(None)
+    view.picked.emit(1030.0, 2070.0)
+    assert panel.selected == 1 and panel.edit_btn.isEnabled()
+    assert panel.feature_at(1075.0, 2070.0) == 2 and panel.feature_at(1055.0, 2020.0) is None
+    panel.edit_btn.setChecked(True)
+    assert panel.tool == "edit" and len(view.edit_pts) == 4 and view.edit_closed
+    assert all(not s["chosen"] for s in panel.shapes())  # the handles show the edited shape
+    assert len(view.snap_targets) == 1  # snaps to the other polygon only
+    view.move_vertex(1, 1055.0, 2090.0)
+    assert np.allclose(store.layer("Parcels").get(1).parts[0][1], [1055.0, 2090.0])
+    panel.edit_btn.setChecked(False)
+    assert view.edit_pts is None
+
+    # index statistics and an application map
+    rows = panel.run_stats()
+    assert len(rows) == 2 and "ndvi_mean" in store.layer("Parcels").fields
+    west, east = (store.layer("Parcels").get(i).props["ndvi_mean"] for i in (1, 2))
+    assert 0.1 < west < east < 0.9 and "2" in panel.status.text()
+    panel.cell.setValue(10.0)
+    panel.zones.setValue(2)
+    panel.rates.setText("100, 60, 20")
+    assert panel.make_map() is None and "2" in panel.status.text()  # three rates for two zones
+    panel.rates.setText("100, 60")
+    r = panel.make_map()
+    assert r is not None and r["layer"] == "Parcels application map"
+    assert panel.layer_pick.currentData() == "Parcels application map"
+    assert "Zone 1" in panel.status.text() and "Zone 2" in panel.status.text()
+    colours = {s["color"] for s in panel.shapes() if s["kind"] == "polygon" and s["color"] != "#3fa7ff"}
+    assert len(colours) == 2  # the application map is coloured by zone
+
+    # a point layer with heights from the surface model
+    panel.new_layer("Trees", "Point", "#5fd068")
+    panel.heights.setCurrentIndex(panel.heights.findData("dsm"))
+    assert view.tool == "point"
+    view.add_vertex(1050.0, 2050.0)
+    tree = store.layer("Trees").get(1)
+    assert tree.has_z and tree.parts[0][0, 2] == pytest.approx(55.0, abs=0.05)
+    panel._sketched("line", [(0, 0), (1, 1)])  # a line from another tool is not for a point layer
+    assert len(store.layer("Trees").features) == 1
+
+    # files
+    out = panel.export_to(tmp_path / "trees.gpkg")
+    assert out is not None and Path(out).exists() and "trees.gpkg" in panel.status.text()
+    names = panel.import_from(tmp_path / "trees.gpkg")
+    assert names and panel.layer_pick.currentData() == names[0]
+    assert panel.import_from(tmp_path / "missing.gpkg") == [] and "import" in panel.status.text()
+    out = panel.export_to(tmp_path / "all.dxf", all_layers=True)
+    assert Path(out).exists()
+
+    # deleting
+    panel.layer_pick.setCurrentIndex(panel.layer_pick.findData("Trees"))
+    panel.select_feature(1)
+    panel.delete_feature()
+    assert store.layer("Trees").features == [] and panel.selected is None
+    n = panel.layer_pick.count()
+    panel.delete_layer()
+    assert panel.layer_pick.count() == n - 1 and "Trees" not in store.names()
+    panel.set_project(None, {})
+    assert panel.layer_pick.count() == 0 and panel.tool is None
+
+
+def test_map_page_digitize_and_measure_take_turns(qapp, tmp_path):
+    from topolux.gui.mapview import MapPage
+
+    project, outputs = _vector_project(tmp_path)
+    page = MapPage()
+    page.set_outputs(outputs, tmp_path, project)
+    page.digitize.new_layer("Fence", "LineString")
+    page.digitize.set_tool(None)
+    page.digitize_btn.setChecked(True)
+    assert not page.digitize.isHidden() and page.panel.isHidden()
+    page.digitize.set_tool("draw")
+    assert page.view.tool == "line"
+    for p in [(1010, 2090), (1050, 2090)]:
+        page.view.add_vertex(*p)
+    page.view.finish_sketch()
+    assert len(project.vectors().layer("Fence").features) == 1
+    page.measure_btn.setChecked(True)  # one panel at a time
+    assert page.digitize.isHidden() and not page.panel.isHidden() and page.view.tool is None
+    assert page.view._shape_items  # the drawn line stays on the map
+    page.panel.set_tool("distance")
+    for p in [(1010, 2050), (1030, 2050)]:
+        page.view.add_vertex(*p)
+    page.view.finish_sketch()
+    assert len(project.vectors().layer("Fence").features) == 1  # measured, not drawn

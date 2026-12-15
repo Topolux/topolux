@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.15.0
+
+Vector digitizing: point, line and polygon layers on the orthomosaic, with
+attributes, and index statistics and application maps for multispectral
+projects.
+
+- **Layers with attributes** kept with the project
+  (`topolux_out/vectors/layers.json`): points, lines or polygons, a colour
+  and typed fields (text, whole number, decimal number) per layer. Vertices
+  can take their height from the DSM or DTM, and lines can follow the ground
+  between vertices, so shapes are saved in 3D.
+- **Map page:** a **Digitize** panel. Make a layer, draw on the map, snap
+  to the vertices and edges of every layer, choose a shape by clicking it,
+  drag, add and remove vertices, and type values into the attribute table.
+  Drawn layers stay on the map while measuring.
+- **Files:** export to GeoPackage, Shapefile, GeoJSON and DXF (one DXF layer
+  per Topolux layer in its colour, 3D polylines when the shapes have
+  heights); import from GeoPackage, GeoJSON, KML/KMZ, DXF and Shapefile with
+  coordinate conversion. Shapefiles are written and read without new
+  dependencies.
+- **Statistics per polygon:** count, area, area with data, mean, standard
+  deviation, lowest, highest and median of an index map, reflectance band,
+  temperature or height model inside each polygon, holes and cells without
+  data left out; they can be saved in the attribute table.
+- **Application maps:** square cells over field polygons, zones by mean
+  index (equal areas or equal index ranges) and a rate per zone; the area,
+  mean index and total amount of each zone; written to Shapefile, GeoPackage,
+  GeoJSON or DXF (one coloured layer per zone) and shown on the map coloured
+  by zone.
+- **Command line:** `topolux vector` with `layers`, `new`, `add`, `import`,
+  `export`, `delete`, `stats` and `rx`.
+- **Python:** `Project.vectors()`, `add_vector`, `import_vectors`,
+  `export_vectors`, `vector_stats`, `prescription_map` and
+  `index_rasters`; `topolux.digitize` works on any GeoTIFF without a
+  project.
+- New page `docs/digitize.md`.
+
+Checked on synthetic data: every format is written and read back with the
+same shapes and attributes, DXF layers and colours are checked with ezdxf,
+and polygon statistics and application map zones match values computed by
+hand.
+
 ## 1.14.0
 
 Measuring tools on the DSM and DTM, on the map, in the command line and in
