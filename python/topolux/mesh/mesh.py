@@ -250,3 +250,60 @@ def read_obj(path) -> tuple[Mesh, np.ndarray | None]:
     mesh = Mesh(np.array(vs), np.array(fs))
     uv = np.array(vts, np.float32)[np.array(fts)] if fts else None
     return mesh, uv
+
+
+def read_obj_textured(path):
+    """A mesh written by :func:`write_obj` with its texture: ``(mesh, uv, page, page_files)``.
+
+    ``uv`` (M, 3, 2) and ``page`` (M,) are None without a texture; ``page_files`` lists the
+    atlas images in page order. Vertex colours (``v x y z r g b``) come back in ``mesh.colors``.
+    """
+    path = Path(path)
+    vs, vts = [], []
+    faces: dict[str, list[str]] = {}
+    cur = ""
+    mtllib = None
+    with open(path) as fh:
+        for ln in fh:
+            c = ln[:2]
+            if c == "v ":
+                vs.append(ln[2:])
+            elif c == "vt":
+                vts.append(ln[3:])
+            elif c == "f ":
+                faces.setdefault(cur, []).append(ln[2:])
+            elif ln.startswith("usemtl "):
+                cur = ln[7:].strip()
+            elif ln.startswith("mtllib "):
+                mtllib = ln[7:].strip()
+    vals = np.array(" ".join(vs).split(), np.float64)
+    width = len(vs[0].split()) if vs else 3
+    V = vals.reshape(-1, width)
+    colors = np.clip(np.round(V[:, 3:6] * 255), 0, 255).astype(np.uint8) if width >= 6 else None
+    page_files: list[Path] = []
+    names: list[str] = []
+    if mtllib and (path.parent / mtllib).exists():
+        for ln in (path.parent / mtllib).read_text().splitlines():
+            if ln.startswith("newmtl "):
+                names.append(ln[7:].strip())
+            elif ln.startswith("map_Kd ") and names:
+                page_files.append(path.parent / ln[7:].strip())
+    order = names or sorted(faces)
+    fs, fts, pg = [], [], []
+    for key in ([k for k in order if k in faces] + [k for k in faces if k not in order]):
+        rows = faces[key]
+        nums = np.array(" ".join(rows).replace("/", " ").split(), np.int64)
+        per = len(rows[0].replace("/", " ").split())
+        nums = nums.reshape(len(rows), per)
+        if per == 6:
+            fs.append(nums[:, 0::2] - 1)
+            fts.append(nums[:, 1::2] - 1)
+        else:
+            fs.append(nums[:, :3] - 1)
+        pg.append(np.full(len(rows), order.index(key) if key in order else 0, np.int32))
+    F = np.concatenate(fs) if fs else np.zeros((0, 3), np.int64)
+    mesh = Mesh(V[:, :3], F, colors)
+    if not fts or not vts:
+        return mesh, None, None, []
+    T = np.array(" ".join(vts).split(), np.float32).reshape(-1, 2)
+    return mesh, T[np.concatenate(fts)], np.concatenate(pg), page_files

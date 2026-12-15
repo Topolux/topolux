@@ -47,6 +47,7 @@ OUTPUT_TITLES = {
     "frames": ("Video key frames (JSON)", "image"),
     "contours": ("Contour lines (GeoPackage)", "layers"),
     "contours_dxf": ("Contour lines (DXF)", "layers"),
+    "tiles3d": ("Web 3D files: GLB and 3D Tiles (list)", "cube"),
 }
 THUMBS = 6  # key frames shown per video
 HIDDEN = {"images", "sfm_info", "dsm_grid", "dtm_grid"}

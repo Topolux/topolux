@@ -68,6 +68,7 @@ Everything goes to `topolux_out/` (`[project] workdir`):
 | `dtm/dtm.tif` | Terrain model; `dtm/cloud_classified.las` with ground class 2. |
 | `ortho/orthomosaic.tif` | True orthomosaic, RGBA GeoTIFF. |
 | `mesh/mesh.obj` | Textured mesh (OBJ, MTL and JPEG atlas pages) with a local offset in `mesh_offset.xyz`; `mesh.ply` with vertex colours. |
+| `tiles3d/mesh.glb` | The textured mesh as one glTF binary file; `tiles3d/mesh/tileset.json` and `tiles3d/cloud/tileset.json` are OGC 3D Tiles of the mesh and the point cloud. See [web3d.md](web3d.md). |
 
 Coordinates in the OBJ are relative to the offset so that they keep full
 precision in viewers; add the offset back to get map coordinates.

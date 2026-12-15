@@ -1164,4 +1164,16 @@ TR: dict[str, str] = {
     "Fly with more overlap than for colour photos (80 % forward, 70 % side): thermal images show less detail.":
         "Renkli fotoğraflardan daha fazla bindirmeyle uçun (%80 ileri, %70 yan): termal görüntüler daha az ayrıntı "
         "gösterir.",
+    "Faces per tile": "Döşeme başına yüz",
+    "Mesh as 3D Tiles": "Model 3D Tiles olarak",
+    "Mesh as one glTF file (GLB)": "Model tek glTF dosyası olarak (GLB)",
+    "Point cloud as 3D Tiles": "Nokta bulutu 3D Tiles olarak",
+    "Point cloud for the tiles": "Döşemeler için nokta bulutu",
+    "Tile texture JPEG quality": "Döşeme dokusu JPEG kalitesi",
+    "Tile texture size (px)": "Döşeme dokusu boyutu (px)",
+    "Web 3D files": "Web 3B dosyaları",
+    "Web 3D files (glTF, 3D Tiles)": "Web 3B dosyaları (glTF, 3D Tiles)",
+    "glTF model and 3D Tiles of the mesh and the point cloud":
+        "Model ve nokta bulutunun glTF dosyası ve 3D Tiles döşemeleri",
+    "Web 3D files: GLB and 3D Tiles (list)": "Web 3B dosyaları: GLB ve 3D Tiles (liste)",
 }

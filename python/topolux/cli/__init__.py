@@ -320,6 +320,44 @@ def cmd_compare(a) -> int:
     return 0
 
 
+def cmd_tiles(a) -> int:
+    from topolux.export import web
+
+    mesh, cloud, crs = a.mesh, a.cloud, a.crs
+    out = Path(a.out) if a.out else None
+    if not (mesh or cloud):
+        from topolux.api import Project
+        from topolux.core.model import Reconstruction
+
+        prj = Project(_config_path(a.config))
+        outs = prj.outputs()
+        mesh = outs.get("mesh")
+        cloud = outs.get("classified_las") or outs.get("dense_las")
+        if crs is None and outs.get("oriented"):
+            crs = Reconstruction.load(outs["oriented"]).frame.crs
+        if not (mesh or cloud):
+            raise ValueError("this project has no mesh or point cloud yet; run it or give files with --mesh, --cloud")
+        out = out or prj.config.workdir / "web3d"
+    out = out or Path(mesh or cloud).parent / "web3d"
+    say = None if a.quiet else (lambda f, msg="": print(f"\r{msg:60s}", end="", file=sys.stderr, flush=True))
+    s = web.export(out, crs, mesh_path=mesh, cloud_path=cloud, glb=not a.no_glb, mesh=not a.no_mesh_tiles,
+                   cloud=not a.no_cloud_tiles, faces_per_tile=a.faces_per_tile, page_size=a.page_size,
+                   jpeg_quality=a.jpeg_quality, progress=say)
+    if say:
+        print(file=sys.stderr)
+    if "glb" in s:
+        print(f"GLB          {out / s['glb']['file']}  ({s['glb']['faces']} faces, {s['glb']['mb']} MB)")
+    if "mesh" in s:
+        m = s["mesh"]
+        print(f"mesh tiles   {out / 'mesh' / 'tileset.json'}  ({m['tiles']} tiles, {m['levels']} levels)")
+    if "cloud" in s:
+        c = s["cloud"]
+        print(f"point tiles  {out / 'cloud' / 'tileset.json'}  ({c['tiles']} tiles, {c['points']} points)")
+    if s.get("tilesets"):
+        print("no 3D Tiles: give the coordinate system with --crs")
+    return 0
+
+
 def cmd_check(a) -> int:
     from topolux.api import Project
 
@@ -811,6 +849,21 @@ def build_parser() -> argparse.ArgumentParser:
                    help="M3C2: registration error in m added to the level of detection")
     s.add_argument("--out", help="output folder (default: next to the cloud)")
     s.set_defaults(func=cmd_compare)
+
+    s = sub.add_parser("tiles", help="glTF (GLB) and 3D Tiles of a mesh and a point cloud for web and 3D viewers")
+    s.add_argument("--mesh", help="OBJ mesh (default: the project's mesh)")
+    s.add_argument("--cloud", help="LAS or LAZ point cloud (default: the project's point cloud)")
+    s.add_argument("--crs", help="coordinate system of the files, e.g. EPSG:5256 (default: the project's)")
+    s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
+    s.add_argument("--out", help="output folder (default: web3d in the project's output folder, or next to the files)")
+    s.add_argument("--faces-per-tile", type=int, default=50_000, help="mesh faces per tile (default 50000)")
+    s.add_argument("--page-size", type=int, default=2048, help="largest texture of a tile in px (default 2048)")
+    s.add_argument("--jpeg-quality", type=int, default=85, help="JPEG quality of the tile textures (default 85)")
+    s.add_argument("--no-glb", action="store_true", help="no single GLB file of the mesh")
+    s.add_argument("--no-mesh-tiles", action="store_true", help="no 3D Tiles of the mesh")
+    s.add_argument("--no-cloud-tiles", action="store_true", help="no 3D Tiles of the point cloud")
+    s.add_argument("-q", "--quiet", action="store_true", help="no progress line")
+    s.set_defaults(func=cmd_tiles)
 
     s = sub.add_parser("check", help="check the photos before processing: blur, exposure, copies, GPS, overlap")
     s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")

@@ -64,6 +64,7 @@ SECTION_TITLES = {
     "contours": "Contour lines", "check": "Photo check",
     "ortho": "Orthomosaic", "mesh": "Mesh", "report": "Report", "compute": "Compute",
     "rig": "Camera rig (oblique heads)", "cloud": "Point cloud files",
+    "tiles3d": "Web 3D files (glTF, 3D Tiles)",
 }
 ABBREVIATIONS = {"crs": "CRS", "obs": "observations", "gnss": "GNSS",
                  "gcp": "GCP", "gpu": "GPU", "dsm": "DSM", "dtm": "DTM", "m": "(m)", "px": "(px)",
@@ -87,6 +88,10 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
               "Photos per part (0 = from the memory)", ("compute", "submodel_overlap"): "Overlap of the parts (m)",
           ("dense", "sgm_matcher"): "SGM matcher", ("cloud", "formats"): "Cloud formats",
           ("cloud", "max_points_per_node"): "COPC points per node",
+          ("tiles3d", "glb"): "Mesh as one glTF file (GLB)", ("tiles3d", "mesh"): "Mesh as 3D Tiles",
+          ("tiles3d", "cloud"): "Point cloud as 3D Tiles", ("tiles3d", "cloud_source"): "Point cloud for the tiles",
+          ("tiles3d", "faces_per_tile"): "Faces per tile", ("tiles3d", "page_size"): "Tile texture size (px)",
+          ("tiles3d", "jpeg_quality"): "Tile texture JPEG quality",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
 
 

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.22.0
+
+glTF and OGC 3D Tiles: the textured mesh and the point cloud for web maps,
+3D viewers and game engines.
+
+- **`mesh.glb`:** the whole textured mesh as one glTF 2.0 binary file (y up,
+  around the centre of the mesh, unlit materials, the original atlas pages
+  embedded). The coordinate system and the true coordinates of the file's
+  origin are kept in `asset.extras`.
+- **Mesh as 3D Tiles 1.1:** the mesh is cut into tiles of about
+  `faces_per_tile` faces; every level above the last holds a simplified copy
+  (vertex clustering on one grid per level, so neighbouring tiles meet) with
+  `REPLACE` refinement and geometric errors from the clustering cell. Each
+  tile gets its own texture, cut from the atlas and packed again, at full
+  resolution in the last level and on one page above.
+- **Point cloud as 3D Tiles 1.1:** the octree of the 3D view, with `ADD`
+  refinement, so every point is written once, with colour and class
+  (`_CLASSIFICATION`). The classified cloud is used when there is one
+  (`cloud_source`).
+- **Exact placement:** every vertex and point goes from the project's
+  coordinate system to latitude, longitude and ellipsoidal height, then to
+  ECEF and one local east-north-up frame per tileset placed by the root
+  transform; projection scale, grid convergence, Earth curvature and the
+  geoid of a compound system are all taken into account. Without a
+  coordinate system that can be placed on the Earth only `mesh.glb` is
+  written.
+- **New `tiles3d` step** after the mesh and the point clouds, with a
+  `[tiles3d]` section (`glb`, `mesh`, `cloud`, `cloud_source`,
+  `faces_per_tile`, `page_size`, `jpeg_quality`); changing it never repeats
+  earlier steps. Shown on the processing page, in the settings and in the
+  outputs list of the desktop interface.
+- **`topolux tiles`:** the same files for a project, or for any OBJ mesh and
+  LAS or LAZ cloud with `--crs`. From Python: `topolux.export.web.export`.
+- Tiles of one level are written in parallel; atlas pages kept in memory stay
+  within a share of the memory budget.
+- Output checked with the Khronos glTF validator and the 3D Tiles validator
+  (no errors, no warnings).
+- Documentation: `docs/web3d.md`.
+
 ## 1.21.0
 
 Scenarios: ready project setups for kinds of work, built in or saved by the

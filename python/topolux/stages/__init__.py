@@ -26,6 +26,7 @@ from topolux.stages import (  # noqa: F401
     splat,
     targets,
     thermal,
+    tiles3d,
 )
 from topolux.stages._util import file_signature
 

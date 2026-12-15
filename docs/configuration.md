@@ -311,3 +311,19 @@ See [Large data](large-data.md).
 |-----|---------|---------|
 | `formats` | `["copc"]` | Files written next to each LAS cloud (dense, ground, classified) in `<workdir>/clouds/`: `copc` a Cloud Optimized Point Cloud (`.copc.laz`), `laz` compressed LAS. `[]` writes none. |
 | `max_points_per_node` | 100000 | COPC: about this many points in the deepest nodes of the octree. |
+
+## `[tiles3d]`
+
+Files for web maps and 3D viewers, written after the mesh and the point
+clouds to `<workdir>/tiles3d/`. See [Web and 3D viewer files](web3d.md).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | |
+| `glb` | `true` | The whole textured mesh as one glTF binary file, `mesh.glb`. |
+| `mesh` | `true` | The textured mesh as OGC 3D Tiles 1.1 (`mesh/tileset.json`). Needs a coordinate system that can be placed on the Earth. |
+| `cloud` | `true` | The point cloud as OGC 3D Tiles 1.1 (`cloud/tileset.json`). |
+| `cloud_source` | `"auto"` | Which cloud: `"auto"` the classified cloud when there is one, else the dense cloud; `"dense"`, `"ground"` or `"classified"`. |
+| `faces_per_tile` | 50000 | Mesh tiles are halved until they hold about this many faces. |
+| `page_size` | 2048 | Largest side of a mesh tile's texture in pixels. |
+| `jpeg_quality` | 85 | JPEG quality (1 to 100) of the mesh tile textures. |
