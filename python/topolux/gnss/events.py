@@ -125,13 +125,19 @@ def camera_positions(events: ExposureEvents, trajectory: Trajectory | None = Non
     return llh, sig, ok
 
 
-def assign_images(events: ExposureEvents, image_names: list[str]) -> dict[str, int]:
+def assign_images(events: ExposureEvents, image_names: list[str], folders: dict | None = None) -> dict[str, int]:
     """Map image names to event indices by the exposure number in each name.
 
     Images in the folder of the MRK file are preferred, so several flights
-    with restarting photo numbers can share one project.
+    with restarting photo numbers can share one project. ``folders`` gives the
+    folder each photo is in (by name); without it the folder in the name counts.
     """
     folder = Path(events.source).parent.name if events.source else ""
+    if folders and events.source:
+        home = Path(events.source).resolve().parent
+        same_dir = {n for n, d in folders.items() if Path(d).resolve() == home}
+    else:
+        same_dir = None
     by_number = {int(n): i for i, n in enumerate(events.numbers)}
     out: dict[str, int] = {}
     groups: dict[int, list[str]] = {}
@@ -140,6 +146,8 @@ def assign_images(events: ExposureEvents, image_names: list[str]) -> dict[str, i
         if n is not None and n in by_number:
             groups.setdefault(n, []).append(name)
     for n, names in groups.items():
+        if len(names) > 1 and same_dir is not None:
+            names = [x for x in names if x in same_dir] or names
         if len(names) > 1 and folder:
             same = [x for x in names if Path(x).parent.name == folder]
             names = same or names

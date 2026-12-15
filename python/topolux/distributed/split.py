@@ -13,7 +13,7 @@ from topolux.core.model import ImageSet
 from topolux.distributed.partition import partition
 from topolux.georef import crs as crsmod
 from topolux.stages._util import write_json
-from topolux.stages.importer import project_images
+from topolux.stages.importer import image_names, project_images
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
     out.mkdir(parents=True)
     base = absolute_paths(cfg)
     root = cfg.image_dir
-    files = [p.relative_to(root).as_posix() for p in project_images(cfg)]
+    files = image_names(cfg, project_images(cfg))
     gnss_csv = ctx.artifacts.get("gnss_positions") if cfg.positions.source == "gnss" else None
     entries = []
     for k, ((box, _), names) in enumerate(zip(parts, member_names)):

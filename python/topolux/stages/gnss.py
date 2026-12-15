@@ -25,7 +25,7 @@ from topolux.gnss import GnssJob, pride, pyfunc, rtklib  # noqa: F401  (register
 from topolux.gnss.events import assign_images, camera_positions, read_mrk
 from topolux.gnss.trajectory import Trajectory
 from topolux.stages._util import file_signature, write_json
-from topolux.stages.importer import scan_images
+from topolux.stages.importer import image_names, project_images
 
 log = logging.getLogger(__name__)
 
@@ -105,16 +105,16 @@ class GnssStage(BaseStage):
             log.info("GNSS trajectory: %d epochs, %.0f%% fixed", len(traj), 100 * metrics["fixed_fraction"])
         ctx.progress(0.8, "GNSS: camera positions")
         if g.events:
-            names = [p.relative_to(cfg.image_dir).as_posix() for p in
-                     scan_images(cfg.image_dir, cfg.project.image_extensions, cfg.project.recursive)] \
-                if cfg.image_dir.is_dir() else []
+            photos = project_images(cfg, keep_excluded=True)
+            names = image_names(cfg, photos)
+            folders = {n: p.parent for n, p in zip(names, photos)}
             rows, n_events, unmatched = [], 0, 0
             floor = (g.sigma_h, g.sigma_h, g.sigma_v)
             for ev_path in g.events:
                 ev = read_mrk(cfg.resolve(ev_path), g.events_week, g.events_time)
                 n_events += len(ev)
                 llh, sig, ok = camera_positions(ev, traj, g.max_time_gap_s, g.apply_offsets, floor)
-                assigned = assign_images(ev, names)
+                assigned = assign_images(ev, names, folders)
                 for name, i in sorted(assigned.items()):
                     if ok[i]:
                         rows.append((name, llh[i], sig[i]))

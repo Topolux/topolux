@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import shutil
 import sys
@@ -34,9 +35,23 @@ def cmd_init(a) -> int:
             print("--video and --masks belong to --mode closerange", file=sys.stderr)
             return 1
         text = default_config_toml(a.images, a.workdir, a.crs, a.positions, a.control, a.observations, name)
+    if a.more_images or a.recursive:
+        text = _with_photo_folders(text, a.more_images or (), a.recursive)
     path.write_text(text)
     print(f"wrote {path}")
     return 0
+
+
+def _with_photo_folders(text: str, folders, recursive: bool) -> str:
+    """Add ``extra_images`` and ``recursive`` under the ``images`` line of a starter project file."""
+    lines = text.splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln.startswith("images = "))
+    add = []
+    if folders:
+        add.append("extra_images = [" + ", ".join(json.dumps(str(f).replace("\\", "/")) for f in folders) + "]")
+    if recursive:
+        add.append("recursive = true")
+    return "\n".join(lines[:k + 1] + add + lines[k + 1:]) + "\n"
 
 
 def cmd_frames(a) -> int:
@@ -85,8 +100,13 @@ def cmd_run(a) -> int:
             times[ev.stage] = float(ev.data["seconds"])
 
     t0 = time.perf_counter()
-    ctx = project.run(a.stages or None, force, a.until, on_event=on_event)
+    ctx = project.run(a.stages or None, force, a.until, on_event=on_event, pause=not a.no_pause)
     wall = time.perf_counter() - t0
+    paused = ctx.metrics.get("paused")
+    if paused:
+        print(f"stopped after {paused['after']}: {paused['reason']}.")
+        print("Mark them on the Points page of `topolux gui` (or list them in [control] observations), then "
+              "run `topolux run` again; `topolux run --no-pause` goes on without marks.")
     for k in ("report", "ortho", "dsm", "dense_las"):
         if k in ctx.artifacts:
             print(f"{k:10s} {ctx.artifacts[k]}")
@@ -559,6 +579,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("init", help="write a starter topolux.toml")
     s.add_argument("directory", nargs="?", default=".")
     s.add_argument("--images", default="images", help="image folder, relative to the project folder")
+    s.add_argument("--more-images", action="append", metavar="FOLDER",
+                   help="another photo folder, e.g. a second flight (repeatable)")
+    s.add_argument("--recursive", action="store_true", help="also take the photos in sub folders")
     s.add_argument("--workdir", default="topolux_out")
     s.add_argument("--crs", help="target CRS, e.g. EPSG:5254 (default: UTM zone of the area)")
     s.add_argument("--positions", help="camera positions or trajectory file (default: image EXIF)")
@@ -595,6 +618,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rig", choices=("auto", "on", "off"),
                    help="multi-camera rig: shared camera constants per frame (default: [rig] mode, auto)")
     s.add_argument("--rig-preset", help="rig or oblique preset (see topolux rigs)")
+    s.add_argument("--no-pause", action="store_true",
+                   help="do not stop after the alignment when the control points are not marked yet")
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("rigs", help="list the ready-made camera rigs and oblique presets")

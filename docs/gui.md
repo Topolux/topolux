@@ -73,6 +73,13 @@ option, grouped by section with a search box, and the project file itself as
 text (**Apply** checks and loads it). Changes are saved before a run;
 **Save** (Ctrl+S) saves them at once.
 
+The **Photo folders** card lists the folder of the photos and any more
+folders, such as a second flight or the oblique cameras; **Add folder…**
+adds one, **Include sub folders** also takes the photos in their sub
+folders. A photo that is in two folders (DJI keeps one in `images` and an
+edited copy in `output`) is used once, and the card says which copies were
+left out.
+
 The **Photo check** card lists the photos that may harm the result, right
 after the photos are chosen: blurred or badly exposed photos, copies,
 missing GPS, and low overlap, with the estimated overlap and ground
@@ -123,6 +130,13 @@ Where the expected positions come from:
   closer with every mark;
 - once a point is marked in two aligned photos, from the point
   triangulated from those marks (a fraction of a pixel).
+
+When the project has control or check points that are not yet marked in
+two photos, **Start processing** stops after the alignment and
+georeferencing and says so: mark the points on the aligned model, then press
+**Continue processing**. The model is adjusted on the marks and the
+remaining steps run without aligning the photos again. Set
+`[control] pause = "never"` to run everything at once.
 
 Every change is saved at once to `control_points.csv` and
 `control_marks.csv` beside `topolux.toml`, and the project points to them

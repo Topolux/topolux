@@ -960,4 +960,45 @@ TR: dict[str, str] = {
     "{n} buildings accepted": "{n} bina kabul edildi",
     "Could not write the buildings: {e}": "Binalar yazılamadı: {e}",
     "Written: {f}": "Yazıldı: {f}",
+    "More photo folders": "Diğer fotoğraf klasörleri",
+    "Include sub folders": "Alt klasörleri dahil et",
+    "Leave out second copies": "İkinci kopyaları atla",
+    "Stop after alignment for marking": "İşaretleme için hizalamadan sonra dur",
+    "Photo folders": "Fotoğraf klasörleri",
+    "Add the folder of each flight; a photo that is in two folders is used once.":
+        "Her uçuşun klasörünü ekleyin; iki klasörde bulunan bir fotoğraf bir kez kullanılır.",
+    "Add folder…": "Klasör ekle…",
+    "Photos of another flight or camera, processed together with these":
+        "Başka bir uçuşun veya kameranın fotoğrafları, bunlarla birlikte işlenir",
+    "Also take the photos in the sub folders of each folder": "Her klasörün alt klasörlerindeki fotoğrafları da al",
+    "This folder does not exist": "Bu klasör yok",
+    "Main folder": "Ana klasör",
+    "Remove": "Kaldır",
+    "Leave the photos of this folder out of the project": "Bu klasörün fotoğraflarını projeden çıkar",
+    "Choose a photo folder": "Bir fotoğraf klasörü seçin",
+    "{n} photos are second copies of photos in another folder and are left out (e.g. {f}).":
+        (
+            "{n} fotoğraf başka bir klasördeki fotoğrafların ikinci kopyası; bunlar atlanıyor (örneğin "
+            "{f})."
+        ),
+    (
+        "The photos are aligned and processing has stopped here. Mark the control and check points "
+        "in the photos, then continue: the model is adjusted on the points and the remaining steps "
+        "follow, without aligning again."
+    ):
+        (
+            "Fotoğraflar hizalandı ve işlem burada durdu. Kontrol ve denetim noktalarını fotoğraflarda "
+            "işaretleyin, sonra devam edin: model noktalara göre yeniden dengelenir ve kalan adımlar "
+            "yeniden hizalama yapılmadan sürer."
+        ),
+    "Continue processing": "İşlemeye devam et",
+    "Adjust the model on the marked points and run the remaining steps":
+        "Modeli işaretlenen noktalara göre dengele ve kalan adımları çalıştır",
+    "The control points are not marked yet: processing stops after the alignment so you can mark them.":
+        (
+            "Kontrol noktaları henüz işaretlenmedi: işaretleyebilmeniz için işlem hizalamadan sonra "
+            "duracak."
+        ),
+    "Mark the control points": "Kontrol noktalarını işaretleyin",
+    "Aligned; waiting for the control point marks": "Hizalandı; kontrol noktası işaretleri bekleniyor",
 }

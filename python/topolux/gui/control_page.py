@@ -178,6 +178,7 @@ class ControlPage(QWidget):
 
     files_changed = Signal(object, object, object)
     align_requested = Signal()
+    continue_requested = Signal()  # go on after a run stopped here for the marks
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -189,6 +190,7 @@ class ControlPage(QWidget):
         self.point: str | None = None
         self.image: str | None = None
         self.running = False
+        self.paused = False  # a run stopped after the alignment so the points can be marked
         self._meta: Future | None = None
         self._filling = False
         self._image_cache: tuple[str, QImage] | None = None
@@ -218,6 +220,18 @@ class ControlPage(QWidget):
         head.addWidget(self.realign_btn)
         head.addWidget(self.align_btn)
         lay.addLayout(head)
+        self.pause_bar = QWidget()
+        pb = QHBoxLayout(self.pause_bar)
+        pb.setContentsMargins(0, 0, 0, 0)
+        pb.addWidget(label(tr("The photos are aligned and processing has stopped here. Mark the control and check "
+                              "points in the photos, then continue: the model is adjusted on the points and the "
+                              "remaining steps follow, without aligning again."), "warn", wrap=True), 1)
+        self.continue_btn = button(tr("Continue processing"), "primary", "play",
+                                   lambda: self.continue_requested.emit(),
+                                   tr("Adjust the model on the marked points and run the remaining steps"))
+        pb.addWidget(self.continue_btn)
+        self.pause_bar.hide()
+        lay.addWidget(self.pause_bar)
         self.empty = label(tr("Import the surveyed points to start, or choose a points file on the Project page."),
                            "muted", wrap=True)
         lay.addWidget(self.empty)
@@ -365,6 +379,10 @@ class ControlPage(QWidget):
 
     def set_running(self, running: bool):
         self.running = running
+        self._update()
+
+    def set_paused(self, paused: bool):
+        self.paused = paused
         self._update()
 
     def _start_meta(self):
@@ -725,6 +743,8 @@ class ControlPage(QWidget):
         s = self.session
         has = s is not None and bool(s.points)
         self.empty.setVisible(not has and self.cfg is not None)
+        self.pause_bar.setVisible(self.paused and self.cfg is not None)
+        self.continue_btn.setEnabled(not self.running)
         self.split.setVisible(has)
         self.import_btn.setEnabled(self.cfg is not None and not self.running)
         self.tie_btn.setEnabled(self.cfg is not None and s is not None and not self.running)

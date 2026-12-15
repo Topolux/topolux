@@ -382,12 +382,13 @@ def _fmt(x: float, nd: int = 0) -> str:
 
 
 def check_images(paths, root, options: CheckOptions | None = None, metas: list | None = None,
-                 excluded=(), cache_path=None, progress=None) -> CheckResult:
-    """Check ``paths`` (photos under ``root``); see the module docs."""
+                 excluded=(), cache_path=None, progress=None, names: list[str] | None = None) -> CheckResult:
+    """Check ``paths`` (photos under ``root``, or named by ``names``); see the module docs."""
     opt = options or CheckOptions()
     paths = [Path(p) for p in paths]
     root = Path(root)
-    names = [p.relative_to(root).as_posix() if p.is_relative_to(root) else p.name for p in paths]
+    if names is None:
+        names = [p.relative_to(root).as_posix() if p.is_relative_to(root) else p.name for p in paths]
     excluded = set(excluded)
     photos = [PhotoCheck(n, excluded=n in excluded) for n in names]
     result = CheckResult(photos)
@@ -665,9 +666,10 @@ def _overlap(result: CheckResult, metas, names, with_gps, en, orders, opt: Check
 
 def check_project(cfg, progress=None, threads: int = 0) -> CheckResult:
     """Check the photos of a project, including those it leaves out (marked as excluded)."""
-    from topolux.stages.importer import project_images
+    from topolux.stages.importer import image_names, project_images
 
     paths = project_images(cfg, keep_excluded=True)
     cache = cfg.workdir / "check" / "pixels.json"
     return check_images(paths, cfg.image_dir, CheckOptions.from_config(cfg, threads),
-                        excluded=cfg.project.exclude, cache_path=cache, progress=progress)
+                        excluded=cfg.project.exclude, cache_path=cache, progress=progress,
+                        names=image_names(cfg, paths))

@@ -905,3 +905,29 @@ def test_map_page_digitize_and_measure_take_turns(qapp, tmp_path):
         page.view.add_vertex(*p)
     page.view.finish_sketch()
     assert len(project.vectors().layer("Fence").features) == 1  # measured, not drawn
+
+
+def test_photo_folder_card_and_pause_bar(qapp, tmp_path):
+    from topolux.core.config import load_config
+    from topolux.gui.control_page import ControlPage
+    from topolux.gui.project_page import FolderList
+
+    (tmp_path / "images").mkdir()
+    (tmp_path / "flight2").mkdir()
+    (tmp_path / "topolux.toml").write_text('[project]\nimages = "images"\nextra_images = ["flight2"]\n')
+    cfg = load_config(tmp_path / "topolux.toml")
+    folders = FolderList()
+    folders.set_config(cfg)
+    assert folders.rows.count() == 2
+    seen = []
+    folders.edited.connect(lambda k, v: seen.append((k, v)))
+    folders._remove(0)
+    folders.recursive.setChecked(True)
+    assert seen == [("project.extra_images", []), ("project.recursive", True)]
+
+    page = ControlPage()
+    page.set_project(cfg, reload=False)
+    page.set_paused(True)
+    assert not page.pause_bar.isHidden()
+    page.set_paused(False)
+    assert page.pause_bar.isHidden()

@@ -38,10 +38,15 @@ class ProjectSection(_Section):
     # (see docs/closerange.md). The mode changes the defaults of other sections.
     mode: Literal["aerial", "closerange"] = "aerial"
     images: Path = Path("images")
+    # more photo folders, e.g. a second flight; their photos are named "<folder name>/<photo>"
+    extra_images: list[Path] = Field(default_factory=list)
     workdir: Path = Path("topolux_out")
     # JPEG, PNG and TIFF are read directly; HEIC/HEIF (phones) and RAW (DNG, CR2, NEF...) are converted once
     image_extensions: list[str] = Field(default_factory=lambda: list(IMAGE_EXTENSIONS))
-    recursive: bool = False
+    recursive: bool = False  # also take the photos in sub folders of each photo folder
+    # leave out a photo that is a second copy of one in another folder (same picture, e.g. DJI
+    # "images" and "output"); the copy with a GPS position and more metadata is kept
+    skip_copies: bool = True
     image_list: Path | None = None  # text file of image names (relative to images) to use; default: all
     # folder of masks: <image name>.png or <image stem>.png, black where the image is to be ignored
     masks: Path | None = None
@@ -216,6 +221,11 @@ class ControlSection(_Section):
     observations: Path | None = None  # image measurements: point, image, u, v
     format: str = "auto"
     crs: str | None = None  # CRS of the points; defaults to the target CRS
+    # stop a run after the photos are aligned so the points can be marked in them, then continue
+    # with the adjustment on the points (as in Pix4D). "auto": when the points file has control
+    # or check points and none is marked in two photos yet (and no target detection marks them);
+    # "never": run through.
+    pause: Literal["auto", "never"] = "auto"
 
 
 class SfmSection(_Section):
@@ -564,7 +574,20 @@ class Config(_Section):
         leaving out a photo redoes only what depends on the photos.
         """
         exclude = {"boundary", "exclude"} if name == "project" else None
-        return getattr(self, name).model_dump(mode="json", exclude=exclude)
+        data = getattr(self, name).model_dump(mode="json", exclude=exclude)
+        for key, default in QUIET_DEFAULTS.get(name, {}).items():
+            if data.get(key) == default:
+                data.pop(key, None)
+        return data
+
+
+# Settings added after a release, left out of the stage fingerprints while they keep their
+# default: a project processed with the earlier release is not processed again only because
+# the new setting exists.
+QUIET_DEFAULTS: dict[str, dict[str, Any]] = {
+    "project": {"extra_images": [], "skip_copies": True},
+    "control": {"pause": "auto"},
+}
 
 
 def load_config(path: str | Path) -> Config:
