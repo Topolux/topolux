@@ -13,6 +13,7 @@ them).
 |-----|---------|---------|
 | `name` | `"topolux-project"` | Shown in the report. |
 | `mode` | `"aerial"` | `aerial` (drone survey: DSM, DTM, orthomosaic) or `closerange` (terrestrial, rooms, objects: full 3D mesh, local frame). The mode changes the defaults of other sections; see [close range](closerange.md). |
+| `scenario` | `""` | The [scenario](scenarios.md) the project was set up from (`topo`, `user:quarry-monthly`). A label only: it changes nothing that is computed. |
 | `images` | `"images"` | Folder with the photos. |
 | `extra_images` | `[]` | More photo folders, such as a second flight or another camera, processed together with `images`: `extra_images = ["../flight2", "D:/oblique"]`. Their photos are named `<folder name>/<photo>` in the project; the photos are linked (or copied) into the work folder. |
 | `workdir` | `"topolux_out"` | Output folder. |

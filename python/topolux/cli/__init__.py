@@ -28,6 +28,19 @@ def cmd_init(a) -> int:
         print(f"{path} exists; use --overwrite to replace it", file=sys.stderr)
         return 1
     name = a.name or d.resolve().name
+    sc = None
+    if a.scenario:
+        from topolux import scenarios
+
+        try:
+            sc = scenarios.find(a.scenario)
+        except (KeyError, ValueError) as exc:
+            print(str(exc).strip("'\""), file=sys.stderr)
+            return 2
+        if a.mode and a.mode != sc.mode:
+            print(f"scenario {sc.title!r} is a {sc.mode} project; leave out --mode", file=sys.stderr)
+            return 2
+    a.mode = a.mode or (sc.mode if sc else "aerial")
     if a.mode == "closerange":
         text = closerange_config_toml(a.images, a.workdir, a.video or (), a.masks, name)
     else:
@@ -37,9 +50,70 @@ def cmd_init(a) -> int:
         text = default_config_toml(a.images, a.workdir, a.crs, a.positions, a.control, a.observations, name)
     if a.more_images or a.recursive:
         text = _with_photo_folders(text, a.more_images or (), a.recursive)
+    if sc is not None:
+        from topolux import scenarios
+
+        text = scenarios.starter_toml(text, sc, d)
     path.write_text(text)
-    print(f"wrote {path}")
+    print(f"wrote {path}" + (f" (scenario: {sc.title})" if sc else ""))
+    if sc is not None:
+        for h in sc.hints:
+            print(f"  - {h}")
     return 0
+
+
+def cmd_scenarios(a) -> int:
+    from topolux import scenarios
+
+    if a.action == "list":
+        for sc in scenarios.all_scenarios():
+            kind = "built-in" if sc.builtin else str(sc.path)
+            print(f"{sc.key:14s} {sc.title:34s} {sc.mode:10s} {sc.quality or '-':9s} {kind}")
+        return 0
+    if a.action == "show":
+        if not a.name:
+            print("name the scenario: topolux scenarios show <key>", file=sys.stderr)
+            return 2
+        try:
+            sc = scenarios.find(a.name)
+        except (KeyError, ValueError) as exc:
+            print(str(exc).strip("'\""), file=sys.stderr)
+            return 2
+        sys.stdout.write(scenarios.to_toml(sc))
+        return 0
+    if a.action == "import":
+        if not a.name:
+            print("give the scenario file: topolux scenarios import <file.toml>", file=sys.stderr)
+            return 2
+        try:
+            sc = scenarios.import_file(a.name, overwrite=a.overwrite)
+        except FileExistsError as exc:
+            print(f"{exc} exists; use --overwrite to replace it", file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        print(f"added {sc.title!r} as {sc.key} ({sc.path})")
+        return 0
+    if a.action == "save":
+        from topolux.core.config import load_config
+
+        if not a.name or not a.title:
+            print("topolux scenarios save <project> --title \"Name\" [--summary ...]", file=sys.stderr)
+            return 2
+        cfg = load_config(_config_path(a.name))
+        sc = scenarios.from_config(cfg, a.title, a.summary or "")
+        try:
+            path = scenarios.save(sc, overwrite=a.overwrite)
+        except FileExistsError as exc:
+            print(f"{exc} exists; use --overwrite to replace it", file=sys.stderr)
+            return 1
+        print(f"saved {sc.title!r} ({len(sc.values)} settings) to {path}")
+        return 0
+    if a.action == "folder":
+        print(scenarios.user_dir())
+        return 0
+    return 2
 
 
 def _with_photo_folders(text: str, folders, recursive: bool) -> str:
@@ -629,12 +703,26 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--control", help="control points file (name, x, y, z[, role])")
     s.add_argument("--observations", help="control point image measurements (point, image, u, v)")
     s.add_argument("--name")
-    s.add_argument("--mode", choices=["aerial", "closerange"], default="aerial",
-                   help="closerange: any camera, buildings and objects, photos or video, full 3D mesh")
+    s.add_argument("--mode", choices=["aerial", "closerange"], default=None,
+                   help="closerange: any camera, buildings and objects, photos or video, full 3D mesh "
+                        "(default: aerial, or that of the scenario)")
+    s.add_argument("--scenario", metavar="NAME",
+                   help="set the project up for a kind of work: a built-in or saved scenario, or a scenario "
+                        "file (topolux scenarios list)")
     s.add_argument("--video", action="append", help="video file for key frames (closerange; repeatable)")
     s.add_argument("--masks", help="mask folder (closerange): <image>.png, black = ignore")
     s.add_argument("--overwrite", action="store_true")
     s.set_defaults(func=cmd_init)
+
+    s = sub.add_parser("scenarios", help="ready project setups: list, show, import or save scenarios")
+    s.add_argument("action", nargs="?", default="list", choices=["list", "show", "import", "save", "folder"],
+                   help="list (default); show NAME prints its TOML; import FILE adds a scenario file; "
+                        "save PROJECT --title T makes one from a project; folder prints where they are kept")
+    s.add_argument("name", nargs="?", help="scenario key or name (show), file (import), project (save)")
+    s.add_argument("--title", help="name of the new scenario (save)")
+    s.add_argument("--summary", help="one line on what it is for (save)")
+    s.add_argument("--overwrite", action="store_true")
+    s.set_defaults(func=cmd_scenarios)
 
     s = sub.add_parser("frames", help="save the key frames of videos as photos")
     s.add_argument("videos", nargs="+")

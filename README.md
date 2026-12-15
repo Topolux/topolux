@@ -130,6 +130,14 @@ topolux status
 topolux gui .        # the same project in the desktop window
 ```
 
+Set a project up for a kind of work with a [scenario](docs/scenarios.md)
+(`topolux scenarios` lists them; save your own from any project):
+
+```
+topolux init quarry --scenario volume
+topolux init site --scenario topo --control gcp.csv
+```
+
 A building, a room or an object, from photos or a phone video:
 
 ```

@@ -1,4 +1,4 @@
-"""New project wizard: photos or videos, location, kind of project, quality and outputs, where to save."""
+"""New project wizard: scenario, photos or videos, location, kind of project, quality and outputs, where to save."""
 
 from __future__ import annotations
 
@@ -17,12 +17,15 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QProgressBar,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 import topolux
+from topolux import scenarios as SC
+from topolux.core.config import Config
 from topolux.gui import fields as F
 from topolux.gui import icons, presets, scan, theme
 from topolux.gui.crs import CrsPicker
@@ -31,16 +34,21 @@ from topolux.gui.i18n import duration, number, tr
 from topolux.gui.project_page import PathRow, crs_items
 from topolux.gui.widgets import Card, ChoiceButton, ClickFrame, Switch, button, label
 
-STEPS = ("Photos", "Location", "Processing", "Save")
+STEPS = ("Scenario", "Photos", "Location", "Processing", "Save")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".mts", ".m2ts", ".webm", ".insv")
 VIDEO_FILTER = "Videos (*.mp4 *.mov *.m4v *.3gp *.avi *.mkv *.mts *.m2ts *.webm *.insv);;All files (*)"
 
 
 def create_project(folder: Path, images: Path | None, name: str, crs: str | None = None,
-                   control: Path | None = None, observations: Path | None = None, preset: str = "balanced",
+                   control: Path | None = None, observations: Path | None = None, preset: str | None = None,
                    outputs: dict[str, bool] | None = None, overwrite: bool = False,
-                   control_crs: str | None = None, mode: str = "aerial", videos: list[Path] | None = None) -> Path:
+                   control_crs: str | None = None, mode: str = "aerial", videos: list[Path] | None = None,
+                   scenario: SC.Scenario | None = None) -> Path:
     """Write ``topolux.toml`` in ``folder`` with the wizard's choices; returns its path.
+
+    ``scenario``: set the project up for that kind of work first; ``mode``, ``preset`` and
+    ``outputs`` then change only what differs from it. ``preset``: quality, ``balanced`` (or the
+    scenario's) when not given.
 
     ``videos``: video files picked one by one. Their key frames go to ``images``
     (``<folder>/images`` when no photo folder is given).
@@ -61,9 +69,17 @@ def create_project(folder: Path, images: Path | None, name: str, crs: str | None
 
     proj = topolux.Project.create(folder, images=rel(images), name=name, crs=crs, control=rel(control),
                                   observations=rel(observations))
-    cfg = presets.apply_preset(proj.config, preset)
-    if mode != cfg.project.mode:
-        cfg = presets.with_mode(cfg, mode)
+    cfg = proj.config
+    if scenario is not None:
+        cfg = SC.apply(cfg, scenario)
+        if mode != cfg.project.mode:
+            cfg = presets.with_mode(cfg, mode)
+        if preset and preset != (scenario.quality or presets.current_preset(cfg)):
+            cfg = presets.apply_preset(cfg, preset)
+    else:
+        cfg = presets.apply_preset(cfg, preset or "balanced")
+        if mode != cfg.project.mode:
+            cfg = presets.with_mode(cfg, mode)
     if videos:
         cfg = F.with_value(cfg, "video.files", [rel(v) for v in videos])
     if control is not None and control_crs and control_crs != crs:
@@ -169,6 +185,7 @@ class NewProjectWizard(QDialog):
         self.images: Path | None = None
         self.video_files: list[Path] | None = None  # videos picked one by one, not a folder
         self.mode = "aerial"
+        self.scenario: SC.Scenario | None = None
         self._pool = ThreadPoolExecutor(1)
         self._future = None
         self._progress = (0, 0)
@@ -179,6 +196,7 @@ class NewProjectWizard(QDialog):
         self.bar = StepBar()
         lay.addWidget(self.bar)
         self.pages = QStackedWidget()
+        self.pages.addWidget(self._page_scenario())
         self.pages.addWidget(self._page_photos())
         self.pages.addWidget(self._page_location())
         self.pages.addWidget(self._page_processing())
@@ -201,6 +219,109 @@ class NewProjectWizard(QDialog):
             self.choose_images(str(images))
 
     # -- pages ------------------------------------------------------------------
+    def _page_scenario(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(label(tr("What is the project for?"), "h2"), 1)
+        head.addWidget(button(tr("Open a scenario file…"), "flat", "folder", self._open_scenario_file))
+        lay.addLayout(head)
+        lay.addWidget(label(tr("A scenario sets which steps run and with which settings. Everything can still be "
+                               "changed later."), "muted", wrap=True))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        inner = QWidget()
+        self.sc_grid = QGridLayout(inner)
+        self.sc_grid.setContentsMargins(0, 0, 4, 0)
+        self.sc_grid.setSpacing(8)
+        scroll.setWidget(inner)
+        lay.addWidget(scroll, 1)
+        self.sc_group = QButtonGroup(self)
+        self.sc_buttons: dict[str, ChoiceButton] = {}
+        self.sc_detail = label("", "muted", wrap=True)
+        lay.addWidget(self.sc_detail)
+        self._fill_scenarios()
+        return w
+
+    def _fill_scenarios(self):
+        for b in self.sc_buttons.values():
+            self.sc_group.removeButton(b)
+            b.deleteLater()
+        self.sc_buttons = {}
+        items = [("", tr("Automatic"), tr("Topolux picks the kind of project from the photos. Good when the work "
+                                         "fits none of the others."))]
+        for sc in SC.all_scenarios():
+            items.append((sc.key, tr(sc.title) if sc.builtin else sc.title, tr(sc.summary) if sc.builtin
+                          else (sc.summary or tr("Your scenario"))))
+        for i, (key, title, summary) in enumerate(items):
+            b = ChoiceButton(title, summary)
+            b.clicked.connect(lambda _=False, k=key: self.choose_scenario(k))
+            self.sc_group.addButton(b)
+            self.sc_buttons[key] = b
+            self.sc_grid.addWidget(b, i // 3, i % 3)
+        cur = self.scenario.key if self.scenario else ""
+        self.sc_buttons.get(cur, self.sc_buttons[""]).setChecked(True)
+
+    def _open_scenario_file(self):
+        f, _ = QFileDialog.getOpenFileName(self, tr("Open a scenario file…"), str(Path.home()),
+                                           tr("Scenarios (*.toml);;All files (*)"))
+        if not f:
+            return
+        try:
+            sc = SC.import_file(f, overwrite=True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Topolux", tr("Could not read the scenario:\n{e}", e=exc))
+            return
+        self.scenario = sc
+        self._fill_scenarios()
+        self.choose_scenario(sc.key)
+
+    def choose_scenario(self, key: str | SC.Scenario | None):
+        """Set the wizard up for a scenario (a key, a scenario, or ``""``/None for automatic)."""
+        sc = key if isinstance(key, SC.Scenario) else (SC.find(key) if key else None)
+        self.scenario = sc
+        b = self.sc_buttons.get(sc.key if sc else "")
+        if b is not None:
+            b.setChecked(True)
+        if sc is None:
+            self.sc_detail.clear()
+            self.set_mode(scan.suggest_mode(self.survey) if self.survey is not None else "aerial")
+            for k, qb in self.q_buttons.items():
+                qb.setChecked(k == "balanced")
+            self._mode_note()
+            return
+        cfg = SC.apply(Config(), sc)
+        self.set_mode(sc.mode)
+        q = presets.current_preset(cfg)
+        for k, qb in self.q_buttons.items():
+            qb.setChecked(k == q)
+        for sec, on in presets.outputs_enabled(cfg).items():
+            if sec in self.switches:
+                self.switches[sec].setChecked(on)
+        lines = [("• " + (tr(h) if sc.builtin else h)) for h in sc.hints]
+        if sc.needs:
+            lines.insert(0, tr("For {k} cameras only.", k=tr(sc.needs)))
+        self.sc_detail.setText("\n".join(lines))
+        self._mode_note()
+
+    def _mode_note(self):
+        """Say so when the photos look like another kind of project than the scenario's."""
+        s, sc = self.survey, self.scenario
+        if s is None or sc is None:
+            self.m_note.hide()
+            return
+        guess = scan.suggest_mode(s)
+        if guess == sc.mode:
+            self.m_note.hide()
+            return
+        title = dict((k, t) for k, t, _ in presets.MODES)[guess]
+        self.m_note.setText(tr("The photos look like a {m} project; the scenario sets its own kind. Change it here "
+                               "if the photos are right.", m=tr(title)))
+        self.m_note.show()
+
     def _page_photos(self):
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -303,6 +424,9 @@ class NewProjectWizard(QDialog):
             mrow.addWidget(b)
         self.m_buttons["aerial"].setChecked(True)
         m.add(mrow)
+        self.m_note = label("", "warn", wrap=True)
+        self.m_note.hide()
+        m.add(self.m_note)
         lay.addWidget(m)
         q = Card(tr("Quality"), tr("You can change this later on the project page."))
         row = QHBoxLayout()
@@ -482,7 +606,9 @@ class NewProjectWizard(QDialog):
         else:
             target = scan.default_project_dir(self.images)
         self.folder.setText(str(target))
-        self.set_mode(scan.suggest_mode(s))
+        if self.scenario is None:
+            self.set_mode(scan.suggest_mode(s))
+        self._mode_note()
         self.name.setText(target.name)
 
     def _fill_crs(self):
@@ -524,7 +650,7 @@ class NewProjectWizard(QDialog):
     def _go(self, k):
         self.pages.setCurrentIndex(k)
         self.bar.set_step(k)
-        if k == 3:
+        if k == len(STEPS) - 1:
             self._fill_summary()
         self._update_buttons()
 
@@ -534,7 +660,7 @@ class NewProjectWizard(QDialog):
         last = k == len(STEPS) - 1
         self.next_btn.setText(tr("Create project") if last else tr("Next"))
         ready = self.survey is not None and (self.survey.count > 0 or bool(self.survey.videos))
-        self.next_btn.setEnabled(ready or k > 0)
+        self.next_btn.setEnabled(ready or k != STEPS.index("Photos"))
 
     def _back(self):
         self._go(max(0, self.pages.currentIndex() - 1))
@@ -557,6 +683,9 @@ class NewProjectWizard(QDialog):
         outs = [tr(t) for k, t in presets.OUTPUTS if self.switches[k].isChecked()]
         mode = dict((k, t) for k, t, _ in presets.MODES)[self.mode]
         lines = [tr("Kind of project: {m}", m=tr(mode))]
+        if self.scenario is not None:
+            sc = self.scenario
+            lines.insert(0, tr("Scenario: {s}", s=tr(sc.title) if sc.builtin else sc.title))
         if s and s.count:
             lines.append(tr("{n} photos from {f}", n=number(s.count), f=self.images))
         if s and s.videos:
@@ -584,7 +713,7 @@ class NewProjectWizard(QDialog):
         args = dict(folder=folder, images=None if explicit else self.images, name=name, crs=self.crs.value(),
                     control=path_of(self.gcp), observations=path_of(self.obs), preset=self.preset(),
                     outputs=self.outputs(), control_crs=self.control_crs, mode=self.mode,
-                    videos=self.video_files if explicit else None)
+                    videos=self.video_files if explicit else None, scenario=self.scenario)
         try:
             self.project_path = create_project(**args)
         except FileExistsError as exc:

@@ -1051,4 +1051,117 @@ TR: dict[str, str] = {
     "preparing levels of detail {p} %": "ayrıntı düzeyleri hazırlanıyor %{p}",
     "processor": "işlemci",
     "{m} drawn": "{m} çizildi",
+    "A ready setup for a kind of work: which steps run and with which settings. Save your own settings as a "
+    "scenario to use them in other projects.":
+        "Bir iş türü için hazır kurulum: hangi adımların hangi ayarlarla çalışacağı. Kendi ayarlarınızı senaryo "
+        "olarak kaydedip başka projelerde kullanabilirsiniz.",
+    "A scenario sets which steps run and with which settings. Everything can still be changed later.":
+        "Senaryo, hangi adımların hangi ayarlarla çalışacağını belirler. Her şey sonradan da değiştirilebilir.",
+    "Add a scenario file to your scenarios": "Bir senaryo dosyasını senaryolarınıza ekler",
+    "Apply again": "Yeniden uygula",
+    "Could not read the scenario:\n{e}": "Senaryo okunamadı:\n{e}",
+    "Could not save the scenario:\n{e}": "Senaryo kaydedilemedi:\n{e}",
+    "For {k} cameras only.": "Yalnızca {k} kameralar için.",
+    "Name of the scenario": "Senaryonun adı",
+    "Open a scenario file…": "Senaryo dosyası aç…",
+    "Save as scenario…": "Senaryo olarak kaydet…",
+    "Saved as a scenario in {f}": "Senaryo olarak kaydedildi: {f}",
+    "Scenario": "Senaryo",
+    "Scenario: {s}": "Senaryo: {s}",
+    "Scenarios (*.toml);;All files (*)": "Senaryolar (*.toml);;Tüm dosyalar (*)",
+    "Set the changed settings back to the scenario's": "Değiştirilen ayarları senaryodaki değerlere döndürür",
+    "The photos look like a {m} project; the scenario sets its own kind. Change it here if the photos are right.":
+        "Fotoğraflar {m} projesine benziyor; senaryo kendi türünü kullanıyor. Fotoğraflar doğruysa türü buradan "
+        "değiştirin.",
+    "There is already a scenario called {s}. Replace it?": "{s} adında bir senaryo zaten var. Yerine yazılsın mı?",
+    "This scenario is not on this computer.": "Bu senaryo bu bilgisayarda yok.",
+    "Topolux picks the kind of project from the photos. Good when the work fits none of the others.":
+        "Proje türünü Topolux fotoğraflara bakarak seçer. İş diğerlerinin hiçbirine uymadığında uygundur.",
+    "What is the project for?": "Proje ne için?",
+    "Your scenario": "Sizin senaryonuz",
+    "{n} settings changed": "{n} ayar değişti",
+    "{s} (not found)": "{s} (bulunamadı)",
+    "{s} was added to your scenarios.": "{s} senaryolarınıza eklendi.",
+    "Orthophoto and map": "Ortofoto ve harita",
+    "Topographic survey": "Topoğrafik ölçme",
+    "Nadir and oblique": "Nadir ve eğik çekim",
+    "Volume calculation": "Hacim hesabı",
+    "Corridor": "Koridor",
+    "Buildings and heritage": "Yapı ve tarihi eser",
+    "Interior": "İç mekân",
+    "Facade and structure inspection": "Cephe ve yapı denetimi",
+    "Close-range object": "Yakın mesafe nesne",
+    "Agriculture": "Tarım",
+    "multispectral": "multispektral",
+    "thermal": "termal",
+    "A nadir flight to a true orthophoto and a surface model: the shortest way to an up-to-date map.":
+        "Nadir uçuştan gerçek ortofoto ve yüzey modeli: güncel haritaya en kısa yol.",
+    "Terrain model, contour lines and classified points for mapping, design and earthworks.":
+        "Haritacılık, proje ve hafriyat için arazi modeli, eş yükselti eğrileri ve sınıflandırılmış noktalar.",
+    "Nadir and oblique flights, or a multi-camera head, in one block: textured 3D model of buildings together "
+    "with the orthophoto.":
+        "Nadir ve eğik uçuşlar ya da çok kameralı başlık tek blokta: ortofotoyla birlikte yapıların dokulu 3B modeli.",
+    "Stockpiles, excavations and fills: surface and terrain models for cut and fill, contour lines and an "
+    "orthophoto to draw the base on.":
+        "Stok yığınları, kazı ve dolgular: kazı-dolgu için yüzey ve arazi modelleri, eş yükselti eğrileri ve tabanın "
+        "çizileceği ortofoto.",
+    "Roads, railways, rivers, pipelines and power lines: long, narrow flights processed in overlapping parts "
+    "when they are large.":
+        "Yol, demiryolu, akarsu, boru hattı ve enerji hatları: uzun ve dar uçuşlar, büyük olduklarında örtüşen "
+        "parçalar hâlinde işlenir.",
+    "Drone and ground photos of a building, monument or ruin in one model: detailed textured mesh and dense "
+    "point cloud.":
+        "Bir yapının, anıtın ya da kalıntının İHA ve yer fotoğrafları tek modelde: ayrıntılı dokulu ağ ve yoğun "
+        "nokta bulutu.",
+    "Rooms, corridors, stairs and underground spaces from photos or a phone video: 3D mesh and point cloud, "
+    "scaled with targets or a known distance.":
+        "Fotoğraflardan ya da telefon videosundan odalar, koridorlar, merdivenler ve yer altı mekânları: hedeflerle "
+        "ya da bilinen bir uzunlukla ölçeklenen 3B ağ ve nokta bulutu.",
+    "Close views of walls, bridges, towers and other structures for cracks and damage: full-resolution texture "
+    "and dense points.":
+        "Çatlak ve hasar için duvar, köprü, kule ve diğer yapıların yakın görüntüleri: tam çözünürlüklü doku ve "
+        "yoğun noktalar.",
+    "Small objects and finds on a table or turntable: one camera, photos from all sides, masks to hide the "
+    "background.":
+        "Masada ya da döner tablada küçük nesneler ve buluntular: tek kamera, her yönden fotoğraf, arka planı "
+        "gizleyen maskeler.",
+    "Multispectral cameras: reflectance maps of each band and plant indices such as NDVI over the fields.":
+        "Multispektral kameralar: her bandın yansıtım haritası ve tarlalar için NDVI gibi bitki indeksleri.",
+    "Radiometric thermal cameras: a temperature map for roofs, solar panels, pipelines and fields.":
+        "Radyometrik termal kameralar: çatılar, güneş panelleri, boru hatları ve tarlalar için sıcaklık haritası.",
+    "Fly with at least 70 % forward and 60 % side overlap.": "En az %70 ileri ve %60 yan bindirmeyle uçun.",
+    "Spread control points over the whole area and keep a few as check points for the report.":
+        "Kontrol noktalarını tüm alana yayın ve birkaçını rapor için denetim noktası olarak ayırın.",
+    "Processing stops after the alignment so the control points can be marked.":
+        "Kontrol noktaları işaretlenebilsin diye işlem yöneltmeden sonra durur.",
+    "Put the photos of each camera or flight in their own folder; flights at different heights can be mixed.":
+        "Her kameranın ya da uçuşun fotoğraflarını kendi klasörüne koyun; farklı yükseklikteki uçuşlar birlikte "
+        "kullanılabilir.",
+    "After processing, draw the base polygon on the map and choose how the base surface is made.":
+        "İşlemden sonra taban poligonunu haritada çizin ve taban yüzeyinin nasıl oluşturulacağını seçin.",
+    "For volumes compared over time, use the same control points in every survey.":
+        "Zaman içinde karşılaştırılan hacimler için her ölçmede aynı kontrol noktalarını kullanın.",
+    "Place control points along the whole route, in pairs on both sides, not only at its ends.":
+        "Kontrol noktalarını yalnızca uçlara değil, güzergâh boyunca iki yanda çiftler hâlinde yerleştirin.",
+    "Two parallel lines of photos hold the shape of a long strip far better than one.":
+        "İki paralel fotoğraf hattı uzun bir şeridin biçimini tek hattan çok daha iyi korur.",
+    "Keep drone and ground photos in their own folders; interior photos may sit in a third.":
+        "İHA ve yer fotoğraflarını ayrı klasörlerde tutun; iç mekân fotoğrafları üçüncü bir klasörde olabilir.",
+    "Control points on the facades put the ground photos in the same datum as an RTK flight.":
+        "Cephelerdeki kontrol noktaları yer fotoğraflarını RTK uçuşuyla aynı datuma getirir.",
+    "Walk slowly and keep doorways in view while moving from one room to the next.":
+        "Bir odadan diğerine geçerken yavaş yürüyün ve kapı aralıklarını görüntüde tutun.",
+    "Place printed targets or measure one known distance to give the model its scale.":
+        "Modelin ölçeği için basılı hedefler yerleştirin ya da bilinen bir uzunluğu ölçün.",
+    "Keep the same distance to the surface and overlap each view by about two thirds.":
+        "Yüzeye aynı uzaklıkta kalın ve her görüntüyü yaklaşık üçte iki bindirin.",
+    "Photograph in two or three rings at different heights, then turn the object over for its base.":
+        "Farklı yüksekliklerde iki ya da üç halka hâlinde çekin, sonra tabanı için nesneyi ters çevirin.",
+    "A scale bar or printed targets next to the object give true dimensions.":
+        "Nesnenin yanına konan ölçek çubuğu ya da basılı hedefler gerçek boyutları verir.",
+    "Photograph the calibration panel before and after the flight.":
+        "Kalibrasyon panelini uçuştan önce ve sonra çekin.",
+    "Fly with more overlap than for colour photos (80 % forward, 70 % side): thermal images show less detail.":
+        "Renkli fotoğraflardan daha fazla bindirmeyle uçun (%80 ileri, %70 yan): termal görüntüler daha az ayrıntı "
+        "gösterir.",
 }

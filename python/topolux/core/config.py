@@ -37,6 +37,8 @@ class ProjectSection(_Section):
     # rooms and objects: full 3D mesh, local frame with scale bars when there is no usable GPS
     # (see docs/closerange.md). The mode changes the defaults of other sections.
     mode: Literal["aerial", "closerange"] = "aerial"
+    # the scenario the project was set up from (see topolux.scenarios); a label only
+    scenario: str = ""
     images: Path = Path("images")
     # more photo folders, e.g. a second flight; their photos are named "<folder name>/<photo>"
     extra_images: list[Path] = Field(default_factory=list)
@@ -601,9 +603,10 @@ class Config(_Section):
         ``project.boundary`` and ``project.exclude`` are left out: the stages
         they affect add the polygon file and the list of photos to their input
         signature, so drawing an area does not redo the image alignment and
-        leaving out a photo redoes only what depends on the photos.
+        leaving out a photo redoes only what depends on the photos. The
+        ``project.scenario`` label changes nothing that is computed.
         """
-        exclude = {"boundary", "exclude"} if name == "project" else None
+        exclude = {"boundary", "exclude", "scenario"} if name == "project" else None
         data = getattr(self, name).model_dump(mode="json", exclude=exclude)
         for key, default in QUIET_DEFAULTS.get(name, {}).items():
             if data.get(key) == default:
