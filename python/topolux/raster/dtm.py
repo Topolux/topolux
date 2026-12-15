@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from topolux import accel
+from topolux.core import memory
 from topolux.raster.dsm import robust_bounds
 from topolux.raster.grid import GridSpec, band_rows, resample_rows, sample_bilinear
 
@@ -119,7 +120,7 @@ def build_dtm(xyz: np.ndarray, out_spec: GridSpec, params: SmrfParams | None = N
     res = smrf(xyz, p, fspec)
     g = xyz[res.ground]
     if out is None:
-        out = np.empty((out_spec.nrows, out_spec.ncols), np.float32)
+        out = memory.array((out_spec.nrows, out_spec.ncols), np.float32)
     rows = np.floor((out_spec.y_top - g[:, 1]) / out_spec.res).astype(np.int64)
     order = np.argsort(rows, kind="stable")
     rows = rows[order]

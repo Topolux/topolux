@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from topolux.core import memory
 from topolux.core.config import Config
 from topolux.core.events import (
     Cancelled,
@@ -332,7 +333,8 @@ class Pipeline:
                 log.info("[%s] running", n)
                 ctx.emit("stage_start", n, k / total)
                 sub = replace(ctx, stage=n, _last_progress=0.0)
-                running[ex.submit(self._run_one, stage, sub)] = (n, fp, time.perf_counter())
+                share = memory.config_budget(self.config) // workers  # stages side by side share the budget
+                running[ex.submit(self._run_one, stage, sub, share)] = (n, fp, time.perf_counter())
             return moved
 
         def collect(fut):
@@ -383,10 +385,17 @@ class Pipeline:
             raise errors[0]
 
     @staticmethod
-    def _run_one(stage, ctx: Context) -> dict:
-        """Run one stage in a worker thread, with its progress reports going to ``ctx``."""
+    def _run_one(stage, ctx: Context, budget: int | None = None) -> dict:
+        """Run one stage in a worker thread, with its progress reports going to ``ctx``.
+
+        The stage gets ``budget`` bytes (its share of ``[compute] max_memory_gb`` while other stages run
+        beside it) and runs again in smaller pieces when it still runs out of memory
+        (:func:`topolux.core.memory.retry_smaller`).
+        """
         hook = set_progress_hook(ctx.progress)
         try:
-            return stage.run(ctx)
+            return memory.retry_smaller(lambda: stage.run(ctx), f"The {stage.name} step", budget)
+        except memory.OutOfMemory as exc:
+            raise PipelineError(str(exc)) from exc
         finally:
             reset_progress_hook(hook)
