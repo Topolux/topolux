@@ -332,24 +332,96 @@ def _spatial(ordered: list[ImageRecord], enu: np.ndarray, cfg: SfmSection, sel: 
     return oblique_pairs(enu, view, height, cfg.neighbors, frame if (frame >= 0).any() else None), True
 
 
-def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, threads: int = 1):
-    """Image pairs to match and the pairing actually used."""
+PRECISE_M = 1.0  # "auto" pairing: a photo position this good (horizontal sigma) also gives spatial pairs
+
+
+def positioned(ordered: list[ImageRecord], sigma: float = np.inf) -> np.ndarray:
+    """Indices of the photos with a position, with a horizontal sigma up to ``sigma``."""
+    ks = [k for k, im in enumerate(ordered) if im.prior is not None and max(im.prior.sigma[:2]) <= sigma]
+    return np.array(ks, np.int64)
+
+
+def folder_sequence_pairs(ordered: list[ImageRecord], sel, overlap: int) -> np.ndarray:
+    """Each photo of ``sel`` with the next ``overlap`` photos of its folder, in shooting order
+    (time taken, then name): photos taken one after the other overlap."""
+    from topolux.sfm.blocks import folder_of
+
+    groups: dict[str, list[int]] = {}
+    for k in sel:
+        groups.setdefault(folder_of(ordered[k].name), []).append(int(k))
+    out = []
+    for ks in groups.values():
+        ks.sort(key=lambda k: (ordered[k].timestamp is None, ordered[k].timestamp or 0.0, ordered[k].name))
+        q = sequential_pairs(len(ks), overlap)
+        if len(q):
+            out.append(np.sort(np.asarray(ks)[q], axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 2), np.int64)
+
+
+def bridge_pairs(vec: np.ndarray, loose, anchored, k: int) -> np.ndarray:
+    """Each photo of ``loose`` with its ``k`` most similar photos of ``anchored``: ties photos without
+    a good position (taken on the ground, inside) to the positioned block."""
+    loose, anchored = np.asarray(loose, np.int64), np.asarray(anchored, np.int64)
+    if not len(loose) or not len(anchored):
+        return np.zeros((0, 2), np.int64)
+    k = min(k, len(anchored))
+    sim = vec[loose] @ vec[anchored].T
+    nn = np.argpartition(-sim, k - 1, axis=1)[:, :k]
+    p = np.stack([np.repeat(loose, k), anchored[nn.ravel()]], 1)
+    p = np.sort(p, axis=1)
+    return np.unique(p[p[:, 0] != p[:, 1]], axis=0)
+
+
+def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, threads: int = 1,
+                 db: Path | None = None):
+    """Image pairs to match and the pairing actually used.
+
+    ``db`` is the feature database: with it, photo similarity comes from their SIFT features
+    (:mod:`topolux.sfm.words`), else from a small whole-image descriptor."""
     n = len(ordered)
     pairing = cfg.pairing
     labels = video_labels(ordered)
+    cache = {}
+
+    def similarity():
+        if "v" not in cache:
+            vec = None
+            if db is not None and Path(db).exists():
+                from topolux.sfm.words import similarity_vectors
+
+                try:
+                    vec = similarity_vectors(Path(db), [im.name for im in ordered])
+                except Exception as exc:  # noqa: BLE001  (an older database layout: fall back)
+                    log.warning("visual words not available (%s); using whole-image similarity", exc)
+            cache["v"] = vec if vec is not None else descriptors([Path(image_dir) / im.name for im in ordered],
+                                                                  threads)
+        return cache["v"]
 
     def retrieval(k):
-        desc = descriptors([Path(image_dir) / im.name for im in ordered], threads)
-        return retrieval_pairs(desc, k, np.array(labels))
+        return retrieval_pairs(similarity(), k, np.array(labels))
+
+    good = positioned(ordered, np.inf if pairing == "spatial" else PRECISE_M)
+    loose = np.setdiff1d(np.arange(n), good)
+
+    def ties(parts):
+        """Pairs for photos without a good position: the next photos of their folder, and their
+        most similar positioned photos (when some have positions)."""
+        if len(loose) and len(good):
+            parts.append(folder_sequence_pairs(ordered, loose, max(2, cfg.sequential_overlap // 2)))
+            parts.append(bridge_pairs(similarity(), loose, good, max(3, cfg.retrieval_neighbors // 4)))
+        return parts
 
     if pairing == "spatial":
-        enu = _prior_enu(ordered)
-        if enu is None:
-            pairing = "exhaustive" if n <= EXHAUSTIVE_MAX else "auto"
-            log.warning("not every image has a position for spatial pairing; using %s matching", pairing)
-        else:
-            pairs, obl = _spatial(ordered, enu, cfg)
+        if len(good) == n:
+            pairs, obl = _spatial(ordered, _prior_enu(ordered), cfg)
             return pairs, "spatial-oblique" if obl else "spatial"
+        if len(good) >= 3 and n > EXHAUSTIVE_MAX:
+            # some photos have no good position: spatial among the others, similarity for all
+            sp, obl = _spatial(ordered, _prior_enu([ordered[k] for k in good]), cfg, good)
+            parts = [good[sp], retrieval(max(5, cfg.retrieval_neighbors // 2))]
+            return merge_pairs(*ties(parts)), "spatial+similar"
+        pairing = "exhaustive" if n <= EXHAUSTIVE_MAX else "auto"
+        log.warning("not every image has a position for spatial pairing; using %s matching", pairing)
     if pairing == "exhaustive":
         return exhaustive_pairs(n), "exhaustive"
     if pairing == "sequential":
@@ -363,12 +435,13 @@ def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, t
     if n <= EXHAUSTIVE_MAX:
         return exhaustive_pairs(n), "exhaustive"
     parts = [retrieval(cfg.retrieval_neighbors), group_sequential_pairs(labels, cfg.sequential_overlap)]
-    with_prior = [k for k, im in enumerate(ordered) if im.prior is not None and max(im.prior.sigma[:2]) <= 1.0]
-    if len(with_prior) > 2:
-        enu = _prior_enu([ordered[k] for k in with_prior])
-        sp, _ = _spatial(ordered, enu, cfg, np.asarray(with_prior))
-        parts.append(np.asarray(with_prior)[sp])
-    return merge_pairs(*parts), "auto"
+    if len(good) > 2:
+        enu = _prior_enu([ordered[k] for k in good])
+        sp, _ = _spatial(ordered, enu, cfg, good)
+        parts.append(good[sp])
+    elif len(loose):
+        parts.append(folder_sequence_pairs(ordered, loose, max(2, cfg.sequential_overlap // 2)))
+    return merge_pairs(*ties(parts)), "auto"
 
 
 def remap_to_imageset(model: Reconstruction, names: dict[int, str], images: ImageSet) -> Reconstruction:
@@ -401,9 +474,25 @@ class ColmapBackend:
 
     def run(self, images: ImageSet, image_dir: Path, workdir: Path, cfg: SfmSection, threads: int,
             masks: Path | None = None) -> SfmResult:
+        from dataclasses import replace
+
+        from topolux.sfm import ascii as plainpaths
+
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
+        workdir = plainpaths.short_path(workdir)
         r = self.runner or colmap_runner(cfg.colmap, workdir / "colmap.log", auto_download=cfg.auto_download)
+        # names COLMAP sees: plain ASCII links where it could not open the real names
+        real_names = [im.name for im in images.images.values()]
+        to_colmap = {n: n for n in real_names}
+        if plainpaths.needed(str(image_dir), *real_names):
+            to_colmap = plainpaths.plain_names(real_names)
+            image_dir = plainpaths.link_photos(image_dir, to_colmap, workdir / "photos")
+            if masks is not None:
+                masks = plainpaths.link_photos(masks, {f"{a}.png": f"{b}.png" for a, b in to_colmap.items()
+                                                       if (Path(masks) / f"{a}.png").exists()}, workdir / "masks")
+            log.info("COLMAP reads the photos through plain names in %s", image_dir)
+        from_colmap = {b: a for a, b in to_colmap.items()}
         db = workdir / "database.db"
         for p in (db, workdir / "database.db-wal", workdir / "database.db-shm"):
             p.unlink(missing_ok=True)
@@ -419,7 +508,7 @@ class ColmapBackend:
             span = (0.3 * n_done / n_all, 0.3 * (n_done + len(ims)) / n_all)
             n_done += len(ims)
             lst = workdir / f"images_group{gid}.txt"
-            lst.write_text("\n".join(i.name for i in ims) + "\n")
+            lst.write_text("\n".join(to_colmap[i.name] for i in ims) + "\n")
             cam = images.cameras.get(ims[0].camera_id)
             params = None
             if cam is not None and cfg.camera_model in ("OPENCV", "PINHOLE", "SIMPLE_RADIAL", "RADIAL",
@@ -440,10 +529,11 @@ class ColmapBackend:
               x.get("feature_extractor"), span=span)
 
         # 2. matching
-        ordered = sorted(images.images.values(), key=lambda i: i.name)
+        ordered = [replace(im, name=to_colmap[im.name])
+                   for im in sorted(images.images.values(), key=lambda i: i.name)]
         match_gpu = {("FeatureMatching.use_gpu", "SiftMatching.use_gpu"): use_gpu,
                      ("FeatureMatching.num_threads", "SiftMatching.num_threads"): threads}
-        pairs, pairing = choose_pairs(ordered, image_dir, cfg, threads)
+        pairs, pairing = choose_pairs(ordered, image_dir, cfg, threads, db)
         pl = workdir / "match_pairs.txt"
         # the pair list separates names by spaces, so names with spaces get a stand-in while matching
         alias = alias_spaced_names(db)
@@ -468,14 +558,23 @@ class ColmapBackend:
         r(mapper, {"database_path": db, "image_path": image_dir, "output_path": sparse},
           {("Mapper.num_threads", "GlobalMapper.num_threads"): threads}, x.get(mapper), span=(0.6, 0.97))
 
-        model_dir = _largest_model(sparse)
-        txt = workdir / "sparse_txt"
-        txt.mkdir(exist_ok=True)
-        r("model_converter", {"input_path": model_dir, "output_path": txt, "output_type": "TXT"}, span=(0.97, 1.0))
-        model, names = read_model_txt(txt)
-        recon = remap_to_imageset(model, names, images)
-        return SfmResult(recon, {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,
-                                 "mapper": mapper, "gpu": use_gpu, "colmap": str(r.exe)})
+        dirs = _models(sparse)
+        model_dir = dirs[0]
+        recons = []
+        for k, d in enumerate(dirs):
+            txt = workdir / ("sparse_txt" if k == 0 else f"sparse_txt_{k}")
+            txt.mkdir(exist_ok=True)
+            r("model_converter", {"input_path": d, "output_path": txt, "output_type": "TXT"},
+              span=(0.97, 1.0) if k == 0 else (1.0, 1.0))
+            model, names = read_model_txt(txt)
+            names = {i: from_colmap.get(n, n) for i, n in names.items()}
+            recons.append(remap_to_imageset(model, names, images))
+        if len(recons) > 1:
+            log.info("the photos form %d separate models: %s photos", len(recons),
+                     ", ".join(str(len(m.poses)) for m in recons))
+        return SfmResult(recons[0], {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,
+                                     "mapper": mapper, "gpu": use_gpu, "colmap": str(r.exe),
+                                     "models": len(recons)}, recons[1:])
 
 
 def alias_spaced_names(db: Path) -> dict[str, str]:
@@ -530,10 +629,11 @@ def check_matches(db: Path, n_images: int) -> None:
     log.info("%d image pairs have verified matches", n)
 
 
-def _largest_model(sparse: Path) -> Path:
+def _models(sparse: Path) -> list[Path]:
+    """Model folders COLMAP wrote, the one with most photos first."""
     cands = [d for d in sparse.iterdir() if d.is_dir() and any((d / f).exists() for f in ("images.bin", "images.txt"))]
     if not cands and any((sparse / f).exists() for f in ("images.bin", "images.txt")):
-        return sparse
+        return [sparse]
     if not cands:
         raise ColmapError("COLMAP produced no model; check image overlap and the log")
 
@@ -541,7 +641,7 @@ def _largest_model(sparse: Path) -> Path:
         f = d / "images.bin" if (d / "images.bin").exists() else d / "images.txt"
         return f.stat().st_size
 
-    return max(cands, key=size)
+    return sorted(cands, key=lambda d: (-size(d), d.name))
 
 
 def colmap_runner(configured: str = "colmap", log_path: Path | None = None, *, auto_download: bool = True,
