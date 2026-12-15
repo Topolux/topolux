@@ -74,6 +74,21 @@ warning.
 | `ndvi_preview.png`, ... | Colour previews (red low, green high). |
 | `metrics.json` | Bands, calibration mode, panel factors, band offsets, index ranges. |
 
+## Statistics per field and application maps
+
+The index maps work with the drawn or imported field boundaries: mean,
+lowest, highest and spread of NDVI or any other index inside each polygon,
+and variable-rate application maps in zones with a rate per zone, written to
+Shapefile for the machine:
+
+```
+topolux vector import fields.kml --name Fields -c survey
+topolux vector stats Fields --index ndvi --save -c survey
+topolux vector rx Fields --index ndvi --zones 3 --rates 120,100,80 --out rx.shp -c survey
+```
+
+See [vector digitizing](digitize.md).
+
 ## Options
 
 | Key | Default | Meaning |

@@ -230,6 +230,210 @@ class Project:
         items = list(store) if ids is None else [store.get(i) for i in ids]
         return export(path, items, store.crs)
 
+    # -- vector digitizing ------------------------------------------------------------
+    def vectors(self):
+        """The project's vector layers (:class:`topolux.digitize.VectorStore`), in the project's coordinates."""
+        from topolux.digitize import VectorStore
+
+        path = self.config.workdir / "vectors" / "layers.json"
+        cached = getattr(self, "_vectors", None)  # one store per project, read again if the file changed
+        if cached is not None and cached.path == path and cached.stamp == cached.file_stamp():
+            return cached
+        crs = None
+        try:
+            crs = self._measure_frame()[1]
+        except RuntimeError:
+            pass
+        self._vectors = VectorStore(path, crs)
+        return self._vectors
+
+    def _vector_frame(self, store=None):
+        from types import SimpleNamespace
+
+        try:
+            crs = self._measure_frame()[1]
+        except RuntimeError:
+            crs = (store or self.vectors()).crs
+        return SimpleNamespace(crs=crs, offset=(0.0, 0.0, 0.0))
+
+    def add_vector(self, layer: str, coords, props: dict | None = None, *, height: str | None = None,
+                   step: float | None = None):
+        """Add a point, line or polygon to a layer of the project; returns the new feature.
+
+        ``coords`` are the vertices as ``(x, y)`` or ``(x, y, z)`` (a polygon
+        with holes: a list of rings). With ``height`` ``"dsm"`` or ``"dtm"``
+        the heights come from that model; lines and rings first get a vertex
+        every ``step`` metres when ``step`` is given, so they follow the ground.
+        """
+        store = self.vectors()
+        parts = coords
+        if height:
+            from topolux.digitize import drape
+
+            surf = self.surfaces().get(str(height).upper())
+            if surf is None:
+                raise RuntimeError(f"the project has no {str(height).upper()} yet")
+            geom = store.layer(layer).geometry
+            first = coords[0] if len(coords) else None
+            rings = geom == "Polygon" and first is not None and len(first) and hasattr(first[0], "__len__")
+            parts = drape(list(coords) if rings else [coords], surf, step if geom != "Point" else None)
+        return store.add_feature(layer, parts, props)
+
+    def import_vectors(self, path: str | Path, name: str | None = None) -> list[str]:
+        """Add the features of a GeoPackage, GeoJSON, KML/KMZ, DXF or shapefile as layers; returns their names.
+
+        Files with a coordinate system are converted to the project's; DXF
+        files are taken to be in it.
+        """
+        store = self.vectors()
+        return store.import_file(self.config.resolve(Path(path)), self._vector_frame(store), name)
+
+    def export_vectors(self, path: str | Path, layers=None):
+        """Write layers (all, or the names in ``layers``) to .gpkg, .dxf, .geojson or .shp."""
+        return self.vectors().export(Path(path), list(layers) if layers else None)
+
+    def index_rasters(self) -> dict[str, Path]:
+        """GeoTIFFs that statistics can be taken from, by name.
+
+        The index maps of a multispectral project (``ndvi``, ``ndre`` ...),
+        ``reflectance`` (one band per spectral band), ``temperature``,
+        ``dsm`` and ``dtm``.
+        """
+        outs = self.outputs()
+        found = {}
+        refl = outs.get("reflectance")
+        if refl is not None:
+            for p in sorted(Path(refl).parent.glob("*.tif")):
+                if p.name != Path(refl).name:
+                    found[p.stem.lower()] = p
+            found["reflectance"] = Path(refl)
+        for key in ("temperature", "dsm", "dtm"):
+            if outs.get(key) is not None and str(outs[key]).lower().endswith((".tif", ".tiff")):
+                found[key] = outs[key]
+        return found
+
+    def _raster(self, raster) -> Path:
+        rasters = self.index_rasters()
+        if str(raster).lower() in rasters:
+            return rasters[str(raster).lower()]
+        p = self.config.resolve(Path(raster))
+        if not p.exists():
+            raise FileNotFoundError(f"no raster {raster!r} (the project has: {', '.join(rasters) or 'none yet'})")
+        return p
+
+    def _polygons(self, source, store):
+        """(features, layer or None) of a project polygon layer or of a vector file."""
+        if str(source).lower() in {n.lower() for n in store.names()}:
+            lay = store.layer(source)
+            if lay.geometry != "Polygon":
+                raise ValueError(f"layer {lay.name!r} has no polygons")
+            return lay.to_layer(store.crs).features, lay
+        from topolux.vector.read import read_polygons, to_stored
+
+        feats, crs = read_polygons(self.config.resolve(Path(source)))
+        return to_stored(feats, crs, self._vector_frame(store)), None
+
+    def vector_stats(self, layer, raster: str | Path = "ndvi", *, band: int = 1, ids=None,
+                     save: bool = False) -> list[dict]:
+        """Statistics of a raster inside each polygon of a layer (or of a vector file).
+
+        ``raster`` is an index name (``ndvi``, ``ndre`` ..., see
+        :meth:`index_rasters`) or a GeoTIFF; ``band`` counts from 1. With
+        ``save`` (project layers only) the mean, minimum, maximum and
+        standard deviation become the fields ``<raster>_mean`` and so on.
+        Returns one dict per polygon: ``id`` (a layer) or ``name`` (a file)
+        and the figures of :func:`topolux.digitize.zonal_stats`.
+        """
+        from topolux.digitize import zonal_stats
+
+        path = self._raster(raster)
+        store = self.vectors()
+        feats, lay = self._polygons(layer, store)
+        if lay is not None:
+            feats = [f for f in feats if ids is None or f.props["fid"] in ids]
+            keys = [f.props["fid"] for f in feats]
+        elif save:
+            raise ValueError("save works on the project's own layers; import the file first")
+        else:
+            keys = [str(f.props.get("name") or f.props.get("Name") or i) for i, f in enumerate(feats, 1)]
+        stats = zonal_stats(path, feats, band - 1)
+        out = [{("id" if lay is not None else "name"): k, **s} for k, s in zip(keys, stats)]
+        if save:
+            tag = Path(str(raster)).stem.lower().replace(" ", "_") + (f"_b{band}" if band != 1 else "")
+            names = [f"{tag}_{m}" for m in ("mean", "min", "max", "std")]
+            values = {k: {n: s.get(n.rsplit("_", 1)[1]) for n in names} for k, s in zip(keys, stats)}
+            store.set_values(lay.name, values, dict.fromkeys(names, "REAL"))
+        return out
+
+    def prescription_map(self, fields, raster: str | Path = "ndvi", *, cell: float = 10.0, zones: int = 3,
+                         method: str = "quantile", rates=None, band: int = 1, out: str | Path | None = None,
+                         layer: str | None = None, min_cover: float = 0.5) -> dict:
+        """A grid application (prescription) map over field polygons from an index map.
+
+        ``fields`` is a polygon layer of the project or a vector file. The
+        fields are cut into ``cell`` metre squares, each square's mean index
+        is put into one of ``zones`` classes (``quantile``: equal numbers of
+        squares, ``equal``: equal index ranges; zone 1 is the lowest index)
+        and ``rates`` (one per zone, lowest index zone first, e.g. kg/ha)
+        become each square's ``rate``. ``out`` writes the map to .shp (what
+        most spreader and sprayer terminals read), .gpkg, .geojson or .dxf;
+        ``layer`` also keeps it as a project layer. Returns ``features``,
+        ``breaks`` (the class limits), ``zones`` (per zone: squares, area,
+        mean index, rate and ``amount`` = rate x hectares) and ``path`` /
+        ``layer`` when written.
+        """
+        import numpy as np
+
+        from topolux.digitize import prescription
+        from topolux.vector.model import Layer
+
+        store = self.vectors()
+        feats, lay = self._polygons(fields, store)
+        if lay is not None:
+            for f in feats:
+                f.props["name"] = f.props.get("name") or f"{lay.name} {f.props['fid']}"
+        squares, breaks = prescription(self._raster(raster), feats, cell=cell, zones=zones, method=method,
+                                       rates=rates, band=band - 1, min_cover=min_cover)
+        summary = []
+        for z in range(1, zones + 1):
+            sq = [f for f in squares if f.props["zone"] == z]
+            area = float(sum(f.props["area_m2"] for f in sq))
+            rate = float(rates[z - 1]) if rates is not None else None
+            summary.append({"zone": z, "squares": len(sq), "area_m2": area,
+                            "index_mean": float(np.mean([f.props["index_mean"] for f in sq])) if sq else None,
+                            "rate": rate, "amount": rate * area / 10000.0 if rate is not None else None})
+        result = {"features": squares, "breaks": [float(b) for b in breaks], "zones": summary}
+        types = {"field": "TEXT", "zone": "INTEGER", "index_mean": "REAL", "rate": "REAL", "area_m2": "REAL"}
+        if out is not None:
+            from topolux.vector import write_dxf, write_geojson, write_gpkg
+            from topolux.vector.shapefile import write_shapefile
+
+            out = Path(out)
+            lay_out = Layer(layer or out.stem, squares, store.crs, types)
+            suffix = out.suffix.lower()
+            if suffix == ".gpkg":
+                result["path"] = write_gpkg(out, [lay_out])
+            elif suffix == ".shp":
+                result["path"] = write_shapefile(out, lay_out)
+            elif suffix in (".geojson", ".json"):
+                result["path"] = write_geojson(out, lay_out)
+            elif suffix == ".dxf":
+                from topolux.digitize import zone_color
+
+                colors = {f"zone_{z}": zone_color(z, zones) for z in range(1, zones + 1)}
+                result["path"] = write_dxf(out, [lay_out], layer_of=lambda f: f"zone_{f.props['zone']}",
+                                           colors=colors)
+            else:
+                raise ValueError(f"{out.name}: use .shp, .gpkg, .geojson or .dxf")
+        if layer:
+            name = store.unique_name(layer)
+            store.add_layer(name, "Polygon", fields=types, save=False)
+            for f in squares:
+                store.add_feature(name, f.parts, f.props, save=False)
+            store.save()
+            result["layer"] = name
+        return result
+
     def _measure_frame(self):
         """(frame offset, CRS) of the reconstruction, cached while the oriented model is unchanged."""
         oriented = self.outputs().get("oriented")

@@ -97,13 +97,21 @@ def _write_layer(con, layer: Layer, srs_id: int, used: set) -> None:
         for k, v in f.props.items():
             if k not in fields:
                 fields[k] = "INTEGER" if isinstance(v, (bool, int)) else "REAL" if isinstance(v, float) else "TEXT"
+    fid = next((k for k in fields if k.lower() == "fid"), None)  # a feature id becomes the table's key
+    if fid is not None:
+        ids = [f.props.get(fid) for f in layer.features]
+        if any(not isinstance(i, int) for i in ids) or len(set(ids)) != len(ids):
+            fid = None
+        fields = {k: t for k, t in fields.items() if k.lower() != "fid"}
     cols = [_table_name(k) for k in fields]
     defs = "".join(f', "{c}" {t}' for c, t in zip(cols, fields.values(), strict=True))
     con.execute(f'CREATE TABLE "{table}" (fid INTEGER PRIMARY KEY AUTOINCREMENT, geom {geom_type}{defs})')
-    marks = ",".join("?" * (len(cols) + 1))
-    names = ",".join(f'"{c}"' for c in ["geom", *cols])
+    head = ["fid"] if fid is not None else []
+    marks = ",".join("?" * (len(cols) + 1 + len(head)))
+    names = ",".join(f'"{c}"' for c in [*head, "geom", *cols])
     con.executemany(f'INSERT INTO "{table}" ({names}) VALUES ({marks})',
-                    ([gpkg_blob(f, srs_id, z), *(f.props.get(k) for k in fields)] for f in layer.features))
+                    ([*([f.props[fid]] if fid is not None else []), gpkg_blob(f, srs_id, z),
+                      *(f.props.get(k) for k in fields)] for f in layer.features))
     if layer.features:
         b = [f.bounds() for f in layer.features]
         ext = (min(v[0] for v in b), min(v[1] for v in b), max(v[2] for v in b), max(v[3] for v in b))

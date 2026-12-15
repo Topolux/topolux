@@ -169,29 +169,62 @@ def read_dxf(path: str | Path) -> list[Layer]:
     return [layer]
 
 
+def _nearest_aci(rgb) -> int:
+    """The standard AutoCAD colour index nearest to ``rgb`` (1 to 255)."""
+    from ezdxf.colors import DXF_DEFAULT_COLORS, int2rgb
+
+    pal = np.array([int2rgb(c) for c in DXF_DEFAULT_COLORS[1:256]], float)
+    return int(np.argmin(((pal - np.asarray(rgb, float)) ** 2).sum(1))) + 1
+
+
 def _poly_feature(pts: np.ndarray, closed: bool, props: dict) -> list[Feature]:
     if len(pts) >= 3 and (closed or np.allclose(pts[0, :2], pts[-1, :2], rtol=0.0, atol=1e-9)):
         return [Feature("Polygon", [close_ring(pts)], props)]
     return [Feature("LineString", [pts], props)] if len(pts) >= 2 else []
 
 
-def write_dxf(path: str | Path, layers: list[Layer] | Layer, layer_of=None) -> Path:
+def _hex_rgb(color: str) -> tuple[int, int, int]:
+    c = color.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def write_dxf(path: str | Path, layers: list[Layer] | Layer, layer_of=None, colors: dict | None = None,
+              color_of=None) -> Path:
     """Write features as DXF R2013 entities.
 
     ``layer_of(feature)`` names the DXF layer of a feature (default: the layer's name).
+    ``colors`` maps DXF layer names to ``#rrggbb`` colours (true colour and the
+    nearest of the 255 standard colours, for old programs); ``color_of(feature)``
+    gives a feature its own colour.
     Lines at one height become LWPOLYLINEs with that elevation, others 3D polylines.
     """
     ezdxf = _ezdxf()
+    from ezdxf import colors as dxf_colors
+
     layers = [layers] if isinstance(layers, Layer) else list(layers)
     doc = ezdxf.new("R2013")
     doc.units = 6  # metres
     msp = doc.modelspace()
+
+    def add_layer(name):
+        lay = doc.layers.add(name)
+        col = (colors or {}).get(name)
+        if col:
+            rgb = _hex_rgb(col)
+            lay.color = _nearest_aci(rgb)
+            lay.rgb = rgb
+
     for layer in layers:
+        if layer_of is None and layer.name not in doc.layers:  # kept even when empty
+            add_layer(layer.name)
         for f in layer.features:
             name = layer_of(f) if layer_of else layer.name
             if name not in doc.layers:
-                doc.layers.add(name)
+                add_layer(name)
             attrs = {"layer": name}
+            fc = color_of(f) if color_of else None
+            if fc:
+                attrs["true_color"] = dxf_colors.rgb2int(_hex_rgb(fc))
             if f.kind == "Point":
                 p = f.parts[0][0]
                 msp.add_point(tuple(p) if len(p) == 3 else (p[0], p[1], 0.0), dxfattribs=attrs)

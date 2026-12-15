@@ -351,7 +351,7 @@ class MeasurePanel(QWidget):
         lay.addLayout(row)
         self.status = label("", "muted", wrap=True)
         lay.addWidget(self.status)
-        view.sketch_done.connect(self.measure_shape)
+        view.sketch_done.connect(self._sketched)
         self._options_visible()
         self._show(None)
 
@@ -392,6 +392,11 @@ class MeasurePanel(QWidget):
         if keep is not None and self.list.currentItem() is None:
             self._show(None)
         self.shapes_changed.emit()
+
+    def _sketched(self, kind: str, pts: list) -> None:
+        """A shape finished on the map: measure it when it came from this panel's tool."""
+        if getattr(self, "tool", None) == kind:
+            self.measure_shape(kind, pts)
 
     # -- tools --------------------------------------------------------------------------
     def set_tool(self, key: str | None) -> None:
