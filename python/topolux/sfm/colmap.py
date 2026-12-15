@@ -295,6 +295,43 @@ def video_labels(images: list[ImageRecord]) -> list[str]:
     return out
 
 
+def oblique_inputs(images: list[ImageRecord]):
+    """View direction (east, north, up; NaN when unknown), height above the take-off point and rig frame
+    of each photo, and whether the block holds oblique photos or a rig."""
+    from topolux.check.footprint import camera_axes
+    from topolux.sfm.pairs import OBLIQUE_DEG
+
+    n = len(images)
+    view = np.full((n, 3), np.nan)
+    height = np.full(n, np.nan)
+    frame = np.full(n, -1)
+    for k, im in enumerate(images):
+        if im.gimbal is not None and all(v is not None for v in im.gimbal[:2]):
+            yaw, pitch, roll = im.gimbal
+            view[k] = camera_axes(yaw, pitch, roll or 0.0)[:, 2]
+        h = im.meta.get("relative_alt")
+        if h is not None:
+            height[k] = float(h)
+        if im.meta.get("rig_frame") is not None:
+            frame[k] = int(im.meta["rig_frame"])
+    if np.isfinite(height).any():
+        height[~np.isfinite(height)] = np.nanmedian(height)
+    tilt = np.degrees(np.arccos(np.clip(-view[:, 2], -1.0, 1.0)))
+    oblique = bool(np.any(np.nan_to_num(tilt) > OBLIQUE_DEG) or np.any(frame >= 0))
+    return view, height, frame, oblique
+
+
+def _spatial(ordered: list[ImageRecord], enu: np.ndarray, cfg: SfmSection, sel: np.ndarray | None = None):
+    """Spatial pairs, by the ground each photo sees when the block holds oblique photos or a rig."""
+    from topolux.sfm.pairs import oblique_pairs
+
+    imgs = ordered if sel is None else [ordered[k] for k in sel]
+    view, height, frame, oblique = oblique_inputs(imgs)
+    if not oblique:
+        return spatial_pairs(enu, cfg.neighbors, cfg.max_pair_distance_m), False
+    return oblique_pairs(enu, view, height, cfg.neighbors, frame if (frame >= 0).any() else None), True
+
+
 def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, threads: int = 1):
     """Image pairs to match and the pairing actually used."""
     n = len(ordered)
@@ -311,7 +348,8 @@ def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, t
             pairing = "exhaustive" if n <= EXHAUSTIVE_MAX else "auto"
             log.warning("not every image has a position for spatial pairing; using %s matching", pairing)
         else:
-            return spatial_pairs(enu, cfg.neighbors, cfg.max_pair_distance_m), "spatial"
+            pairs, obl = _spatial(ordered, enu, cfg)
+            return pairs, "spatial-oblique" if obl else "spatial"
     if pairing == "exhaustive":
         return exhaustive_pairs(n), "exhaustive"
     if pairing == "sequential":
@@ -328,7 +366,7 @@ def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, t
     with_prior = [k for k, im in enumerate(ordered) if im.prior is not None and max(im.prior.sigma[:2]) <= 1.0]
     if len(with_prior) > 2:
         enu = _prior_enu([ordered[k] for k in with_prior])
-        sp = spatial_pairs(enu, cfg.neighbors, cfg.max_pair_distance_m)
+        sp, _ = _spatial(ordered, enu, cfg, np.asarray(with_prior))
         parts.append(np.asarray(with_prior)[sp])
     return merge_pairs(*parts), "auto"
 

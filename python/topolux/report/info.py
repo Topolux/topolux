@@ -295,6 +295,23 @@ def processing_parameters(cfg, metrics: dict, acc: dict) -> list[dict]:
                  ("Readout time (ms)", a.readout_ms)]
     group("Georeferencing and bundle adjustment", rows)
 
+    rig, rplan = acc.get("rig") or {}, (m.get("import") or {}).get("rig") or {}
+    if rig.get("enabled") or rplan.get("active") or cfg.rig.preset or cfg.rig.mode == "on":
+        rows = [("Rig", cfg.rig.mode), ("Preset", cfg.rig.preset or None)]
+        if rig.get("enabled"):
+            rows += [("Cameras", len(rig.get("sensors", [])) + 1),
+                     ("Frames (photos of one moment)", rig.get("frames")),
+                     ("Photos of one moment by", rplan.get("frames_by") or cfg.rig.frames_by),
+                     ("Reference camera", rig.get("reference")),
+                     ("Rig constants", rig.get("constants")),
+                     ("Photos tied to the rig", rig.get("photos_tied")),
+                     ("Photos with their own pose", rig.get("photos_own_pose")),
+                     ("Rotation sigma prior (deg)", cfg.rig.rotation_sigma_deg),
+                     ("Offset sigma prior (m)", cfg.rig.offset_sigma_m)]
+        else:
+            rows.append(("Used", rplan.get("reason") or "no"))
+        group("Camera rig", rows)
+
     d, dm = cfg.dense, m.get("dense", {})
     if d.enabled:
         group("Dense matching", [
@@ -303,6 +320,8 @@ def processing_parameters(cfg, metrics: dict, acc: dict) -> list[dict]:
             ("Preset", dm.get("preset") or d.preset),
             ("Image size (px)", dm.get("image_size")),
             ("Wanted point spacing (m)", d.resolution),
+            ("Nadir / oblique photos", f"{dm['nadir_images']} / {dm['oblique_images']}"
+             if "nadir_images" in dm else None),
             ("Stereo pairs", dm.get("pairs")),
             ("Depth maps", dm.get("depth_maps")),
             ("Points", dm.get("points")),

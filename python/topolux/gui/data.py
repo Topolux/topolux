@@ -98,7 +98,7 @@ def control_points(workdir: Path) -> list[dict]:
     except (OSError, ValueError):
         return []
     return [{"name": q["name"], "xyz": q["xyz"], "role": q.get("role", "gcp"), "crs": d.get("crs")}
-            for q in d.get("points", [])]
+            for q in d.get("points", []) if q.get("role") != "mtp" and None not in q["xyz"]]
 
 
 @dataclass

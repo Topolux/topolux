@@ -22,7 +22,7 @@ yourself wins.
 |---------|----------------|---------------------|
 | `[sfm] pairing` | `spatial` (camera positions) | `auto`: all pairs up to 300 images, otherwise similar-looking images plus neighbouring video frames |
 | `[video] scan` | `false` | `true`: videos in the image folder are used |
-| `[mesh] backend` | `dsm` (2.5D) | `poisson`: full 3D surface of the dense cloud |
+| `[mesh] backend` | `auto` (2.5D for nadir flights) | `poisson`: full 3D surface of the dense cloud |
 | `[dsm]`, `[dtm]`, `[ortho]`, `[classify]` | on | off |
 | `[georef] positions` | `auto` | `auto` (see [GPS](#gps)) |
 

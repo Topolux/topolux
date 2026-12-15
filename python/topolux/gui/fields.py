@@ -21,10 +21,20 @@ from topolux.core.config import Config
 PLUGIN_FIELDS = {
     ("sfm", "backend"): ("SFM_BACKENDS", ()),
     ("dense", "backend"): ("DENSE_BACKENDS", ("auto",)),
-    ("mesh", "backend"): ("MESH_BACKENDS", ()),
+    ("mesh", "backend"): ("MESH_BACKENDS", ("auto",)),
     ("gnss", "solver"): ("GNSS_SOLVERS", ()),
     ("splat", "backend"): ("SPLAT_BACKENDS", ()),
 }
+# text fields offered as an editable list of known values
+NAMED_CHOICES = {("rig", "preset"): "rig_presets"}
+
+
+def _rig_presets() -> list[str]:
+    from topolux.core.rig import PRESETS
+
+    return ["", *PRESETS]
+
+
 # path fields that name a folder (others name a file)
 FOLDER_FIELDS = {("project", "images"), ("project", "workdir")}
 # shown first, under "Basic"; everything else goes under its own section
@@ -52,6 +62,7 @@ SECTION_TITLES = {
     "dense": "Dense matching", "dsm": "Surface model (DSM)", "dtm": "Terrain model (DTM)",
     "contours": "Contour lines", "check": "Photo check",
     "ortho": "Orthomosaic", "mesh": "Mesh", "report": "Report", "compute": "Compute",
+    "rig": "Camera rig (oblique heads)",
 }
 ABBREVIATIONS = {"crs": "CRS", "obs": "observations", "gnss": "GNSS",
                  "gcp": "GCP", "gpu": "GPU", "dsm": "DSM", "dtm": "DTM", "m": "(m)", "px": "(px)",
@@ -62,6 +73,11 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
           ("check", "flight_height"): "Flight height (m, 0 = from the photos)",
           ("adjust", "rolling_shutter"): "Rolling shutter correction",
           ("adjust", "readout_ms"): "Readout time (ms, empty = camera table)",
+          ("rig", "mode"): "Camera rig", ("rig", "preset"): "Rig preset",
+          ("rig", "frames_by"): "Photos of one moment by", ("rig", "time_tolerance_s"): "Time tolerance (s)",
+          ("rig", "reference"): "Reference camera", ("rig", "constants"): "Rig constants",
+          ("rig", "rotation_sigma_deg"): "Rotation sigma (deg)", ("rig", "offset_sigma_m"): "Offset sigma (m)",
+          ("rig", "sensors"): "Cameras of the rig",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
 
 
@@ -142,7 +158,7 @@ def field_specs(cfg_cls=Config) -> dict[str, list[FieldSpec]]:
             if ff.default_factory is not None:
                 default = ff.default_factory()
             spec = FieldSpec(sec, name, "other", optional, (), default, helps.get(name, ""))
-            if (sec, name) in PLUGIN_FIELDS:
+            if (sec, name) in PLUGIN_FIELDS or (sec, name) in NAMED_CHOICES:
                 spec.kind = "plugin"
             elif typing.get_origin(tp) is Literal:
                 spec.kind, spec.choices = "choice", tuple(str(a) for a in typing.get_args(tp))
@@ -174,6 +190,8 @@ def plugin_choices(spec: FieldSpec) -> list[str]:
 
     if spec.kind != "plugin":
         return list(spec.choices)
+    if (spec.section, spec.name) in NAMED_CHOICES:
+        return _rig_presets()
     reg_name, extra = PLUGIN_FIELDS[(spec.section, spec.name)]
     if reg_name == "MESH_BACKENDS":
         import topolux.mesh.engines  # noqa: F401  (registers the built-in engines)

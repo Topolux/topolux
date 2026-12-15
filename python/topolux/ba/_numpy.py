@@ -30,15 +30,28 @@ def _rodrigues(w: np.ndarray) -> np.ndarray:
     return np.eye(3) + a[:, None, None] * K + b[:, None, None] * (K @ K)
 
 
-def _project(R, t, f, k456, X, w, dt, motion=None, s=None):
+def _rot_log(R: np.ndarray) -> np.ndarray:
+    """Rotation vectors of (n, 3, 3) rotations (inverse of :func:`_rodrigues`)."""
+    c = np.clip(0.5 * (np.trace(R, axis1=1, axis2=2) - 1.0), -1.0, 1.0)
+    th = np.arccos(c)
+    v = np.stack([R[:, 2, 1] - R[:, 1, 2], R[:, 0, 2] - R[:, 2, 0], R[:, 1, 0] - R[:, 0, 1]], axis=1)
+    k = np.where(th < 1e-8, 0.5, th / (2 * np.sin(np.where(th < 1e-8, 1.0, th))))
+    return k[:, None] * v
+
+
+def _project(R, t, f, k456, X, w, dt, motion=None, s=None, Rs=None, ts=None, ws=None, dts=None):
     """Vectorized projection; all inputs have a leading observation axis.
 
-    ``motion`` (angular velocity, then velocity, both in the camera frame) and
-    the row time ``s`` give the rolling shutter model
-    x = (I + s [omega]x) (R X + t - s v).
+    ``Rs``, ``ts`` (with the increments ``ws``, ``dts``) move the frame
+    coordinates into a rig sensor: x = R_s (R X + t) + t_s. ``motion``
+    (angular velocity, then velocity, both in the camera frame) and the row
+    time ``s`` give the rolling shutter model x = (I + s [omega]x) (x0 - s v).
     """
     y = np.einsum("nij,nj->ni", R, X)
     xc = y + np.cross(w, y) + t + dt
+    if Rs is not None:
+        y = np.einsum("nij,nj->ni", Rs, xc)
+        xc = y + np.cross(ws, y) + ts + dts
     if motion is not None:
         z = xc - s[:, None] * motion[:, 3:]
         xc = z + np.cross(s[:, None] * motion[:, :3], z)
@@ -74,26 +87,52 @@ class _Solver:
         self.p, self.o = p, o
         self.N, self.C, self.P, self.M = p.sizes
         self.pd = pd = p.pose_dim
+        self.sd = sd = p.sensor_dim
+        self.NS = p.n_sensor_blocks
         self.rs = bool(np.any(p.obs_time != 0)) or pd == 12
-        self.n_red = pd * self.N + 9 * self.C
+        self.n_red = pd * self.N + 9 * self.C + sd * self.NS
         if self.n_red > _MAX_REDUCED:
             raise ValueError(f"the NumPy bundle adjustment is limited to {_MAX_REDUCED} camera parameters; "
                              "install the compiled core for larger problems")
-        cam = p.pose_cam[p.obs_pose]
-        # reduced column index of the 15 camera-side parameters of each observation
-        self.cols = np.concatenate([pd * p.obs_pose[:, None] + np.arange(pd),
-                                    pd * self.N + 9 * cam[:, None] + np.arange(9)], axis=1)
+        cam = p.obs_cam()
+        sn = p.obs_sensor
+        self.rig = len(p.sensor_R) > 0
+        self.sensor = sn
+        has = sn >= 0
+        # reduced column index of the camera-side parameters of each observation;
+        # observations of the reference camera point their sensor columns at a
+        # spare row (index n_red) that is dropped
+        cols = [pd * p.obs_pose[:, None] + np.arange(pd), pd * self.N + 9 * cam[:, None] + np.arange(9)]
+        if sd:
+            so = pd * self.N + 9 * self.C
+            cols.append(np.where(has[:, None], so + sd * np.maximum(sn, 0)[:, None] + np.arange(sd), self.n_red))
+        self.cols = np.concatenate(cols, axis=1)
         pose_free = p.pose_free[p.obs_pose]
         if pd == 12:
             pose_free = np.concatenate([pose_free, p.motion_free[p.obs_pose]], axis=1)
-        self.free = np.concatenate([pose_free, p.intr_free[cam],
-                                    np.repeat(p.point_free[p.obs_point, None], 3, axis=1)], axis=1).astype(bool)
+        parts = [pose_free, p.intr_free[cam]]
+        if sd:
+            parts.append(np.where(has[:, None], p.sensor_free[np.maximum(sn, 0)], 0))
+        parts.append(np.repeat(p.point_free[p.obs_point, None], 3, axis=1))
+        self.free = np.concatenate(parts, axis=1).astype(bool)
         self.cam = cam
-        self.K = pd + 12  # derivative columns per observation: pose (and motion), intrinsics, point
+        self.K = pd + 9 + sd + 3  # derivative columns per observation: pose (and motion), intrinsics, sensor, point
 
     # -- evaluation -------------------------------------------------------
-    def _obs_eval(self, R, t, intr, X, motion, delta=None):
-        p, pd = self.p, self.pd
+    def _sensor_arrays(self, sR, st):
+        """Per-observation sensor rotation and offset (identity for the reference camera)."""
+        if not self.rig:
+            return None, None
+        has = self.sensor >= 0
+        s = np.maximum(self.sensor, 0)
+        Rs = np.where(has[:, None, None], sR[s], np.eye(3))
+        ts = np.where(has[:, None], st[s], 0.0)
+        return Rs, ts
+
+    def _obs_eval(self, R, t, intr, X, motion, delta=None, sR=None, st=None):
+        p, pd, sd = self.p, self.pd, self.sd
+        sR = p.sensor_R if sR is None else sR
+        st = p.sensor_t if st is None else st
         Ri, ti = R[p.obs_pose], t[p.obs_pose]
         f = intr[self.cam, :9]
         k456 = intr[self.cam, 9:12]
@@ -101,17 +140,33 @@ class _Solver:
         mo = motion[p.obs_pose] if self.rs else None
         w = np.zeros((self.M, 3))
         dt = np.zeros((self.M, 3))
+        ws = np.zeros((self.M, 3))
+        dts = np.zeros((self.M, 3))
         if delta is not None:
-            w, dt, f, Xj = delta[:, :3], delta[:, 3:6], f + delta[:, pd:pd + 9], Xj + delta[:, pd + 9:pd + 12]
+            w, dt, f = delta[:, :3], delta[:, 3:6], f + delta[:, pd:pd + 9]
+            Xj = Xj + delta[:, pd + 9 + sd:pd + 12 + sd]
             if pd == 12:
                 mo = mo + delta[:, 6:12]
-        uv, ok = _project(Ri, ti, f, k456, Xj, w, dt, mo, p.obs_time)
+            if sd:
+                ws, dts = delta[:, pd + 9:pd + 12], delta[:, pd + 12:pd + 15]
+        Rs, ts = self._sensor_arrays(sR, st)
+        uv, ok = _project(Ri, ti, f, k456, Xj, w, dt, mo, p.obs_time, Rs, ts, ws, dts)
         r = (uv - p.obs_uv) / p.obs_sigma[:, None]
         return r, ok
 
-    def cost(self, R, t, intr, X, motion) -> float:
+    def _sensor_prior(self, sR, st):
+        """Residuals of the sensor priors (rotation vector of R_s R0^T, offset change) over their sigmas."""
         p = self.p
-        r, ok = self._obs_eval(R, t, intr, X, motion)
+        rot = _rot_log(sR @ np.transpose(p.sensor_prior_R, (0, 2, 1))) if len(sR) else np.zeros((0, 3))
+        r = np.concatenate([rot, st - p.sensor_prior_t], axis=1) / p.sensor_sigma
+        use = np.isfinite(r) & p.sensor_free.astype(bool) & (p.sensor_sigma > 0)
+        return np.where(use, r, 0.0), use
+
+    def cost(self, R, t, intr, X, motion, sR=None, st=None) -> float:
+        p = self.p
+        sR = p.sensor_R if sR is None else sR
+        st = p.sensor_t if st is None else st
+        r, ok = self._obs_eval(R, t, intr, X, motion, sR=sR, st=st)
         rho, _ = _huber(np.sum(r * r, axis=1), self.o.huber)
         c = 0.5 * np.sum(rho[ok])
         C = -np.einsum("nji,nj->ni", R, t - p.lever_arm)
@@ -122,13 +177,17 @@ class _Solver:
         if self.pd == 12:
             rm = (motion - p.motion_prior) / p.motion_sigma
             c += 0.5 * np.nansum(np.where(p.motion_free.astype(bool), rm * rm, 0.0))
+        if self.sd:
+            rs, _ = self._sensor_prior(sR, st)
+            c += 0.5 * np.sum(rs * rs)
         return float(c)
 
     def _jacobian(self):
         p = self.p
         K, pd = self.K, self.pd
         base = np.zeros((self.M, K))
-        vals = np.concatenate([np.zeros((self.M, pd)), p.intr[self.cam, :9], p.X[p.obs_point]], axis=1)
+        vals = np.concatenate([np.zeros((self.M, pd)), p.intr[self.cam, :9], np.zeros((self.M, self.sd)),
+                               p.X[p.obs_point]], axis=1)
         h = 1e-6 * np.maximum(1.0, np.abs(vals))
         h[:, 6:pd] = 1e-4  # motion: the residual is nearly linear in it and its effect is small
         r0, ok = self._obs_eval(p.R, p.t, p.intr, p.X, p.motion)
@@ -179,13 +238,20 @@ class _Solver:
         p = self.p
         r, J = self._jacobian()
         L = _Lin()
-        n, pd = self.n_red, self.pd
-        Jc, Jx = J[:, :, :pd + 9], J[:, :, pd + 9:]
-        U = np.zeros((n, n))
+        n, pd, sd = self.n_red, self.pd, self.sd
+        Jc, Jx = J[:, :, :pd + 9 + sd], J[:, :, pd + 9 + sd:]
+        U = np.zeros((n + 1, n + 1))  # the last row takes the unused sensor columns
         Ublk = np.einsum("mki,mkj->mij", Jc, Jc)
         np.add.at(U, (self.cols[:, :, None], self.cols[:, None, :]), Ublk)
-        gc = np.zeros(n)
+        gc = np.zeros(n + 1)
         np.add.at(gc, self.cols, np.einsum("mki,mk->mi", Jc, r))
+        U, gc = U[:n, :n].copy(), gc[:n].copy()
+        if sd:  # sensor priors (identity Jacobian of the rotation vector)
+            rs, use = self._sensor_prior(p.sensor_R, p.sensor_t)
+            sg = np.where(use, p.sensor_sigma, 1.0)
+            idx = (pd * self.N + 9 * self.C + sd * np.arange(self.NS)[:, None] + np.arange(sd)).ravel()
+            U[idx, idx] += np.where(use, 1.0 / sg**2, 0.0).ravel()
+            gc[idx] += np.where(use, rs / sg, 0.0).ravel()
         rc, Jp = self._center_prior_terms()
         pc = pd * np.arange(self.N)[:, None] + np.arange(pd)
         np.add.at(U, (pc[:, :, None], pc[:, None, :]), np.einsum("nki,nkj->nij", Jp, Jp))
@@ -207,7 +273,7 @@ class _Solver:
         V[:, [0, 1, 2], [0, 1, 2]] += inv2
         gx += np.where(use, (p.X - np.where(use, p.point_prior, 0.0)) * inv2, 0.0)
         L.U, L.gc, L.V, L.gx = U, gc, V, gx
-        L.W = np.einsum("mki,mkj->mij", Jc, Jx)  # (M, pd + 9, 3)
+        L.W = np.einsum("mki,mkj->mij", Jc, Jx)  # (M, pd + 9 + sd, 3)
         L.diag = np.diag(U).copy()
         L.Dx = np.where(p.point_free[:, None].astype(bool), np.clip(np.diagonal(V, axis1=1, axis2=2),
                                                                      _MIN_DIAG, _MAX_DIAG), 0.0)
@@ -231,7 +297,7 @@ class _Solver:
         dc = np.linalg.solve(Lc.T, np.linalg.solve(Lc, rhs))
         # back substitution
         rx = -L.gx.copy()
-        np.add.at(rx, p.obs_point, -np.einsum("mij,mi->mj", L.W, dc[self.cols]))
+        np.add.at(rx, p.obs_point, -np.einsum("mij,mi->mj", L.W, np.r_[dc, 0.0][self.cols]))
         dx = np.einsum("pij,pj->pi", Vi, rx)
         dx[~free_pt] = 0
         Dc = np.where(on, np.clip(d, _MIN_DIAG, _MAX_DIAG), 0.0)
@@ -256,8 +322,10 @@ class _Solver:
             return None
         Vi[~free_pt] = 0.0
         T = np.einsum("mij,mjk->mik", L.W, Vi[p.obs_point])  # W V^-1 per observation
-        S = L.U.copy()
-        rhs = -L.gc.copy()
+        n = self.n_red
+        S = np.zeros((n + 1, n + 1))
+        S[:n, :n] = L.U
+        rhs = np.r_[-L.gc, 0.0]
         np.add.at(rhs, self.cols, np.einsum("mij,mj->mi", T, L.gx[p.obs_point]))
         # pairs of observations of the same point
         order = np.argsort(p.obs_point, kind="stable")
@@ -271,6 +339,7 @@ class _Solver:
             b = idx[:, None, :].repeat(ln, 1).reshape(-1)
             blk = np.einsum("pij,pkj->pik", T[a], L.W[b])
             np.add.at(S, (self.cols[a][:, :, None], self.cols[b][:, None, :]), -blk)
+        S, rhs = S[:n, :n].copy(), rhs[:n].copy()
         d = L.diag
         on = d > 0
         S[np.flatnonzero(on), np.flatnonzero(on)] += lam * np.clip(d[on], _MIN_DIAG, _MAX_DIAG)
@@ -288,8 +357,14 @@ class _Solver:
         t = p.t + pose[:, 3:6]
         motion = p.motion + pose[:, 6:12] if pd == 12 else p.motion
         intr = p.intr.copy()
-        intr[:, :9] += dc[pd * self.N:].reshape(self.C, 9)
-        return R, t, intr, p.X + dx, motion
+        o = pd * self.N
+        intr[:, :9] += dc[o:o + 9 * self.C].reshape(self.C, 9)
+        sR, st = p.sensor_R, p.sensor_t
+        if self.sd:
+            d = dc[o + 9 * self.C:].reshape(self.NS, 6)
+            sR = _rodrigues(d[:, :3]) @ p.sensor_R
+            st = p.sensor_t + d[:, 3:]
+        return R, t, intr, p.X + dx, motion, sR, st
 
     def run(self):
         p, o = self.p, self.o
@@ -317,16 +392,18 @@ class _Solver:
             dc, dx, pred = step
             norm = float(np.sqrt(np.sum(dc * dc) + np.sum(dx * dx)))
             rec["step_norm"] = norm
-            pn = float(np.sqrt(np.sum(p.t**2) + np.sum(p.intr[:, :9] ** 2) + np.sum(p.X**2)))
+            pn = float(np.sqrt(np.sum(p.t**2) + np.sum(p.intr[:, :9] ** 2) + np.sum(p.X**2)
+                               + (np.sum(p.sensor_t**2) if self.sd else 0.0)))
             if norm <= o.parameter_tolerance * (pn + o.parameter_tolerance):
                 s["trace"].append(rec)
                 s["termination"] = "parameter_tolerance"
                 break
-            R, t, intr, X, motion = self.apply(dc, dx)
-            new = self.cost(R, t, intr, X, motion)
+            R, t, intr, X, motion, sR, st = self.apply(dc, dx)
+            new = self.cost(R, t, intr, X, motion, sR, st)
             rho = (cost - new) / pred if pred > 0 else -1.0
             if np.isfinite(new) and rho > 0:
                 p.R[:], p.t[:], p.intr[:], p.X[:], p.motion[:] = R, t, intr, X, motion
+                p.sensor_R[:], p.sensor_t[:] = sR, st
                 rel = (cost - new) / max(cost, 1e-300)
                 cost = new
                 rec.update(cost=new, accepted=True)
@@ -353,10 +430,17 @@ class _Solver:
 
 
 def reprojection_errors(p: BundleProblem) -> np.ndarray:
-    cam = p.pose_cam[p.obs_pose]
+    cam = p.obs_cam()
     M = len(p.obs_pose)
+    z = np.zeros((M, 3))
+    Rs = ts = None
+    if len(p.sensor_R):
+        has = p.obs_sensor >= 0
+        s = np.maximum(p.obs_sensor, 0)
+        Rs = np.where(has[:, None, None], p.sensor_R[s], np.eye(3))
+        ts = np.where(has[:, None], p.sensor_t[s], 0.0)
     uv, ok = _project(p.R[p.obs_pose], p.t[p.obs_pose], p.intr[cam, :9], p.intr[cam, 9:12], p.X[p.obs_point],
-                      np.zeros((M, 3)), np.zeros((M, 3)), p.motion[p.obs_pose], p.obs_time)
+                      z, z, p.motion[p.obs_pose], p.obs_time, Rs, ts, z, z)
     e = np.linalg.norm(uv - p.obs_uv, axis=1)
     e[~ok] = np.nan
     return e

@@ -36,6 +36,17 @@ def _n(v, digits: int = 3) -> str:
 SPEED_SOURCES = {"photo": "the photo metadata", "positions": "the GNSS positions", "model": "the model"}
 
 
+def rig_summary(rig: dict) -> str:
+    """One paragraph on the camera rig of the bundle adjustment."""
+    text = (f"{rig.get('frames')} frames of {len(rig.get('sensors', [])) + 1} cameras fixed to each other"
+            + (f" ({rig['preset']})" if rig.get("preset") else "")
+            + f": {rig.get('photos_tied')} photos take their pose from the {rig.get('reference')} camera"
+            + " of their frame")
+    if rig.get("photos_own_pose"):
+        text += f", {rig['photos_own_pose']} photos outside the rig keep their own"
+    return text + f". Rig constants {rig.get('constants')}; rotations and offsets relative to the reference camera."
+
+
 def shutter_summary(rs: dict) -> str:
     """One paragraph on the rolling shutter correction of the bundle adjustment."""
     text = f"{rs.get('images', 0)} photos corrected"
@@ -228,6 +239,27 @@ def write_pdf(data: dict, path: Path) -> Path:
             story.append(table(rows, col_widths=[30 * mm, 24 * mm, width - 54 * mm]))
             if rs.get("enabled"):
                 story.append(P(shutter_summary(rs), small))
+        rig = g.get("rig") or {}
+        if rig.get("enabled"):
+            story.append(P("Camera rig", h3))
+            story.append(P(rig_summary(rig), small))
+            rows = [["Camera", "Photos", "Tilt (°)", "Omega, phi, kappa (°)", "Offset X, Y, Z (m)",
+                     "Sigma rot. (°)", "Sigma offset (m)"]]
+            for r in rig.get("sensors", []):
+                sg = r.get("sigma") or {}
+                rows.append([r.get("sensor", ""), _n(r.get("photos")), _n(r.get("angle_deg"), 2),
+                             ", ".join(_n(v, 3) for v in r.get("rotation_deg", [])),
+                             ", ".join(_n(v, 3) for v in r.get("offset_m", [])),
+                             ", ".join(_n(v, 3) for v in sg.get("rotation_deg") or []),
+                             ", ".join(_n(v, 3) for v in sg.get("offset_m") or [])])
+            cw = [18 * mm, 13 * mm, 14 * mm]
+            story.append(table(rows, col_widths=cw + [(width - sum(cw)) / 4] * 4))
+        if g.get("mtp_residuals"):
+            story.append(P("Manual tie points", h3))
+            rows = [["Point", "Photos", "Reprojection mean / max (px)", "X", "Y", "Z"]]
+            rows += [[r.get("name", ""), _n(r.get("views")), f"{_n(r.get('reproj_px'), 2)} / {_n(r.get('max_px'), 2)}",
+                      _n(r.get("x"), 3), _n(r.get("y"), 3), _n(r.get("z"), 3)] for r in g["mtp_residuals"]]
+            story.append(table(rows))
         if g.get("intrinsics"):
             story.append(P("Camera calibration", h3))
             hdr = ["Camera", ""] + list(INTR)

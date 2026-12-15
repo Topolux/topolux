@@ -54,6 +54,7 @@ class ControlStage(BaseStage):
         cs.save(path)
         roles = [p.role for p in cs.points.values()]
         ctx.metrics[self.name] = {"points": len(cs.points), "gcp": roles.count("gcp"), "cp": roles.count("cp"),
+                                  "mtp": roles.count("mtp"),
                                   "observations": len(cs.observations), "unknown_images": unknown[:20],
                                   "crs": cs.crs}
         return {"control": path}

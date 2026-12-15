@@ -73,6 +73,10 @@ def cmd_run(a) -> int:
         cfg.adjust.rolling_shutter = {"on": True, "off": False}.get(a.rolling_shutter, "auto")
     if a.readout_ms is not None:
         cfg.adjust.readout_ms = a.readout_ms
+    if a.rig is not None:
+        cfg.rig.mode = a.rig
+    if a.rig_preset is not None:
+        cfg.rig.preset = a.rig_preset
     force = a.force or ()
     times: dict[str, float] = {}
 
@@ -104,6 +108,16 @@ def cmd_shutter(a) -> int:
         kind = "rolling" if r.rolling else "global"
         ms = f"{r.readout_ms:g} ms" if r.readout_ms else "-"
         print(f"{r.model:22s} {kind:8s} {ms:>7s}  {r.note}  [{r.source}]")
+    return 0
+
+
+def cmd_rigs(a) -> int:
+    from topolux.core.rig import PRESETS
+
+    for p in PRESETS.values():
+        kind = "rig" if p.rigid else "gimbal"
+        cams = ", ".join(n for n, *_ in p.sensors) if p.rigid else "one camera"
+        print(f"{p.name:22s} {kind:7s} {p.description} ({cams})")
     return 0
 
 
@@ -431,18 +445,33 @@ def cmd_sample(a) -> int:
     if (root / "topolux.toml").exists() and not a.overwrite:
         print(f"{root / 'topolux.toml'} exists; use --overwrite")
         return 1
+    rig = a.rig or ""
+    size = a.image_size or ("800x600" if rig else "1200x900")
     try:
-        w, h = (int(x) for x in a.image_size.lower().split("x"))
+        w, h = (int(x) for x in size.lower().split("x"))
     except ValueError:
-        print(f"--image-size wants WIDTHxHEIGHT, not {a.image_size!r}")
+        print(f"--image-size wants WIDTHxHEIGHT, not {size!r}")
         return 2
     base = SampleSpec()
+    extra = dict(flight_height=40.0, buildings=30, rig=rig, high_nadir=a.high_nadir or 0.0) if rig else {}
+    if a.high_nadir and not rig:
+        print("--high-nadir adds a second flight to the --rig sample; use it with --rig")
+        return 2
+    if a.high_nadir and a.high_nadir <= 40.0:
+        print("--high-nadir wants a height above the oblique flight (40 m), e.g. 100")
+        return 2
     # keep the field of view and the overlaps when the image size changes
-    spec = SampleSpec(nx=a.strips, ny=a.images_per_strip, seed=a.seed, width=w, height=h,
-                      focal_px=base.focal_px * w / base.width, rolling_shutter=a.rolling_shutter)
-    n = spec.nx * spec.ny
+    spec = SampleSpec(nx=a.strips or (3 if rig else 5), ny=a.images_per_strip or (4 if rig else 5), seed=a.seed,
+                      width=w, height=h, focal_px=base.focal_px * w / base.width,
+                      rolling_shutter=a.rolling_shutter, **extra)
+    if rig:
+        from topolux.core.rig import PRESETS
+
+        if rig not in PRESETS or not PRESETS[rig].rigid:
+            print(f"--rig wants a camera rig such as oblique-5x45, not {rig!r} (see topolux rigs)")
+            return 2
     sample = make_sample(root, spec, threads=a.threads or 0,
-                         progress=None if a.quiet else (lambda f: print(f"\rrendering {round(f * n)}/{n}", end="")))
+                         progress=None if a.quiet else (lambda f: print(f"\rrendering {round(f * 100)} %", end="")))
     if not a.quiet:
         print()
     print(f"sample survey in {sample.root}: {len(sample.names)} images, {len(sample.gcps)} control points")
@@ -563,7 +592,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rolling-shutter", choices=("auto", "on", "off"),
                    help="rolling shutter correction (default: [adjust] rolling_shutter, auto)")
     s.add_argument("--readout-ms", type=float, help="sensor readout time in ms (overrides the camera table)")
+    s.add_argument("--rig", choices=("auto", "on", "off"),
+                   help="multi-camera rig: shared camera constants per frame (default: [rig] mode, auto)")
+    s.add_argument("--rig-preset", help="rig or oblique preset (see topolux rigs)")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("rigs", help="list the ready-made camera rigs and oblique presets")
+    s.set_defaults(func=cmd_rigs)
 
     s = sub.add_parser("shutter", help="list the cameras with a known shutter type and readout time")
     s.add_argument("camera", nargs="?", help="EXIF model to look up, for example FC330")
@@ -648,12 +683,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("sample", help="render a small synthetic drone survey to try Topolux on")
     s.add_argument("directory", nargs="?", default="topolux_sample")
-    s.add_argument("--strips", type=int, default=5, help="flight lines")
-    s.add_argument("--images-per-strip", type=int, default=5)
-    s.add_argument("--image-size", default="1200x900", help="WIDTHxHEIGHT in pixels")
+    s.add_argument("--strips", type=int, help="flight lines (default 5, with --rig 3)")
+    s.add_argument("--images-per-strip", type=int, help="default 5, with --rig 4")
+    s.add_argument("--image-size", help="WIDTHxHEIGHT in pixels (default 1200x900, with --rig 800x600)")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--rolling-shutter", action="store_true",
                    help="photos taken in flight by a rolling shutter camera (DJI FC330, 33 ms readout)")
+    s.add_argument("--rig", nargs="?", const="oblique-5x45", metavar="PRESET",
+                   help="five-camera oblique head over a small town (default preset oblique-5x45)")
+    s.add_argument("--high-nadir", type=float, metavar="HEIGHT",
+                   help="with --rig: a second, nadir-only flight at this height in metres (e.g. 100)")
     s.add_argument("--threads", type=int)
     s.add_argument("--overwrite", action="store_true")
     s.set_defaults(func=cmd_sample)

@@ -33,7 +33,25 @@ def extra_folders(cfg) -> list[Path]:
     root = cfg.image_dir
     out = [root / g.folder for g in cfg.project.groups]
     out += [frames_folder(cfg, v) for v in project_videos(cfg)]
+    out += rig_folders(cfg)
     return out
+
+
+def rig_folders(cfg) -> list[Path]:
+    """Camera folders of a rig: those of the sensor list, else every sub folder when a rig is asked for."""
+    rig = cfg.rig
+    root = cfg.image_dir
+    if rig.mode == "off" or not root.is_dir():
+        return []
+    if rig.sensors:
+        return [root / (s.folder or s.name) for s in rig.sensors]
+    if rig.mode == "on" or rig.preset:
+        return sub_folders(root)
+    return []
+
+
+def sub_folders(root: Path) -> list[Path]:
+    return sorted(d for d in root.iterdir() if d.is_dir() and not d.name.startswith((".", "_", "video_")))
 
 
 def project_images(cfg, keep_excluded: bool = False) -> list[Path]:
@@ -44,7 +62,10 @@ def project_images(cfg, keep_excluded: bool = False) -> list[Path]:
     paths = scan_images(root, exts, cfg.project.recursive) if root.is_dir() else []
     if not cfg.project.recursive:
         found = set(paths)
-        for d in extra_folders(cfg):
+        extra = extra_folders(cfg)
+        if not paths and root.is_dir():
+            extra += sub_folders(root)  # no photos of its own: one sub folder per camera or flight
+        for d in extra:
             if d.is_dir():
                 found.update(scan_images(d, exts, True))
         paths = sorted(found)
@@ -101,21 +122,30 @@ def mirror_images(paths: list[Path], root: Path, out: Path, threads: int = 4, pr
     return res
 
 
-def build_imageset(metas: list[ImageMeta], root: Path) -> ImageSet:
-    """One camera per (make, model, size, focal) group; images in name order."""
+def build_imageset(metas: list[ImageMeta], root: Path, rig_plan=None) -> ImageSet:
+    """One camera per (make, model, size, focal) group, and per rig camera; images in name order.
+
+    With an active ``rig_plan`` each photo carries its rig camera and frame in
+    ``meta["rig_sensor"]`` and ``meta["rig_frame"]``.
+    """
     iset = ImageSet(root=str(root))
     groups: dict[tuple, int] = {}
+    sensor_of = rig_plan.sensor_of if rig_plan is not None and rig_plan.active else {}
+    frame_of = rig_plan.frame_of if rig_plan is not None and rig_plan.active else {}
     for i, m in enumerate(metas, start=1):
         f, src = initial_focal_px(m)
-        key = (m.make, m.model, m.width, m.height, round(f, 1))
+        rel = Path(m.path).relative_to(root).as_posix()
+        sensor = sensor_of.get(rel, "")
+        key = (m.make, m.model, m.width, m.height, round(f, 1), sensor)
         cid = groups.get(key)
         if cid is None:
             cid = len(groups) + 1
             groups[key] = cid
             cx, cy = m.principal_point or (m.width / 2.0, m.height / 2.0)
             label = " ".join(x for x in (m.make, m.model) if x) or f"camera {cid}"
+            if sensor:
+                label = f"{label} ({sensor})"
             iset.cameras[cid] = Camera(cid, "PINHOLE", m.width, m.height, [f, f, cx, cy], label)
-        rel = Path(m.path).relative_to(root).as_posix()
         prior = None
         if m.has_gps and m.alt is not None:
             prior = PositionPrior(m.lat, m.lon, m.alt, prior_sigma(m), "exif")
@@ -124,6 +154,11 @@ def build_imageset(metas: list[ImageMeta], root: Path) -> ImageSet:
             meta["rtk_flag"] = m.rtk_flag
         if m.speed is not None:
             meta["speed_enu"] = list(m.speed)
+        if m.relative_alt is not None:
+            meta["relative_alt"] = m.relative_alt
+        if rel in frame_of:
+            meta["rig_sensor"] = sensor
+            meta["rig_frame"] = int(frame_of[rel])
         iset.images[i] = ImageRecord(i, rel, rel, cid, m.width, m.height, m.timestamp, prior, m.gimbal, meta)
     return iset
 
@@ -173,7 +208,7 @@ class ImportStage(BaseStage):
     version = "2"
     provides = ("images",)
     optional_requires = ("gnss_positions", "frames")
-    config_sections = ("project", "positions", "multispectral", "thermal")
+    config_sections = ("project", "positions", "multispectral", "thermal", "rig")
 
     def input_signature(self, cfg):
         return file_signature(*project_images(cfg), cfg.resolve(cfg.positions.file),
@@ -215,9 +250,22 @@ class ImportStage(BaseStage):
         bad = [m.path for m in metas if not m.width]
         if bad:
             raise PipelineError(f"cannot read {len(bad)} images, e.g. {bad[0]}")
-        iset = build_imageset(metas, root)
+        rig_plan = None
+        if ms is None and not cfg.thermal.enabled:
+            from topolux.core import rig as corerig
+
+            names = [Path(m.path).relative_to(root).as_posix() for m in metas]
+            try:
+                rig_plan = corerig.plan(names, {n: m.timestamp for n, m in zip(names, metas)}, cfg.rig)
+            except ValueError as exc:
+                raise PipelineError(str(exc)) from exc
+            if rig_plan.active:
+                log.info("camera rig: %s", rig_plan.reason)
+        iset = build_imageset(metas, root, rig_plan)
         pos = cfg.positions
         metrics = {"images": len(iset.images), "cameras": len(iset.cameras), "position_source": pos.source}
+        if rig_plan is not None and (rig_plan.active or rig_plan.oblique or cfg.rig.mode == "on"):
+            metrics["rig"] = rig_plan.summary()
         if convert:
             metrics["converted"] = n_conv
         if pos.source == "none":

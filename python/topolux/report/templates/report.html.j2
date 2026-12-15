@@ -133,6 +133,21 @@ code { font-size:13px; }
 {% if rs.get('enabled') %}{% set ef = rs.get('effect') or {} %}{% set sf = rs.get('speed_from') or {} %}
 <p>{{ rs.images }} photos corrected{% if rs.get('images_without_speed') %} ({{ rs.images_without_speed }} without a flight speed left uncorrected){% endif %}. Flight speed {{ rs.speed_m_s | num(1) }} m/s (prior from {% for k, n in sf.items() %}{{ {'photo': 'the photo metadata', 'positions': 'the GNSS positions', 'model': 'the model'}[k] }}: {{ n }}{{ ', ' if not loop.last }}{% endfor %}), fitted {{ rs.get('speed_fitted_m_s') | num(1) }} m/s and {{ rs.get('rotation_deg_s') | num(2) }} °/s.{% if ef %} The motion during the readout moved image points by {{ ef.median_px | num(2) }} px (median of the largest shift per photo, at most {{ ef.max_px | num(2) }} px); the orientations, orthophotos and check points include it, dense matching uses the corrected mid-readout orientations without it.{% endif %}</p>
 {% endif %}{% endif %}
+{% set rig = georef.get('rig') or {} %}{% if rig.get('enabled') %}
+<h3>Camera rig</h3>
+<p>{{ rig.frames }} frames of {{ rig.sensors | length + 1 }} cameras fixed to each other{% if rig.get('preset') %} ({{ rig.preset }}){% endif %}: {{ rig.photos_tied }} photos take their pose from the {{ rig.reference }} camera of their frame{% if rig.get('photos_own_pose') %}, {{ rig.photos_own_pose }} photos outside the rig keep their own{% endif %}. Rig constants {{ rig.constants }}.</p>
+<table><tr><th>Camera</th><th>Photos</th><th>Tilt (°)</th><th>Omega, phi, kappa (°)</th><th>Offset X, Y, Z (m)</th><th>Sigma rotation (°)</th><th>Sigma offset (m)</th><th>Spread before (°, m)</th></tr>
+{% for r in rig.sensors %}{% set sg = r.get('sigma') or {} %}{% set sb = r.get('spread_before') or {} %}<tr><td>{{ r.sensor }}</td><td>{{ r.photos }}</td><td>{{ r.angle_deg | num(2) }}</td><td>{% for v in r.rotation_deg %}{{ v | num(3) }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{% for v in r.offset_m %}{{ v | num(3) }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{% for v in sg.get('rotation_deg') or [] %}{{ v | num(3) if v is not none else '-' }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{% for v in sg.get('offset_m') or [] %}{{ v | num(3) if v is not none else '-' }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{{ sb.get('rotation_rms_deg') | num(3) }}, {{ sb.get('offset_rms') | num(3) }}</td></tr>{% endfor %}
+</table>
+<p class="muted">Rotation and offset of each camera relative to the {{ rig.reference }} camera, in its axes. "Spread before" is how much the cameras moved against each other from frame to frame before the rig was imposed: a large spread means a camera on a gimbal, not a fixed head.</p>
+{% endif %}
+{% if georef.get('mtp_residuals') %}
+<h3>Manual tie points</h3>
+<table><tr><th>Point</th><th>Photos</th><th>Reprojection mean / max (px)</th><th>X</th><th>Y</th><th>Z</th></tr>
+{% for r in georef.mtp_residuals %}<tr><td>{{ r.name }}</td><td>{{ r.views }}</td><td>{{ r.reproj_px | num(2) }} / {{ r.max_px | num(2) }}</td><td>{{ r.x | num(3) }}</td><td>{{ r.y | num(3) }}</td><td>{{ r.z | num(3) }}</td></tr>{% endfor %}
+</table>
+<p class="muted">Points marked by hand in several photos to tie them where automatic matching is weak (facades seen from different directions, photos from different heights). They carry no surveyed coordinates.</p>
+{% endif %}
 {% if georef.get('intrinsics') %}
 <h3>Camera calibration</h3>
 <table><tr><th>Camera</th><th></th><th>fx</th><th>fy</th><th>cx</th><th>cy</th><th>k1</th><th>k2</th><th>k3</th><th>p1</th><th>p2</th></tr>

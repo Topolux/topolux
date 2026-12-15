@@ -106,6 +106,11 @@ points are measured in the photos.
    mark, N and P go to the next and previous photo, F shows the whole photo.
 4. Set the **Role** of each point: **Control** points fix the model,
    **Check** points are left out of the adjustment and measure its accuracy.
+5. **New tie point** adds a manual tie point (MTP1, MTP2, ...): a point
+   without coordinates, marked in a few photos where automatic matching is
+   weak, such as a roof corner seen from the nadir and the oblique cameras,
+   or photos from two flying heights. The bundle adjustment ties those
+   photos through it; the report lists its photos and reprojection error.
 
 Where the expected positions come from:
 

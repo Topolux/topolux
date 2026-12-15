@@ -283,11 +283,42 @@ class AdjustSection(_Section):
     readout_ms: float | None = None  # sensor readout time (ms); overrides the camera table
 
 
+class RigSensor(_Section):
+    """One camera of a rig."""
+
+    name: str
+    folder: str = ""  # sub folder of project.images with this camera's photos; default: the name
+    # rotation of the camera against the reference camera: omega, phi, kappa (deg) about the
+    # reference camera's axes (x right, y down, z viewing direction); empty = solved from the photos
+    rotation_deg: list[float] | None = None
+    offset_m: list[float] | None = None  # camera centre in the reference camera's axes (m)
+
+
+class RigSection(_Section):
+    # Multi-camera rigs such as five-camera oblique heads: cameras fixed to each other that take
+    # their photos at the same moment (docs/oblique.md). "auto": on when the photos sit in one sub
+    # folder per camera and match up by name and time; "on" with a preset or sensor list; "off".
+    mode: Literal["auto", "on", "off"] = "auto"
+    # "oblique-5x45", "oblique-5x30" (nadir camera and four tilted ones), "dji-p1-smart-oblique",
+    # "dji-m3e-oblique" (one camera turned by the gimbal: oblique handling without a rig)
+    preset: str = ""
+    frames_by: Literal["auto", "name", "time"] = "auto"  # photos of one moment: same file name or same time
+    time_tolerance_s: float = 0.1
+    reference: str = ""  # camera whose pose a frame takes; default: the one looking most straight down
+    # "solve": rotations and offsets between the cameras are unknowns shared by all frames;
+    # "fixed": held at the sensor list's values (needs rotation_deg for every camera)
+    constants: Literal["solve", "fixed"] = "solve"
+    rotation_sigma_deg: float | None = None  # prior on the sensor list's rotations (with "solve")
+    offset_sigma_m: float | None = None  # prior on the sensor list's offsets (with "solve")
+    sensors: list[RigSensor] = Field(default_factory=list)
+
+
 class DenseSection(_Section):
     enabled: bool = True
-    # "auto": semi-global matching for nadir surveys (CPU, fast); COLMAP PatchMatch for the
-    # quality preset and oblique or close-range blocks when COLMAP has CUDA, SGM otherwise;
-    # "sgm", "colmap" (needs CUDA) or "sparse"
+    # "auto": semi-global matching for nadir surveys (CPU, fast); with a CUDA build of COLMAP,
+    # PatchMatch for the quality preset and oblique or close-range blocks, and "hybrid" (SGM for
+    # the nadir images, PatchMatch for the oblique ones) for mixed blocks; SGM without CUDA;
+    # "sgm", "colmap" (needs CUDA), "hybrid" (needs CUDA) or "sparse"
     backend: str = "auto"
     # Speed against detail. Each preset sets the keys below that are left empty
     # (see docs/dense.md); a key that is set always wins over the preset.
@@ -380,9 +411,11 @@ class OrthoSection(_Section):
 class MeshSection(_Section):
     # Surface mesh with a texture atlas from the original images.
     enabled: bool = True
-    # "dsm": 2.5D mesh of the DSM (fast, no overhangs); "poisson": full 3D screened Poisson
-    # surface of the dense cloud (walls, overhangs, objects); "colmap_poisson" is the old name
-    backend: str = "dsm"
+    # "auto": the DSM mesh for nadir flights, the Poisson surface when a fifth or more of the
+    # photos look obliquely (facades for drawing); "dsm": 2.5D mesh of the DSM (fast, no
+    # overhangs); "poisson": full 3D screened Poisson surface of the dense cloud (walls,
+    # overhangs, objects); "colmap_poisson" is the old name
+    backend: str = "auto"
     max_faces: int = 1_000_000  # the DSM mesh is thinned to stay below this
     texture: Literal["views", "none"] = "views"
     texture_scale: float = 0.5  # decode images at this scale for the atlas
@@ -467,6 +500,7 @@ class Config(_Section):
     sfm: SfmSection = Field(default_factory=SfmSection)
     georef: GeorefSection = Field(default_factory=GeorefSection)
     adjust: AdjustSection = Field(default_factory=AdjustSection)
+    rig: RigSection = Field(default_factory=RigSection)
     dense: DenseSection = Field(default_factory=DenseSection)
     dsm: DsmSection = Field(default_factory=DsmSection)
     dtm: DtmSection = Field(default_factory=DtmSection)
@@ -585,8 +619,13 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "# bundle adjustment with self-calibration and camera position / GCP constraints",
         'refine_intrinsics = ["f", "pp", "k1", "k2", "k3", "p1", "p2"]',
         "",
+        "[rig]",
+        "# multi-camera oblique heads: one sub folder per camera, photos of one moment matched by name",
+        'mode = "auto"   # "on" with a preset or sensor list, "off"',
+        '# preset = "oblique-5x45"',
+        "",
         "[dense]",
-        'backend = "auto"   # COLMAP PatchMatch with CUDA, else the sparse cloud',
+        'backend = "auto"   # SGM for nadir flights, COLMAP PatchMatch for oblique views with CUDA',
         "",
         "[dsm]",
         "# resolution = 0.05",
@@ -606,7 +645,7 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "blend = 0.05   # 0 = hard seams",
         "",
         "[mesh]",
-        "backend = \"dsm\"   # or \"colmap_poisson\" for a full 3D surface",
+        "backend = \"auto\"   # DSM mesh for nadir flights, full 3D (\"poisson\") with oblique photos",
         "max_faces = 1000000",
         "texture = \"views\"   # or \"none\"",
         "",

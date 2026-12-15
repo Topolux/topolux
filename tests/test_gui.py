@@ -17,7 +17,11 @@ def test_field_specs_cover_config():
     assert by_key["positions.source"].choices == ("exif", "file", "gnss", "none")
     assert by_key["project.images"].kind == "path" and by_key["project.images"].folder
     assert by_key["mesh.backend"].kind == "plugin" and "dsm" in F.plugin_choices(by_key["mesh.backend"])
-    assert "auto" in F.plugin_choices(by_key["dense.backend"])
+    assert "auto" in F.plugin_choices(by_key["dense.backend"]) and "hybrid" in F.plugin_choices(by_key["dense.backend"])
+    assert F.plugin_choices(by_key["mesh.backend"])[0] == "auto"
+    rig = F.plugin_choices(by_key["rig.preset"])
+    assert rig[0] == "" and "oblique-5x45" in rig and "dji-m3e-oblique" in rig
+    assert by_key["rig.mode"].choices == ("auto", "on", "off") and by_key["rig.preset"].label == "Rig preset"
     assert "GSD" in by_key["dsm.resolution"].help or "ground sampling" in by_key["dsm.resolution"].help
     assert all(f"{a}.{b}" in by_key for a, b in F.BASIC)
     up = by_key["adjust.use_positions"]  # bool | "auto" becomes a choice
@@ -196,5 +200,19 @@ def test_control_page_marks_points(qapp, tmp_path):
     page.set_role("G2", "cp")
     cs = read_control(tmp_path / "control_points.csv", tmp_path / "control_marks.csv", crs=CRS)
     assert cs.points["G2"].role == "cp" and len([o for o in cs.observations if o.point == "G1"]) == 2
+    # a manual tie point: no coordinates, its role fixed, marked like any other point
+    assert page.tie_btn.isEnabled()
+    name = page.add_tie_point()
+    assert name == "MTP1" and page.point == "MTP1" and page.table.rowCount() == 7
+    from PySide6.QtCore import Qt
+
+    row = next(i for i in range(7) if page.table.item(i, 0).data(Qt.UserRole) == "MTP1")
+    combo = page.table.cellWidget(row, 1)
+    assert combo.currentData() == "mtp" and not combo.isEnabled()
+    img = page.image
+    page.view.placed.emit(100.0, 120.0)
+    assert page.session.marks[("MTP1", img)] == pytest.approx((100.0, 120.0))
+    cs = read_control(tmp_path / "control_points.csv", tmp_path / "control_marks.csv", crs=CRS)
+    assert cs.points["MTP1"].role == "mtp" and cs.tie_points == ["MTP1"]
     win.dirty = False
     win.close()

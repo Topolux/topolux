@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from topolux.ba import rig as barig
 from topolux.ba.offsets import fit_offsets, prior_velocities
 from topolux.ba.problem import INTRINSIC_NAMES, BundleOptions, BundleProblem, solve
 from topolux.core import rolling_shutter
@@ -71,6 +72,9 @@ class AdjustSettings:
     # rolling shutter correction: "auto" (cameras known to read out row by row), True or False
     rolling_shutter: bool | str = "auto"
     readout_ms: float | None = None  # sensor readout time; overrides the camera table
+    # camera rig ([rig] section of the project); photos carry their rig camera and frame in
+    # meta["rig_sensor"] / meta["rig_frame"] from the import. None or mode "off": one pose per photo
+    rig: object | None = None
 
 
 @dataclass
@@ -93,6 +97,7 @@ class _Layout:
     velocity: np.ndarray | None = None  # ground speed per camera from the positions (m/s)
     readout: np.ndarray | None = None  # rolling shutter readout per pose (s); 0 = not corrected
     shutter: dict = field(default_factory=dict)  # rolling shutter summary for the report
+    mtp_names: list[str] = field(default_factory=list)  # manual tie points, after the GCPs
 
 
 def _upgrade_model(cam: Camera, brown: np.ndarray) -> Camera:
@@ -110,7 +115,7 @@ def _upgrade_model(cam: Camera, brown: np.ndarray) -> Camera:
 
 
 def _control_in_frame(control: ControlSet, frame) -> dict[str, np.ndarray]:
-    names = list(control.points)
+    names = [n for n, p in control.points.items() if p.surveyed]
     if not names:
         return {}
     xyz = np.array([control.points[n].xyz for n in names])
@@ -195,26 +200,31 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
     X = recon.points[used_rows]
     point_rows = used_rows.copy()
 
-    # ground control points (role gcp) as points with a position prior
+    # ground control points (role gcp) as points with a position prior, then manual tie points (mtp)
+    # as points without one; both measured with the control point sigma
     gcp_names: list[str] = []
+    mtp_names: list[str] = []
     gcp_first = len(X)
     point_prior = np.full((len(X), 3), np.nan)
     point_sigma = np.full((len(X), 3), np.nan)
-    if control is not None and control.points and recon.frame.is_georeferenced:
-        ctrl = _control_in_frame(control, recon.frame)
+    if control is not None and control.points:
+        georef = recon.frame.is_georeferenced
+        ctrl = _control_in_frame(control, recon.frame) if georef else {}
         tri = triangulate_control(recon, control)
         by_name = {recon.images[i].name: i for i in ids}
         extra_X, extra_prior, extra_sigma = [], [], []
         o_pose, o_point, o_uv, o_img = [], [], [], []
-        for name, (Xg, _, _) in tri.items():
+        roles = {"gcp": 0, "mtp": 1}
+        order = sorted((n for n in tri if control.points[n].role in roles and (georef or control.points[n].role
+                                                                                == "mtp")),
+                       key=lambda n: (roles[control.points[n].role], n))
+        for name in order:
             cp = control.points[name]
-            if cp.role != "gcp":
-                continue
-            j = gcp_first + len(gcp_names)
-            gcp_names.append(name)
-            extra_X.append(Xg)
-            extra_prior.append(ctrl[name])
-            extra_sigma.append(cp.sigma)
+            j = gcp_first + len(extra_X)
+            (gcp_names if cp.role == "gcp" else mtp_names).append(name)
+            extra_X.append(tri[name][0])
+            extra_prior.append(ctrl[name] if cp.role == "gcp" else np.full(3, np.nan))
+            extra_sigma.append(cp.sigma if cp.role == "gcp" else np.full(3, np.nan))
             for ob in control.observations_of(name):
                 iid = by_name.get(ob.image)
                 if iid is None:
@@ -223,11 +233,11 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
                 o_point.append(j)
                 o_uv.append(ob.uv)
                 o_img.append(iid)
-        if gcp_names:
+        if extra_X:
             X = np.vstack([X, extra_X])
             point_prior = np.vstack([point_prior, extra_prior])
             point_sigma = np.vstack([point_sigma, extra_sigma])
-            point_rows = np.r_[point_rows, np.full(len(gcp_names), -1)]
+            point_rows = np.r_[point_rows, np.full(len(extra_X), -1)]
             obs_pose = np.r_[obs_pose, np.array(o_pose, np.int32)]
             obs_point = np.r_[obs_point, np.array(o_point, np.int32)]
             obs_uv = np.vstack([obs_uv, np.array(o_uv, float)])
@@ -270,7 +280,7 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
                          center_sigma=center_sigma, point_prior=point_prior, point_sigma=point_sigma,
                          lever_arm=np.asarray(s.lever_arm, float), **rs.pop("problem"))
     layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first, report_prior, report_sigma,
-                     velocity, rs.pop("readout"), rs)
+                     velocity, rs.pop("readout"), rs, mtp_names)
     return prob, layout
 
 
@@ -383,6 +393,10 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
         used, why = bool(s.use_positions), "set in the project"
     log.info("camera positions %s in the adjustment: %s", "constrain" if used else "left out of", why)
     s = replace(s, use_positions=used)
+    rig_on = _rig_photos(recon, s)
+    if rig_on and s.rolling_shutter is not False:
+        log.info("rolling shutter correction is off for the camera rig: the cameras share one pose per frame")
+        s = replace(s, rolling_shutter=False)
     prob, lay = build_problem(recon, control, s, position_inliers)
     N, C, P, M = prob.sizes
     if N < 2 or M == 0:
@@ -391,10 +405,14 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
     offsets = None
     if s.estimate_lever_arm or s.estimate_time_offset:
         offsets = _estimate_offsets(prob, lay, s, used, native)
+    rig_m = None
+    rig_report: dict = {"enabled": False}
+    cur = prob
+    if rig_on:
+        cur, rig_m, rig_report = _to_rig(prob, lay, recon, s)
     rounds = []
     obs_keep = np.ones(M, bool)
     pos_off: list[int] = []
-    cur = prob
     result = None
     for rnd in range(max(1, s.rounds)):
         report_progress(rnd / max(1, s.rounds), f"adjustment round {rnd + 1}")
@@ -432,6 +450,12 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
         cur = new_prob
     assert result is not None
     out_p = result.problem
+    rig_p = None
+    if rig_m is not None:
+        rig_p = out_p
+        frames_off = set(pos_off)
+        pos_off = [int(i) for i in np.flatnonzero(np.isin(rig_m.pose_of_image, list(frames_off)))]
+        out_p = barig.expand(rig_p, rig_m, prob)
     out_recon, report = _write_back(recon, control, prob, out_p, lay, obs_keep, result.errors, pos_off, rounds)
     report["positions"] = {"used": used, "reason": why, "lever_arm": [float(v) for v in out_p.lever_arm[0]]
                            if len(out_p.lever_arm) else list(s.lever_arm)}
@@ -446,12 +470,85 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
     report["rolling_shutter"] = shutter
     if s.precision:
         report_progress(0.95, "parameter precision")
-        _add_precision(report, out_p, lay, recon, s, native)
+        if rig_m is not None:
+            _add_precision(report, rig_p, lay, recon, s, native, rig_m.image_of_pose)
+        else:
+            _add_precision(report, out_p, lay, recon, s, native)
+    if rig_m is not None:
+        sigmas = report.get("precision", {}).pop("sensors", None)
+        rig_report["sensors"] = barig.sensor_report(rig_p, rig_m, sigmas)
+    if rig_on or rig_report.get("reason"):
+        report["rig"] = rig_report
     return AdjustResult(out_recon, report)
 
 
+def _rig_photos(recon: Reconstruction, s: AdjustSettings) -> bool:
+    """Whether the registered photos carry a camera rig from the import and the project uses it."""
+    cfg = s.rig
+    if cfg is None or getattr(cfg, "mode", "auto") == "off":
+        return False
+    n = sum(1 for i in recon.registered_ids if recon.images[i].meta.get("rig_frame") is not None)
+    return n >= 2
+
+
+def _rig_reference(prob: BundleProblem, sensor_of: dict[int, str], cfg) -> str:
+    """The set reference camera, else the one looking most straight down, else the preset's."""
+    names = sorted(set(sensor_of.values()))
+    if cfg.reference and cfg.reference in names:
+        return cfg.reference
+    if cfg.reference:
+        log.warning("rig: reference camera %r has no photos; choosing one", cfg.reference)
+    down = {n: [] for n in names}
+    for k, n in sensor_of.items():
+        down[n].append(-prob.R[k, 2, 2])  # z of the viewing direction, down positive
+    score = {n: float(np.median(v)) for n, v in down.items() if v}
+    if score and max(score.values()) > 0.5:
+        return max(score, key=score.get)
+    from topolux.core.rig import PRESETS
+
+    pre = PRESETS.get(cfg.preset)
+    if pre is not None and pre.reference in names:
+        return pre.reference
+    return names[0]
+
+
+def _to_rig(prob: BundleProblem, lay: _Layout, recon: Reconstruction, s: AdjustSettings):
+    """Rig form of the per-photo problem from the photos' rig camera and frame."""
+    from topolux.core.rig import nominal
+
+    cfg = s.rig
+    sensor_of: dict[int, str] = {}
+    frames_d: dict[int, dict[str, int]] = {}
+    for k, iid in enumerate(lay.image_ids):
+        meta = recon.images[iid].meta
+        f, sn = meta.get("rig_frame"), meta.get("rig_sensor")
+        if f is None or not sn:
+            continue
+        sensor_of[k] = sn
+        frames_d.setdefault(int(f), {})
+        if sn not in frames_d[int(f)]:
+            frames_d[int(f)][sn] = k
+    reference = _rig_reference(prob, sensor_of, cfg)
+    names = sorted(set(sensor_of.values()))
+    nom = nominal(cfg, names, reference)
+    fixed = cfg.constants == "fixed"
+    use_nom = fixed or cfg.rotation_sigma_deg is not None or cfg.offset_sigma_m is not None
+    if fixed and set(nom) < set(names) - {reference}:
+        log.warning("rig: constants 'fixed' needs rotation_deg for every camera; they are solved instead")
+        fixed, use_nom = False, cfg.rotation_sigma_deg is not None or cfg.offset_sigma_m is not None
+    frames = [frames_d[f] for f in sorted(frames_d)]
+    rp, m = barig.to_frames(prob, frames, reference, cfg.rotation_sigma_deg if use_nom else None,
+                            cfg.offset_sigma_m if use_nom else None, nom if use_nom else None, fixed)
+    rep = {"enabled": True, "reference": reference, "frames": int(sum(reference in f for f in frames)),
+           "photos_tied": m.n_rigged,
+           "constants": "fixed" if fixed else ("solved with prior" if use_nom else "solved"),
+           "preset": cfg.preset}
+    rep["photos_own_pose"] = int(len(rp.R) - rep["frames"])
+    return rp, m, rep
+
+
 def _add_precision(report: dict, p: BundleProblem, lay: _Layout, recon: Reconstruction, s: AdjustSettings,
-                   native) -> None:
+                   native, pose_image: np.ndarray | None = None) -> None:
     """Standard deviations of the intrinsics and camera poses (see :mod:`topolux.ba.covariance`)."""
     from topolux.ba.covariance import estimate, position_stats
 
@@ -463,7 +560,9 @@ def _add_precision(report: dict, p: BundleProblem, lay: _Layout, recon: Reconstr
     rows = est.pop("pose_rows", [])
     est.pop("intrinsics", None)
     est["positions"] = position_stats(rows)
-    est["cameras"] = [{"image": recon.images[lay.image_ids[i]].name, "sx": r[0], "sy": r[1], "sz": r[2],
+    img = (lambda i: lay.image_ids[int(pose_image[i])]) if pose_image is not None else (  # noqa: E731
+        lambda i: lay.image_ids[i])
+    est["cameras"] = [{"image": recon.images[img(i)].name, "sx": r[0], "sy": r[1], "sz": r[2],
                        "omega_deg": r[3], "phi_deg": r[4], "kappa_deg": r[5]} for i, *r in rows]
     report["precision"] = est
     log.info("parameter precision: sigma0 %.3f, %d poses evaluated in %.2f s", est.get("sigma0", float("nan")),
@@ -637,6 +736,18 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
         rep["camera_positions"] = residual_stats(res)
         rep["camera_residuals"] = rows_cam
         rep["position_outliers"] = [r["image"] for r in rows_cam if not r["inlier"]]
+    if lay.mtp_names:
+        first = lay.gcp_first + len(lay.gcp_names)
+        mtp_rows = []
+        for n_, name in enumerate(lay.mtp_names):
+            j = first + n_
+            sel = (prob0.obs_point == j) & obs_keep
+            ej = errors[np.flatnonzero(sel[obs_keep])] if sel.any() else np.zeros(0)
+            mtp_rows.append({"name": name, "views": int(sel.sum()),
+                             "reproj_px": float(np.nanmean(ej)) if len(ej) else None,
+                             "max_px": float(np.nanmax(ej)) if len(ej) else None,
+                             **dict(zip("xyz", map(float, p.X[j] + np.asarray(recon.frame.offset))))})
+        rep["mtp_residuals"] = mtp_rows
     # control: GCPs from the adjusted points, check points triangulated with the adjusted poses
     if control is not None and control.points and recon.frame.is_georeferenced:
         ctrl = _control_in_frame(control, recon.frame)
@@ -662,7 +773,7 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
                             **dict(zip("xyz", map(float, ctrl[name] + off)))})
         rep["cp_residuals"] = cp_rows
         rep["cp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in cp_rows]))
-        rep["control_not_triangulated"] = sorted(set(control.points) - set(lay.gcp_names)
+        rep["control_not_triangulated"] = sorted(set(control.points) - set(lay.gcp_names) - set(lay.mtp_names)
                                                  - {r["name"] for r in cp_rows})
     return out, rep
 

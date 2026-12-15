@@ -7,7 +7,7 @@ for time.
 ```toml
 [dense]
 preset = "balanced"   # "fast", "balanced" or "quality"
-backend = "auto"      # "sgm", "colmap" or "sparse"
+backend = "auto"      # "sgm", "colmap", "hybrid" or "sparse"
 ```
 
 ## Two engines
