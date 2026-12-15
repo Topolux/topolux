@@ -91,6 +91,8 @@ QLabel[role="chip-error"] {{ background: transparent; color: {c.danger}; border:
     border-radius: 9px; padding: 1px 8px; font-size: 8.5pt; font-weight: 600; }}
 QLabel[role="chip-muted"] {{ background: {c.surface2}; color: {c.muted}; border-radius: 9px; padding: 2px 9px;
     font-size: 8.5pt; }}
+QLabel[role="hint"] {{ background: {c.accent_soft}; color: {c.text}; border-radius: 8px; padding: 7px 12px;
+    font-weight: 600; }}
 QFrame[card="true"] {{ background: {c.surface}; border: 1px solid {c.border}; border-radius: 12px; }}
 QFrame[card="flat"] {{ background: {c.surface2}; border: none; border-radius: 10px; }}
 QFrame[card="drop"] {{ background: {c.surface}; border: 2px dashed {c.border}; border-radius: 16px; }}

@@ -39,6 +39,21 @@ glTF and OGC 3D Tiles: the textured mesh and the point cloud for web maps,
   (no errors, no warnings).
 - Documentation: `docs/web3d.md`.
 
+Control points in the desktop interface:
+
+- The points table shows X, Y and Z; names and coordinates are edited in
+  place (a comma works as the decimal mark), and a renamed point keeps its
+  marks.
+- **New control point…** types in a surveyed point by hand (name, role,
+  coordinates, accuracies); **Edit point…** changes every field, and gives a
+  tie point coordinates to make it a control point; **Remove point…** asks
+  first.
+- A line above the photo says what a click does for the selected point and
+  photo (mark it, move the mark, or mark a tie point), and tie points are
+  set apart in the table.
+- `MarkingSession.add_point` and `MarkingSession.edit_point` for the same
+  from Python.
+
 ## 1.21.0
 
 Scenarios: ready project setups for kinds of work, built in or saved by the

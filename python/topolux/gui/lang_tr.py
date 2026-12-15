@@ -1176,4 +1176,49 @@ TR: dict[str, str] = {
     "glTF model and 3D Tiles of the mesh and the point cloud":
         "Model ve nokta bulutunun glTF dosyası ve 3D Tiles döşemeleri",
     "Web 3D files: GLB and 3D Tiles (list)": "Web 3B dosyaları: GLB ve 3D Tiles (liste)",
+    "A point named {p} exists.": "{p} adında bir nokta zaten var.",
+    "A tie point has no coordinates; use Edit point to give it some":
+        "Bağlama noktasının koordinatı yok; koordinat vermek için Noktayı düzenle'yi kullanın",
+    "Accuracies are positive numbers in metres.": "Doğruluklar metre cinsinden pozitif sayılardır.",
+    "Accuracy X {x}, Y {y}, Z {z}": "Doğruluk X {x}, Y {y}, Z {z}",
+    "Accuracy X, Y, Z": "Doğruluk X, Y, Z",
+    "Check point (only measures the error)": "Denetim noktası (yalnızca hatayı ölçer)",
+    "Click the centre of the target of {p} in this photo to mark it.":
+        "{p} noktasını işaretlemek için bu fotoğrafta hedefin merkezine tıklayın.",
+    "Click the same spot of tie point {p} in this photo to mark it.":
+        "{p} bağlama noktasını işaretlemek için bu fotoğrafta aynı yere tıklayın.",
+    "Control point (used in the adjustment)": "YKN (dengelemede kullanılır)",
+    "Coordinates in the system of the control points, accuracies in metres.":
+        "Koordinatlar kontrol noktalarının sisteminde, doğruluklar metre cinsinden.",
+    "Coordinates in {crs}, accuracies in metres.": "Koordinatlar {crs} sisteminde, doğruluklar metre cinsinden.",
+    "Double-click a name or a coordinate to change it; right click a point for more.":
+        "Değiştirmek için ada ya da koordinata çift tıklayın; diğer işlemler için noktaya sağ tıklayın.",
+    "Double-click to change": "Değiştirmek için çift tıklayın",
+    "Drag to move the photo, scroll to zoom, right click to remove the mark. N and P open the next and previous "
+    "photo, F the whole photo.":
+        "Fotoğrafı kaydırmak için sürükleyin, yakınlaştırmak için tekerleği çevirin, işareti kaldırmak için sağ "
+        "tıklayın. N ve P sonraki ve önceki fotoğrafı, F fotoğrafın tamamını açar.",
+    "Edit point": "Noktayı düzenle",
+    "Edit point {p}…": "{p} noktasını düzenle…",
+    "Give the point a name.": "Noktaya bir ad verin.",
+    "Marking is paused while processing runs.": "İşleme sürerken işaretleme duraklatıldı.",
+    "New control point": "Yeni kontrol noktası",
+    "New control point…": "Yeni kontrol noktası…",
+    "No photo to show for {p}.": "{p} için gösterilecek fotoğraf yok.",
+    "Remove point {p}…": "{p} noktasını kaldır…",
+    "Remove {p} and its marks in {n} photos?": "{p} noktası ve {n} fotoğraftaki işaretleri kaldırılsın mı?",
+    "Remove {p}?": "{p} kaldırılsın mı?",
+    "Select a point in the table to mark it in the photos.": "Fotoğraflarda işaretlemek için tablodan bir nokta seçin.",
+    "The dashed circle shows where it is expected.": "Kesikli çember noktanın beklenen yerini gösterir.",
+    "Tie point (no coordinates)": "Bağlama noktası (koordinatsız)",
+    "Type a number for {a} of {p}.": "{p} noktasının {a} değeri için bir sayı yazın.",
+    "Type a number for {a}.": "{a} için bir sayı yazın.",
+    "Type in a surveyed point (control or check point) with its coordinates":
+        "Ölçülmüş bir noktayı (YKN ya da denetim noktası) koordinatlarıyla elle girin",
+    "X (easting)": "X (sağa)",
+    "Y (northing)": "Y (yukarı)",
+    "Z (height)": "Z (yükseklik)",
+    "e.g. GCP7": "ör. YKN7",
+    "{p} is marked in this photo. Click again to move the mark, right click to remove it.":
+        "{p} bu fotoğrafta işaretli. İşareti taşımak için yeniden tıklayın, kaldırmak için sağ tıklayın.",
 }

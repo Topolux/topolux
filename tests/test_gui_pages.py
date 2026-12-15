@@ -937,3 +937,85 @@ def test_photo_folder_card_and_pause_bar(qapp, tmp_path):
     assert not page.pause_bar.isHidden()
     page.set_paused(False)
     assert page.pause_bar.isHidden()
+
+
+def test_control_points_typed_and_edited_in_the_table(qapp, tmp_path):
+    """New points typed by hand, names and coordinates edited in the table, and the hint over the photo."""
+    import csv
+
+    from PIL import Image
+    from PySide6.QtCore import Qt
+    from topolux.core.config import load_config
+    from topolux.gui.control_page import C_NAME, C_ROLE, C_X, C_Z, ControlPage, PointDialog, parse_number
+
+    (tmp_path / "images").mkdir()
+    for k in range(2):
+        Image.new("RGB", (64, 48), (90, 90, 90)).save(tmp_path / "images" / f"p{k}.jpg")
+    (tmp_path / "topolux.toml").write_text('[project]\nimages = "images"\n[crs]\ntarget = "EPSG:5256"\n')
+    cfg = load_config(tmp_path / "topolux.toml")
+    page = ControlPage()
+    page.set_project(cfg)
+    page.wait_metadata()
+    assert page.new_btn.isEnabled() and "Select a point" in page.hint_text()
+
+    assert parse_number(" 4 512 300,25 ") == pytest.approx(4512300.25) and parse_number("") is None
+    with pytest.raises(ValueError):
+        parse_number("abc")
+
+    # the dialog checks what is typed before it closes
+    dlg = PointDialog(page, None, "EPSG:5256", page.session.points)
+    dlg.name.setText("K1")
+    dlg.xyz[0].setText("452100,5")
+    dlg.xyz[1].setText("4280200.25")
+    dlg.submit()
+    assert dlg.values is None and "Z" in dlg.msg.text()
+    dlg.xyz[2].setText("1105.3")
+    dlg.sigma[2].setText("0")
+    dlg.submit()
+    assert dlg.values is None
+    dlg.sigma[2].setText("0.05")
+    dlg.submit()
+    assert dlg.values == {"name": "K1", "role": "gcp", "xyz": (452100.5, 4280200.25, 1105.3),
+                          "sigma": (0.02, 0.02, 0.05)}
+
+    assert page.new_point(dlg.values) == "K1" and page.point == "K1"
+    assert page.new_point({"name": "K1", "xyz": (1, 2, 3)}) is None and "K1" in page.table_msg.text()
+    assert page.new_point({"name": "K2", "xyz": (452150.0, 4280250.0, 1101.0), "role": "cp"}) == "K2"
+    assert page.table.rowCount() == 2
+    assert "Click the centre of the target of K2" in page.hint_text()
+
+    def row_of(name):
+        return next(i for i in range(page.table.rowCount()) if page.table.item(i, C_NAME).data(Qt.UserRole) == name)
+
+    # a coordinate and a name typed in the cells
+    page.table.item(row_of("K1"), C_Z).setText("1106,0")
+    qapp.processEvents()
+    assert page.session.points["K1"].xyz[2] == pytest.approx(1106.0)
+    page.table.item(row_of("K1"), C_X).setText("east")
+    qapp.processEvents()
+    assert page.session.points["K1"].xyz[0] == pytest.approx(452100.5) and "number" in page.table_msg.text()
+    assert page.point == "K1"
+    page.view.placed.emit(30.0, 20.0)
+    assert len(page.session.marks_of("K1")) == 1 and "is marked in this photo" not in page.hint_text()
+    page.photos.setCurrentRow(0)
+    assert "K1 is marked in this photo" in page.hint_text()
+    page.table.item(row_of("K1"), C_NAME).setText("BM1")
+    qapp.processEvents()
+    assert "K1" not in page.session.points and len(page.session.marks_of("BM1")) == 1 and page.point == "BM1"
+    page.table.item(row_of("BM1"), C_NAME).setText("K2")  # taken: refused, nothing changes
+    qapp.processEvents()
+    assert set(page.session.points) == {"BM1", "K2"} and "K2" in page.table_msg.text()
+    assert page.table.cellWidget(row_of("K2"), C_ROLE).currentData() == "cp"
+
+    # a tie point has no coordinates to edit until it gets some
+    t = page.add_tie_point()
+    assert not page.table.item(row_of(t), C_X).flags() & Qt.ItemIsEditable
+    assert "tie point" in page.hint_text()
+    assert page.edit_point(t, xyz=(452120.0, 4280220.0, 1100.0)) == t and page.session.points[t].role == "gcp"
+
+    with open(tmp_path / "control_points.csv") as fh:
+        rows = {r["name"]: r for r in csv.DictReader(fh)}
+    assert set(rows) == {"BM1", "K2", t} and float(rows["BM1"]["z"]) == pytest.approx(1106.0)
+    assert rows["K2"]["role"] == "cp"
+    with open(tmp_path / "control_marks.csv") as fh:
+        assert [r["point"] for r in csv.DictReader(fh)] == ["BM1"]

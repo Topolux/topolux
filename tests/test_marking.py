@@ -204,3 +204,34 @@ def test_tie_point_words_in_csv(tmp_path):
     (tmp_path / "bad.csv").write_text("name,x,y,z,role\nB,,,,gcp\n")
     with pytest.raises(ValueError):
         read_control(tmp_path / "bad.csv")
+
+
+def test_points_added_and_edited_by_hand(scene, tmp_path):
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    g1 = s.points["G1"].xyz.copy()
+    # a new surveyed point typed by hand, with default accuracies
+    assert s.add_point(" N1 ", (g1[0] + 1, g1[1], g1[2])) == "N1"
+    assert s.points["N1"].role == "gcp" and s.points["N1"].sigma == (0.02, 0.02, 0.03)
+    for bad in [dict(name="N1", xyz=g1), dict(name="", xyz=g1), dict(name="N2", xyz=(1, 2, None)),
+                dict(name="N2", xyz=g1, role="mtp"), dict(name="N2", xyz=g1, sigma=(0.01, 0, 0.02))]:
+        with pytest.raises(ValueError):
+            s.add_point(**bad)
+    # renaming carries the marks; coordinates, accuracies and role change in place
+    im = next(k[1] for k in truth if k[0] == "G1")
+    s.set_mark("G1", im, truth[("G1", im)])
+    assert s.edit_point("G1", new_name="A1", xyz=g1 + [0, 0, 0.5], sigma=(0.01, 0.01, 0.02), role="cp") == "A1"
+    assert "G1" not in s.points and list(s.marks_of("A1")) == [im]
+    assert np.allclose(s.marks_of("A1")[im], truth[("G1", im)])
+    assert s.points["A1"].role == "cp" and s.points["A1"].xyz[2] == pytest.approx(g1[2] + 0.5)
+    with pytest.raises(ValueError):
+        s.edit_point("A1", new_name="N1")
+    with pytest.raises(ValueError):
+        s.edit_point("A1", xyz=(g1[0], None, g1[2]))
+    # a tie point given coordinates becomes a control point
+    t = s.add_tie_point()
+    assert s.edit_point(t, xyz=g1) == t and s.points[t].role == "gcp"
+    s.save(tmp_path / "points.csv", tmp_path / "obs.csv")
+    cs = read_control(tmp_path / "points.csv", tmp_path / "obs.csv", crs=CRS)
+    assert cs.points["A1"].role == "cp" and cs.points["A1"].sigma == pytest.approx((0.01, 0.01, 0.02))
+    assert "N1" in cs.points and cs.observations_of("A1")
