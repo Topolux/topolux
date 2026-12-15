@@ -13,7 +13,7 @@ from topolux.core.pipeline import BaseStage
 from topolux.core.registry import STAGES
 from topolux.raster.preview import save_png
 from topolux.stages._util import file_signature, write_json
-from topolux.stages.importer import project_images
+from topolux.stages.importer import image_names, project_images
 
 log = logging.getLogger(__name__)
 
@@ -36,9 +36,11 @@ class CheckStage(BaseStage):
         cfg = ctx.config
         out = ctx.stage_dir(self.name)
         try:
-            res = check_images(project_images(cfg, keep_excluded=True), cfg.image_dir,
+            paths = project_images(cfg, keep_excluded=True)
+            res = check_images(paths, cfg.image_dir,
                                CheckOptions.from_config(cfg, ctx.threads), excluded=cfg.project.exclude,
-                               cache_path=out / "pixels.json", progress=ctx.progress)
+                               cache_path=out / "pixels.json", progress=ctx.progress,
+                               names=image_names(cfg, paths))
         except Exception as exc:  # noqa: BLE001 - the check only warns; it never stops the processing
             log.warning("photo check failed: %s", exc)
             res = CheckResult([], {"error": str(exc) or type(exc).__name__})

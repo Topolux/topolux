@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.19.1
+
+Fixes from the first field tests: photos in several folders, a stop for
+marking the control points, and the terrain model on large surfaces.
+
+- **Several photo folders:** `[project] extra_images` (the **Photo folders**
+  card on the Project page, `topolux init --more-images`) adds the folders
+  of another flight or camera to the project; **Include sub folders**
+  (`recursive`) searches their sub folders too. RTK/PPK event files are
+  matched to the photos of their own folder.
+- **Copies counted once:** a photo found in two folders, such as DJI
+  `images` and `output` with edited EXIF, is used once (the copy with a
+  position is kept). The picture data is compared, not the tags; the
+  skipped copies are listed (`skip_copies`).
+- **Stop for the control points:** with control or check points that are
+  not marked yet, processing stops after the alignment and
+  georeferencing; mark them on the aligned model and **Continue
+  processing** adjusts the model on the marks and runs the rest without
+  aligning again. `[control] pause = "never"` and `topolux run --no-pause`
+  run everything at once.
+- **Terrain model memory:** the DTM was built with whole-grid coordinate
+  arrays in double precision, which needed several GB on a fine DSM
+  (5.6 GB per array for a 755 million cell grid). It is now built in bands
+  of rows into a file-backed grid, so its memory no longer grows with the
+  surface size, and the result is the same.
+- Projects made with 1.19.0 are not processed again after the update: the
+  new settings count only when they are changed.
+
 ## 1.19.0
 
 Semi-automatic building extraction: Topolux draws building candidates and

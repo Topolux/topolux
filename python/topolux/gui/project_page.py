@@ -56,11 +56,20 @@ def lever_arm_text(values) -> str:
 
 
 def survey_project(cfg: Config) -> scan.SurveyScan:
-    """Scan the photos of a project and count its control and check points."""
+    """Scan the photos of a project (all its photo folders) and count its control and check points."""
     folder = cfg.project.images if Path(cfg.project.images).is_absolute() else cfg.base_dir / cfg.project.images
     from topolux.closerange.video import project_videos
+    from topolux.stages.importer import gather_images
 
-    s = scan.scan_folder(folder, None, 8, cfg.project.recursive)
+    try:
+        photos, copies = gather_images(cfg, keep_excluded=True)
+    except Exception:  # noqa: BLE001 - e.g. a missing image list: the folder alone
+        photos, copies = None, []
+    s = scan.scan_folder(folder, None, 8, cfg.project.recursive, images=photos)
+    s.copies = len(copies)
+    if copies:
+        s.warnings.append(("{n} photos are second copies of photos in another folder and are left out (e.g. "
+                           "{f}).", {"n": len(copies), "f": copies[0].skipped.name}))
     try:
         s.videos = project_videos(cfg)
     except Exception:  # noqa: BLE001 - shown without videos
@@ -128,6 +137,74 @@ class PathRow(QWidget):
             self._typed()
 
 
+class FolderList(QWidget):
+    """The photo folders of a project: the main one, more folders (e.g. a second flight) and whether
+    their sub folders count. ``edited(key, value)`` gives the changed setting."""
+
+    edited = Signal(str, object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.base = Path.cwd()
+        self.extra: list[Path] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(4)
+        lay.addLayout(self.rows)
+        bottom = QHBoxLayout()
+        self.add_btn = button(tr("Add folder…"), "flat", "folder", self._add,
+                              tr("Photos of another flight or camera, processed together with these"))
+        bottom.addWidget(self.add_btn)
+        self.recursive = Switch(tr("Include sub folders"))
+        self.recursive.setToolTip(tr("Also take the photos in the sub folders of each folder"))
+        self.recursive.toggled.connect(lambda on: self.edited.emit("project.recursive", on))
+        bottom.addWidget(self.recursive)
+        bottom.addStretch(1)
+        lay.addLayout(bottom)
+
+    def set_config(self, cfg: Config):
+        self.base = cfg.base_dir
+        self.extra = list(cfg.project.extra_images)
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.rows.addWidget(self._row(cfg.resolve(cfg.project.images), None))
+        for i, f in enumerate(self.extra):
+            self.rows.addWidget(self._row(cfg.resolve(f), i))
+        self.recursive.blockSignals(True)
+        self.recursive.setChecked(cfg.project.recursive)
+        self.recursive.blockSignals(False)
+
+    def _row(self, path: Path, index: int | None) -> QWidget:
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        text = label(str(path), "muted" if path.is_dir() else "error", selectable=True)
+        if not path.is_dir():
+            text.setToolTip(tr("This folder does not exist"))
+        h.addWidget(text, 1)
+        if index is None:
+            h.addWidget(label(tr("Main folder"), "muted"))
+        else:
+            h.addWidget(button(tr("Remove"), "flat", "x", lambda _=False, i=index: self._remove(i),
+                               tr("Leave the photos of this folder out of the project")))
+        return w
+
+    def _add(self):
+        d = QFileDialog.getExistingDirectory(self, tr("Choose a photo folder"), str(self.base))
+        if d:
+            new = F.relative_path(Path(d), self.base)
+            if new not in self.extra:
+                self.edited.emit("project.extra_images", [*self.extra, new])
+
+    def _remove(self, i: int):
+        self.edited.emit("project.extra_images", [p for k, p in enumerate(self.extra) if k != i])
+
+
 class OverviewView(QWidget):
     """The everyday view of a project."""
 
@@ -177,6 +254,12 @@ class OverviewView(QWidget):
         self.notes = label("", "warn", wrap=True)
         self.notes.hide()
         lay.addWidget(self.notes)
+        fc = Card(tr("Photo folders"), tr("Add the folder of each flight; a photo that is in two folders is used "
+                                          "once."))
+        self.folders = FolderList()
+        self.folders.edited.connect(self.edited.emit)
+        fc.add(self.folders)
+        lay.addWidget(fc)
         self.check = CheckCard()
         lay.addWidget(self.check)
         # kind of project
@@ -394,6 +477,7 @@ class OverviewView(QWidget):
                        name or (tr("UTM zone of the area") if not cfg.crs.target else ""))
         self.crs_hint.setText(tr("Suggested for this area: {n}", n=crs_items(lat, lon)[0][1])
                               if lat is not None else "")
+        self.folders.set_config(cfg)
         self.gcp.set(cfg.control.file, cfg.base_dir)
         self.obs.set(cfg.control.observations, cfg.base_dir)
         self._fill_positions(cfg, lat, lon)
@@ -517,7 +601,8 @@ class ProjectPage(QStackedWidget):
     def set_config(self, cfg: Config, rescan: bool = False):
         self.cfg = cfg
         key = (str(cfg.base_dir / cfg.project.images), cfg.project.recursive, str(cfg.control.file),
-               cfg.video.scan, tuple(map(str, cfg.video.files)))
+               cfg.video.scan, tuple(map(str, cfg.video.files)), tuple(map(str, cfg.project.extra_images)),
+               cfg.project.skip_copies)
         if rescan or key != self._scan_key:
             self._scan_key = key
             self.survey = None

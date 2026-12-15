@@ -14,9 +14,11 @@ them).
 | `name` | `"topolux-project"` | Shown in the report. |
 | `mode` | `"aerial"` | `aerial` (drone survey: DSM, DTM, orthomosaic) or `closerange` (terrestrial, rooms, objects: full 3D mesh, local frame). The mode changes the defaults of other sections; see [close range](closerange.md). |
 | `images` | `"images"` | Folder with the photos. |
+| `extra_images` | `[]` | More photo folders, such as a second flight or another camera, processed together with `images`: `extra_images = ["../flight2", "D:/oblique"]`. Their photos are named `<folder name>/<photo>` in the project; the photos are linked (or copied) into the work folder. |
 | `workdir` | `"topolux_out"` | Output folder. |
 | `image_extensions` | JPEG, PNG, TIFF, HEIC/HEIF and RAW (DNG, CR2, CR3, NEF, ARW, ...) | Files taken as images. HEIC and RAW are converted to JPEG once, in the work folder. When one shot is in two formats, the JPEG is used. |
-| `recursive` | `false` | Look in sub-folders too. |
+| `recursive` | `false` | Look in sub-folders too, in `images` and in every folder of `extra_images`. A folder of `extra_images` with no photos of its own is always searched in its sub-folders. |
+| `skip_copies` | `true` | A photo that is in two folders (for example DJI `images` and `output`, the second with edited EXIF) is used once: the copy with a position, otherwise the first one found. The picture data is compared, not the file or its tags. The skipped copies are listed in the import step and the Project page. |
 | `image_list` | none | Text file of image names (relative to `images`, one per line); only these are used. `topolux split` writes one per submodel. |
 | `masks` | none | Folder of PNG masks (`<image name>.png` or `<image stem>.png`), black where the image is to be ignored. |
 | `groups` | `[]` | Sub folders with their own settings: `{ folder = "ground", positions = "none" }` leaves the GPS of those images out. |
@@ -98,6 +100,7 @@ for every key.
 | `observations` | | Image measurements: `point, image, u, v` (pixels). |
 | `format` | `"auto"` | Reader plugin name (`gcp_list.txt` is read too). |
 | `crs` | target CRS | CRS of the points. |
+| `pause` | `"auto"` | `auto`: when the project has control or check points that are not marked in at least two photos, **Start processing** (and `topolux run`) stops after the alignment and georeferencing, so the points can be marked on the aligned model; the next run adjusts the model on the marks and goes on without aligning again. `never` runs everything at once. |
 
 ## `[sfm]`
 

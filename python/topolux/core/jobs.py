@@ -24,9 +24,10 @@ STATES = ("ready", "running", "done", "failed", "cancelled")
 
 class Job:
     def __init__(self, project, targets=None, force=(), until: str | None = None, on_event=None,
-                 event_log: bool = True):
+                 event_log: bool = True, pause: bool = True):
         self.project = project
         self.targets, self.force, self.until = targets, force, until
+        self.pause = pause
         self.cancel_token = CancelToken()
         self.state = "ready"
         self.error: BaseException | None = None
@@ -107,7 +108,7 @@ class Job:
         sink = fanout(self._record, self._log, self._on_event)
         try:
             self._ctx = self.project.run(self.targets, self.force, self.until, on_event=sink,
-                                         cancel=self.cancel_token)
+                                         cancel=self.cancel_token, pause=self.pause)
             self.state = "done"
         except Cancelled as exc:
             self.error = exc

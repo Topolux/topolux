@@ -89,8 +89,29 @@ def sample_bilinear(grid: np.ndarray, spec: GridSpec, x: np.ndarray, y: np.ndarr
     return out
 
 
-def resample_bilinear(grid: np.ndarray, src: GridSpec, dst: GridSpec) -> np.ndarray:
-    """Bilinear resampling of ``grid`` onto the cell centres of ``dst``."""
-    xs, ys = dst.cell_centers()
+BAND_CELLS = 4_000_000  # cells per band when a whole grid is worked through row by row
+
+
+def band_rows(ncols: int, cells: int | None = None) -> int:
+    """Rows per band so a band holds about ``cells`` cells (default :data:`BAND_CELLS`)."""
+    return max(1, int(BAND_CELLS if cells is None else cells) // max(1, int(ncols)))
+
+
+def resample_rows(grid: np.ndarray, src: GridSpec, dst: GridSpec, r0: int, r1: int) -> np.ndarray:
+    """Bilinear resampling of ``grid`` onto rows ``r0:r1`` of ``dst`` (float32)."""
+    xs = dst.x_left + (np.arange(dst.ncols) + 0.5) * dst.res
+    ys = dst.y_top - (np.arange(r0, r1) + 0.5) * dst.res
     X, Y = np.meshgrid(xs, ys)
-    return sample_bilinear(grid, src, X.ravel(), Y.ravel()).reshape(dst.nrows, dst.ncols).astype(np.float32)
+    return sample_bilinear(grid, src, X.ravel(), Y.ravel()).reshape(r1 - r0, dst.ncols).astype(np.float32)
+
+
+def resample_bilinear(grid: np.ndarray, src: GridSpec, dst: GridSpec, out: np.ndarray | None = None) -> np.ndarray:
+    """Bilinear resampling of ``grid`` onto the cell centres of ``dst``, in bands of rows so large
+    grids need little memory; ``out`` (e.g. a memory-mapped grid) receives the result."""
+    if out is None:
+        out = np.empty((dst.nrows, dst.ncols), np.float32)
+    step = band_rows(dst.ncols)
+    for r0 in range(0, dst.nrows, step):
+        r1 = min(dst.nrows, r0 + step)
+        out[r0:r1] = resample_rows(grid, src, dst, r0, r1)
+    return out

@@ -120,7 +120,8 @@ class CheckCard(Card):
     @staticmethod
     def key(cfg) -> tuple:
         return (str(cfg.image_dir), cfg.project.recursive, tuple(sorted(cfg.project.exclude)), cfg.project.mode,
-                tuple(sorted(cfg.check.model_dump().items())))
+                tuple(sorted(cfg.check.model_dump().items())), tuple(map(str, cfg.project.extra_images)),
+                cfg.project.skip_copies)
 
     def request(self, cfg, force: bool = False) -> None:
         """Check the photos of ``cfg`` unless the same check already ran or runs."""

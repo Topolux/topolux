@@ -23,7 +23,7 @@ import numpy as np
 
 from topolux import accel
 from topolux.raster.dsm import robust_bounds
-from topolux.raster.grid import GridSpec, sample_bilinear
+from topolux.raster.grid import GridSpec, band_rows, resample_rows, sample_bilinear
 
 log = logging.getLogger(__name__)
 
@@ -102,8 +102,14 @@ def smrf(xyz: np.ndarray, params: SmrfParams | None = None, spec: GridSpec | Non
 
 
 def build_dtm(xyz: np.ndarray, out_spec: GridSpec, params: SmrfParams | None = None,
-              coverage: np.ndarray | None = None) -> tuple[np.ndarray, SmrfResult]:
-    """DTM on ``out_spec`` (NaN outside ``coverage`` if given) and the filter result."""
+              coverage: np.ndarray | None = None, out: np.ndarray | None = None) -> tuple[np.ndarray, SmrfResult]:
+    """DTM on ``out_spec`` (NaN outside ``coverage`` if given: a bool grid, or a height grid that is
+    NaN where there is no surface) and the filter result.
+
+    The output grid is filled in bands of rows, so a fine grid of hundreds of millions of cells
+    needs only the memory of one band besides the grid itself; ``out`` (e.g. a memory-mapped grid
+    from :func:`topolux.raster.tiles.create_grid`) receives it.
+    """
     xyz = np.asarray(xyz, np.float64)
     p = params or SmrfParams()
     # the filter grid covers the output grid so the terrain is defined everywhere in it
@@ -112,12 +118,23 @@ def build_dtm(xyz: np.ndarray, out_spec: GridSpec, params: SmrfParams | None = N
                                  max(p.cell, out_spec.res))
     res = smrf(xyz, p, fspec)
     g = xyz[res.ground]
-    mean, count = accel.rasterize(g, out_spec.x_left, out_spec.y_top, out_spec.res, out_spec.nrows,
-                                  out_spec.ncols, "mean")
-    xs, ys = out_spec.cell_centers()
-    X, Y = np.meshgrid(xs, ys)
-    base = sample_bilinear(res.surface, res.spec, X.ravel(), Y.ravel()).reshape(X.shape)
-    dtm = np.where(count > 0, mean, base).astype(np.float32)
-    if coverage is not None:
-        dtm[~coverage] = np.nan
-    return dtm, res
+    if out is None:
+        out = np.empty((out_spec.nrows, out_spec.ncols), np.float32)
+    rows = np.floor((out_spec.y_top - g[:, 1]) / out_spec.res).astype(np.int64)
+    order = np.argsort(rows, kind="stable")
+    rows = rows[order]
+    step = band_rows(out_spec.ncols)
+    for r0 in range(0, out_spec.nrows, step):
+        r1 = min(out_spec.nrows, r0 + step)
+        a, b = np.searchsorted(rows, [r0, r1])
+        band = GridSpec(out_spec.x_left, out_spec.y_top - r0 * out_spec.res, out_spec.res, r1 - r0, out_spec.ncols)
+        base = resample_rows(res.surface, res.spec, out_spec, r0, r1)
+        if b > a:
+            mean, count = accel.rasterize(g[order[a:b]], band.x_left, band.y_top, band.res, band.nrows,
+                                          band.ncols, "mean")
+            base = np.where(np.asarray(count) > 0, np.asarray(mean, np.float32), base)
+        if coverage is not None:
+            cov = np.asarray(coverage[r0:r1])
+            base[~(np.isfinite(cov) if cov.dtype.kind == "f" else cov.astype(bool))] = np.nan
+        out[r0:r1] = base
+    return out, res

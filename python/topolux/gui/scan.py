@@ -45,6 +45,7 @@ class SurveyScan:
     videos: list[Path] = field(default_factory=list)  # videos whose key frames become photos
     video_seconds: float = 0.0  # total length of the videos
     converted: int = 0  # HEIC/HEIF and RAW photos, converted to JPEG when the project runs
+    copies: int = 0  # second copies of photos in another folder, left out
 
     def messages(self) -> list[str]:
         """The warnings in the interface language."""
@@ -133,10 +134,11 @@ def suggest_mode(s: SurveyScan) -> str:
 
 
 def scan_folder(folder: str | Path, progress=None, threads: int = 8, recursive: bool = False,
-                videos: list[Path] | None = None) -> SurveyScan:
+                videos: list[Path] | None = None, images: list[Path] | None = None) -> SurveyScan:
     """Read the metadata of every photo in ``folder`` (``progress(done, total)`` is called as it goes).
 
     ``videos``: video files picked one by one; without it the videos in the folder are listed.
+    ``images``: the photos to read (e.g. of several folders); without it those in the folder.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -146,7 +148,8 @@ def scan_folder(folder: str | Path, progress=None, threads: int = 8, recursive: 
     if videos is not None:
         scan = SurveyScan(folder, [], videos=[Path(v) for v in videos])
     else:
-        scan = SurveyScan(folder, list_images(folder, recursive=recursive), videos=list_videos(folder, recursive))
+        photos = list_images(folder, recursive=recursive) if images is None else [Path(p) for p in images]
+        scan = SurveyScan(folder, photos, videos=list_videos(folder, recursive))
     scan.converted = sum(needs_conversion(p) for p in scan.images)
     scan.video_seconds = sum(_video_seconds(v) for v in scan.videos)
     metas = []

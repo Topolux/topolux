@@ -34,6 +34,17 @@ cd survey
 topolux run
 ```
 
+With control points, `topolux run` stops after the alignment while the
+points are not yet marked in two photos each (mark them on the **Points**
+page, or give `--observations`), and the next `topolux run` goes on from
+there; `topolux run --no-pause` runs everything at once.
+
+Photos in several folders, for example two flights:
+
+```
+topolux init survey --images flight1 --more-images flight2 --more-images oblique --recursive
+```
+
 `topolux status` shows which stages are done; `topolux run dsm` runs one stage
 and the stages it needs. Changing an option reruns only the stages that
 depend on it.

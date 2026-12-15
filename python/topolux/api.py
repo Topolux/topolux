@@ -20,6 +20,8 @@ from topolux import accel
 from topolux.core.config import Config, default_config_toml, load_config
 from topolux.core.pipeline import Context, Pipeline
 
+PAUSE_AFTER = "georef"  # a run that waits for the control point marks stops after this stage
+
 
 class Project:
     def __init__(self, config: str | Path | Config):
@@ -52,20 +54,62 @@ class Project:
         return self._pipeline
 
     def run(self, targets=None, force=(), until: str | None = None, stages: list | None = None,
-            on_event=None, cancel=None) -> Context:
-        """Run the pipeline; see :meth:`topolux.core.pipeline.Pipeline.run`."""
+            on_event=None, cancel=None, pause: bool = True) -> Context:
+        """Run the pipeline; see :meth:`topolux.core.pipeline.Pipeline.run`.
+
+        A whole run (no ``targets``, ``until`` or ``stages``) stops after the photos are aligned
+        when the control points still have to be marked (see :meth:`pause_reason`); the context
+        then has ``metrics["paused"]``. ``pause=False`` runs through.
+        """
         c = self.config.compute
         accel.set_native(c.native)
         if c.threads:
             accel.set_threads(c.threads)
+        reason = None
+        if pause and targets is None and until is None and stages is None:
+            reason = self.pause_reason()
+            if reason:
+                until = PAUSE_AFTER
         pipe = Pipeline(self.config, stages) if stages is not None else self.pipeline
-        return pipe.run(targets, force, until, on_event=on_event, cancel=cancel)
+        ctx = pipe.run(targets, force, until, on_event=on_event, cancel=cancel)
+        if reason:
+            ctx.metrics["paused"] = {"after": PAUSE_AFTER, "reason": reason}
+            if on_event is not None:
+                from topolux.core.events import Event
 
-    def start(self, targets=None, force=(), until: str | None = None, on_event=None):
+                on_event(Event("log", PAUSE_AFTER, None, reason, data={"paused": True, "after": PAUSE_AFTER}))
+        return ctx
+
+    def pause_reason(self) -> str | None:
+        """Why a whole run stops after the alignment, or None: the project has control or check points
+        and none of them is marked in two photos yet (``[control] pause``)."""
+        cfg = self.config
+        c = cfg.control
+        if c.pause == "never" or c.file is None or cfg.scale.targets != "none":
+            return None
+        try:
+            from topolux.io.control import read_control
+
+            cs = read_control(cfg.resolve(c.file), cfg.resolve(c.observations), c.format,
+                              c.crs or cfg.crs.target)
+        except Exception:  # noqa: BLE001 - a broken file stops the control stage with its own message
+            return None
+        points = [n for n, p in cs.points.items() if p.role in ("gcp", "cp")]
+        if not points:
+            return None
+        photos: dict[str, set] = {}
+        for o in cs.observations:
+            photos.setdefault(o.point, set()).add(o.image)
+        if any(len(photos.get(n, ())) >= 2 for n in points):
+            return None
+        return (f"photos aligned; mark the {len(points)} control and check points in the photos, then run "
+                "again to adjust the model on them and continue")
+
+    def start(self, targets=None, force=(), until: str | None = None, on_event=None, pause: bool = True):
         """Run in a background thread; returns a :class:`~topolux.core.jobs.Job` (progress, cancel)."""
         from topolux.core.jobs import Job
 
-        return Job(self, targets, force, until, on_event).start()
+        return Job(self, targets, force, until, on_event, pause=pause).start()
 
     def reload(self) -> None:
         """Read ``topolux.toml`` again (after it was edited)."""

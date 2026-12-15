@@ -83,3 +83,19 @@ def test_las_classification_roundtrip(tmp_path):
     back, _, c = read_las(tmp_path / "c.las", with_classification=True)
     np.testing.assert_array_equal(c, cls)
     np.testing.assert_allclose(back - [500000.0, 4500000.0, 0.0], xyz, atol=1e-3)
+
+
+def test_dtm_in_bands_matches_one_piece(town, monkeypatch, tmp_path):
+    """A fine grid is filled band by band (into a grid on disk): the same result as one band."""
+    from topolux.raster import grid as gridmod
+    from topolux.raster import tiles
+
+    xyz, _ = town
+    spec = GridSpec.from_bounds(0, 0, 200, 200, 0.5)
+    whole, _ = build_dtm(xyz, spec)
+    monkeypatch.setattr(gridmod, "BAND_CELLS", 3 * spec.ncols + 7)  # bands of 3 rows
+    cover = np.full((spec.nrows, spec.ncols), 1.0, np.float32)
+    cover[:20] = np.nan
+    banded, _ = build_dtm(xyz, spec, coverage=cover, out=tiles.create_grid(tmp_path / "dtm.npy", spec))
+    np.testing.assert_allclose(np.asarray(banded)[20:], whole[20:], atol=1e-5, equal_nan=True)
+    assert np.isnan(np.asarray(banded)[:20]).all()

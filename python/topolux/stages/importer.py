@@ -54,9 +54,44 @@ def sub_folders(root: Path) -> list[Path]:
     return sorted(d for d in root.iterdir() if d.is_dir() and not d.name.startswith((".", "_", "video_")))
 
 
-def project_images(cfg, keep_excluded: bool = False) -> list[Path]:
-    """Images of the project: the image folder, limited to ``project.image_list`` when it is set,
-    without the photos in ``project.exclude`` (unless ``keep_excluded``)."""
+def image_sources(cfg) -> list[tuple[Path, str]]:
+    """Photo folders of the project and the prefix of their photo names.
+
+    The main folder (``project.images``) names its photos by their path in it; each folder of
+    ``project.extra_images`` by its own name, then the path in it (``flight2/DJI_0001.JPG``).
+    """
+    root = cfg.image_dir
+    out = [(root, "")]
+    used = {""}
+    for f in cfg.project.extra_images:
+        d = cfg.resolve(f)
+        if d is None or any(d == r for r, _ in out):
+            continue
+        base = d.name or "photos"
+        name, k = base, 2
+        while name in used or (root / name).exists():  # no clash with a sub folder of the main folder
+            name, k = f"{base}_{k}", k + 1
+        used.add(name)
+        out.append((d, name + "/"))
+    return out
+
+
+def image_names(cfg, paths) -> list[str]:
+    """Names of photos (paths in the project's photo folders) as the processing uses them."""
+    sources = image_sources(cfg)
+    names = []
+    for p in paths:
+        p = Path(p)
+        for root, prefix in sources:
+            if p.is_relative_to(root):
+                names.append(prefix + p.relative_to(root).as_posix())
+                break
+        else:
+            names.append(p.name)
+    return names
+
+
+def _scan_main(cfg) -> list[Path]:
     root = cfg.image_dir
     exts = cfg.project.image_extensions
     paths = scan_images(root, exts, cfg.project.recursive) if root.is_dir() else []
@@ -69,14 +104,57 @@ def project_images(cfg, keep_excluded: bool = False) -> list[Path]:
             if d.is_dir():
                 found.update(scan_images(d, exts, True))
         paths = sorted(found)
+    return paths
+
+
+def _scan_extra(cfg, d: Path) -> list[Path]:
+    if not d.is_dir():
+        return []
+    exts = cfg.project.image_extensions
+    paths = scan_images(d, exts, cfg.project.recursive)
+    if not paths and not cfg.project.recursive:
+        for sub in sub_folders(d):
+            paths += scan_images(sub, exts, True)
+    return sorted(paths)
+
+
+def gather_images(cfg, keep_excluded: bool = False) -> tuple[list[Path], list]:
+    """Photos of the project and the second copies left out (:class:`topolux.io.copies.Copy`)."""
+    sources = image_sources(cfg)
+    paths = _scan_main(cfg)
+    seen = set(paths)
+    for d, _ in sources[1:]:
+        for q in _scan_extra(cfg, d):
+            if q not in seen:
+                seen.add(q)
+                paths.append(q)
     if cfg.project.image_list is not None:
         lst = cfg.resolve(cfg.project.image_list)
         wanted = {ln.strip().replace("\\", "/") for ln in lst.read_text().splitlines() if ln.strip()}
-        paths = [p for p in paths if p.relative_to(root).as_posix() in wanted]
+        paths = [p for p, n in zip(paths, image_names(cfg, paths)) if n in wanted]
     if cfg.project.exclude and not keep_excluded:
         drop = {n.strip().replace("\\", "/") for n in cfg.project.exclude}
-        paths = [p for p in paths if p.relative_to(root).as_posix() not in drop]
-    return formats.drop_duplicates(paths)
+        paths = [p for p, n in zip(paths, image_names(cfg, paths)) if n not in drop]
+    paths = formats.drop_duplicates(paths)
+    copies = []
+    if cfg.project.skip_copies:
+        from topolux.io.copies import find_copies
+
+        paths, copies = find_copies(paths, max(1, cfg.compute.threads or 8))
+    return paths, copies
+
+
+def project_images(cfg, keep_excluded: bool = False) -> list[Path]:
+    """Images of the project: the photo folders (``project.images`` and ``project.extra_images``),
+    limited to ``project.image_list`` when it is set, without the photos in ``project.exclude``
+    (unless ``keep_excluded``) and without second copies of a photo in another folder."""
+    return gather_images(cfg, keep_excluded)[0]
+
+
+def needs_mirror(cfg) -> bool:
+    """True when the photos come from more than one folder: SfM and the later steps then read them
+    from one folder of links (see :func:`mirror_images`)."""
+    return len(image_sources(cfg)) > 1
 
 
 CONVERTED_MARK = ".converted"
@@ -86,17 +164,20 @@ def converted_root(cfg) -> Path:
     return cfg.workdir / "import" / "sfm_images"
 
 
-def mirror_images(paths: list[Path], root: Path, out: Path, threads: int = 4, progress=None) -> list[Path]:
+def mirror_images(paths: list[Path], root: Path, out: Path, threads: int = 4, progress=None,
+                  names: list[str] | None = None) -> list[Path]:
     """Images readable by COLMAP under ``out``: HEIC/HEIF and RAW files as JPEG copies, the others as
-    hard links (copies where links fail), with the same relative names apart from the suffix."""
+    hard links (symbolic links, then copies where links fail), with the same relative names (or
+    ``names``) apart from the suffix."""
     import os
     import shutil
     from concurrent.futures import ThreadPoolExecutor
 
     out.mkdir(parents=True, exist_ok=True)
+    rel_of = dict(zip(paths, names)) if names is not None else {}
 
     def one(p: Path) -> Path:
-        rel = p.relative_to(root).as_posix()
+        rel = rel_of.get(p) or p.relative_to(root).as_posix()
         if formats.needs_conversion(p):
             return formats.convert_to_jpeg(p, out / formats.converted_name(rel))
         dst = out / rel
@@ -109,7 +190,10 @@ def mirror_images(paths: list[Path], root: Path, out: Path, threads: int = 4, pr
         try:
             os.link(p, dst)
         except OSError:
-            shutil.copy2(p, dst)
+            try:
+                os.symlink(p.resolve(), dst)
+            except OSError:
+                shutil.copy2(p, dst)
         return dst
 
     res = []
@@ -118,7 +202,7 @@ def mirror_images(paths: list[Path], root: Path, out: Path, threads: int = 4, pr
             res.append(d)
             if progress and k % 20 == 0:
                 progress(k / max(1, len(paths)), f"converting images {k} of {len(paths)}")
-    (out / CONVERTED_MARK).write_text("HEIC/HEIF and RAW images converted to JPEG\n")
+    (out / CONVERTED_MARK).write_text("photos of the project in one folder; HEIC/HEIF and RAW as JPEG\n")
     return res
 
 
@@ -219,7 +303,11 @@ class ImportStage(BaseStage):
         root = cfg.image_dir
         if not root.is_dir():
             raise PipelineError(f"image folder {root} does not exist")
-        paths = project_images(cfg)
+        paths, copies = gather_images(cfg)
+        several = needs_mirror(cfg)
+        if several and (cfg.multispectral.enabled or cfg.thermal.enabled):
+            raise PipelineError("multispectral and thermal projects take their photos from one folder; "
+                                "clear [project] extra_images")
         ms = None
         if cfg.multispectral.enabled:
             from topolux.msi import prepare
@@ -236,16 +324,17 @@ class ImportStage(BaseStage):
             raise PipelineError(f"found {len(paths)} images in {root}; at least 2 are needed")
         mark = converted_root(cfg) / CONVERTED_MARK
         mark.unlink(missing_ok=True)
-        convert = ms is None and not cfg.thermal.enabled and any(formats.needs_conversion(p) for p in paths)
+        n_conv = sum(formats.needs_conversion(p) for p in paths)
+        convert = ms is None and not cfg.thermal.enabled and (n_conv > 0 or several)
         if convert:
-            n_conv = sum(formats.needs_conversion(p) for p in paths)
             try:
                 paths = mirror_images(paths, root, converted_root(cfg), ctx.threads,
-                                      lambda f, m: ctx.progress(0.4 * f, m))
+                                      lambda f, m: ctx.progress(0.4 * f, m), names=image_names(cfg, paths))
             except OSError as exc:
-                raise PipelineError(f"cannot convert an image: {exc}") from exc
+                raise PipelineError(f"cannot read an image: {exc}") from exc
             root = converted_root(cfg)
-            log.info("converted %d HEIC/HEIF or RAW images to JPEG", n_conv)
+            if n_conv:
+                log.info("converted %d HEIC/HEIF or RAW images to JPEG", n_conv)
         metas = read_many(paths, ctx.threads)
         bad = [m.path for m in metas if not m.width]
         if bad:
@@ -266,8 +355,14 @@ class ImportStage(BaseStage):
         metrics = {"images": len(iset.images), "cameras": len(iset.cameras), "position_source": pos.source}
         if rig_plan is not None and (rig_plan.active or rig_plan.oblique or cfg.rig.mode == "on"):
             metrics["rig"] = rig_plan.summary()
-        if convert:
+        if convert and n_conv:
             metrics["converted"] = n_conv
+        if several:
+            metrics["folders"] = [str(d) for d, _ in image_sources(cfg)]
+        if copies:
+            metrics["copies_skipped"] = len(copies)
+            metrics["copies"] = [{"skipped": str(c.skipped), "kept": str(c.kept)} for c in copies[:200]]
+            log.info("left out %d second copies of photos in another folder", len(copies))
         if pos.source == "none":
             for r in iset.images.values():
                 r.prior = None

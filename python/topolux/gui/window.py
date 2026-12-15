@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         self.project: topolux.Project | None = None
         self.job = None
         self.run_until: str | None = None
+        self.run_paused = False  # the running job stops after the alignment for the marks
         self.dirty = False
         self.run_started = 0.0
         self.log_queue: queue.Queue = queue.Queue()
@@ -111,7 +112,7 @@ class MainWindow(QMainWindow):
         self.a_new = act(tr("New project"), self.new_project, "Ctrl+N")
         self.a_open = act(tr("Open project"), self.choose_project, "Ctrl+O")
         self.a_save = act(tr("Save"), self.save_project, "Ctrl+S")
-        self.a_run = act(tr("Start processing"), lambda: self.run(), "F5")
+        self.a_run = act(tr("Start processing"), lambda: self.run(pause=not self.control.paused), "F5")
         self.a_rerun = act(tr("Process all again"), lambda: self.run(force=("all",)), "Shift+F5")
         self.a_stop = act(tr("Stop"), self.stop, "Esc")
         self.a_report = act(tr("Open full report"), self.open_report)
@@ -176,7 +177,8 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.h_progress)
         self.save_btn = button(tr("Save"), "flat", "check", self.save_project, tr("Save the settings (Ctrl+S)"))
         hl.addWidget(self.save_btn)
-        self.run_btn = button(tr("Start processing"), "primary", "play", lambda: self.run(),
+        self.run_btn = button(tr("Start processing"), "primary", "play",
+                              lambda: self.run(pause=not self.control.paused),
                               tr("Run every step that is not up to date (F5)"))
         self.stop_btn = button(tr("Stop"), "danger", "stop", self.stop, tr("Stop after the current step (Esc)"))
         hl.addWidget(self.run_btn)
@@ -193,8 +195,9 @@ class MainWindow(QMainWindow):
         self.control = ControlPage()
         self.control.files_changed.connect(self._control_files)
         self.control.align_requested.connect(lambda: self.run(until="georef"))
+        self.control.continue_requested.connect(lambda: self.run(pause=False))
         self.process = ProcessPage()
-        self.process.run_btn.clicked.connect(lambda: self.run())
+        self.process.run_btn.clicked.connect(lambda: self.run(pause=not self.control.paused))
         self.process.rerun_btn.clicked.connect(lambda: self.run(force=("all",)))
         self.process.stop_btn.clicked.connect(self.stop)
         self.map = MapPage()
@@ -476,7 +479,9 @@ class MainWindow(QMainWindow):
         self.log(tr("The sample survey is in {p}", p=root))
 
     # -- running ---------------------------------------------------------------------
-    def run(self, force=(), until: str | None = None):
+    def run(self, force=(), until: str | None = None, pause: bool = True):
+        """Run the project. A whole run stops after the alignment while the control points are not
+        marked yet (``[control] pause``) and opens the Points page; ``pause=False`` runs through."""
         if self.project is None or self.job is not None:
             return
         if colmap_setup.downloading(self):
@@ -489,6 +494,19 @@ class MainWindow(QMainWindow):
             return
         if self.dirty:
             self.save_project()
+        self.run_paused = False
+        if pause and until is None and not force:
+            try:
+                reason = self.project.pause_reason()
+            except Exception:  # noqa: BLE001 - runs through when the points cannot be read
+                reason = None
+            if reason:
+                from topolux.api import PAUSE_AFTER
+
+                until, self.run_paused = PAUSE_AFTER, True
+                self.log(tr("The control points are not marked yet: processing stops after the alignment so "
+                            "you can mark them."))
+        self.control.set_paused(False)
         self._fill_stages()
         self.project_page.set_running(True)
         self.control.set_running(True)
@@ -496,7 +514,7 @@ class MainWindow(QMainWindow):
         self.run_started = time.monotonic()
         self.process.set_running(True)
         self.process.headline.setText(tr("Processing"))
-        self.job = self.project.start(force=force, until=until)
+        self.job = self.project.start(force=force, until=until, pause=False)
         self.log(tr("Processing started"))
         self.show_page("process")
         self._update_actions()
@@ -566,6 +584,10 @@ class MainWindow(QMainWindow):
         self._update_actions()
         until, self.run_until = self.run_until, None
         self._refresh_control()
+        if self.run_paused and job.state == "done":
+            self.control.set_paused(True)
+            self.process.headline.setText(tr("Mark the control points"))
+            self.step_label.setText(tr("Aligned; waiting for the control point marks"))
         if job.state == "done" and self.current_page() == "process":
             nxt = "control" if until == "georef" else "results"
             QTimer.singleShot(1500 if nxt == "results" else 300,
@@ -646,7 +668,8 @@ class MainWindow(QMainWindow):
         self.save_btn.setVisible(has and self.dirty and not running)
         self.run_btn.setVisible(has and not running)
         self.stop_btn.setVisible(running)
-        self.run_btn.setText(tr("Process again") if report else tr("Start processing"))
+        self.run_btn.setText(tr("Continue processing") if self.control.paused
+                             else tr("Process again") if report else tr("Start processing"))
         for key in ("project", "control", "process", "map", "view3d", "draw3d", "results"):
             self.nav_buttons[key].setEnabled(has)
         self.process.run_btn.setEnabled(has and not running)
