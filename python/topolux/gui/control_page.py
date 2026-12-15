@@ -1,6 +1,8 @@
 """Control points page: mark ground control and check points in the photos.
 
-The points table holds every point with its role (control or check), the
+The points table holds every point with its role (control, check or manual
+tie point: a spot marked in the photos without coordinates, which ties photos
+that the matching left loose), the
 number of photos it is marked in and its error after the last run. For the
 selected point the photo list shows the photos it is marked in, then the
 photos that should show it, best first, with the predicted position. A click
@@ -47,6 +49,7 @@ from topolux.gui.imageview import ImageView
 from topolux.gui.widgets import Card, Switch, button, label
 
 log = logging.getLogger(__name__)
+ROLE_ORDER = {"gcp": 0, "cp": 1, "mtp": 2}
 
 POINTS_FILE = "control_points.csv"  # written beside topolux.toml
 MARKS_FILE = "control_marks.csv"
@@ -207,7 +210,11 @@ class ControlPage(QWidget):
                                    "in every photo"))
         self.realign_btn = button(tr("Find the points again"), "flat", "refresh", lambda: self.align_requested.emit(),
                                   tr("Align again with the marks made since, for closer expected positions"))
+        self.tie_btn = button(tr("New tie point"), "flat", "target", self.add_tie_point,
+                              tr("A point without coordinates that you mark in several photos to tie them "
+                                 "together (MTP), for photos the matching left loose"))
         head.addWidget(self.import_btn)
+        head.addWidget(self.tie_btn)
         head.addWidget(self.realign_btn)
         head.addWidget(self.align_btn)
         lay.addLayout(head)
@@ -394,19 +401,23 @@ class ControlPage(QWidget):
         t.setRowCount(0)
         if s is not None:
             res = self._residuals()
-            names = sorted(s.points, key=lambda n: (s.points[n].role != "gcp", n))
+            names = sorted(s.points, key=lambda n: (ROLE_ORDER.get(s.points[n].role, 3), n))
             t.setRowCount(len(names))
             c = theme.colors()
             for i, n in enumerate(names):
                 p = s.points[n]
                 it = QTableWidgetItem(n)
                 it.setData(Qt.UserRole, n)
-                it.setToolTip(", ".join(f"{v:.3f}" for v in p.xyz))
+                it.setToolTip(", ".join(f"{v:.3f}" for v in p.xyz) if p.surveyed
+                              else tr("No coordinates: a tie point that only ties the photos"))
                 t.setItem(i, 0, it)
                 role = QComboBox()
-                role.addItem(tr("Control"), "gcp")
-                role.addItem(tr("Check"), "cp")
-                role.setCurrentIndex(0 if p.role == "gcp" else 1)
+                if p.surveyed:
+                    role.addItem(tr("Control"), "gcp")
+                    role.addItem(tr("Check"), "cp")
+                role.addItem(tr("Tie point"), "mtp")
+                role.setCurrentIndex(max(0, role.findData(p.role)))
+                role.setEnabled(p.surveyed)
                 role.currentIndexChanged.connect(lambda _i, name=n, w=role: self.set_role(name, w.currentData()))
                 t.setCellWidget(i, 1, role)
                 k = len(s.marks_of(n))
@@ -432,7 +443,7 @@ class ControlPage(QWidget):
         if keep and s is not None and keep in s.points:
             self.select_point(keep)
         elif s is not None and s.points:
-            self.select_point(sorted(s.points, key=lambda n: (s.points[n].role != "gcp", n))[0])
+            self.select_point(sorted(s.points, key=lambda n: (ROLE_ORDER.get(s.points[n].role, 3), n))[0])
         else:
             self.point = None
             self._fill_photos()
@@ -445,8 +456,11 @@ class ControlPage(QWidget):
             self.rmse.setText("")
             return
         n = s.summary()
-        self.sub.setText(tr("{g} control and {c} check points; {u} marked in two or more photos, {m} marks in all.",
-                            g=n["gcp"], c=n["cp"], u=n["usable"], m=n["marks"]))
+        text = tr("{g} control and {c} check points; {u} marked in two or more photos, {m} marks in all.",
+                  g=n["gcp"], c=n["cp"], u=n["usable"], m=n["marks"])
+        if n.get("mtp"):
+            text += " " + tr("{t} tie points.", t=n["mtp"])
+        self.sub.setText(text)
         parts = []
         for role, title in (("gcp", tr("Ground control points")), ("cp", tr("Check points"))):
             st = self.accuracy.get(f"{role}_stats") or {}
@@ -610,6 +624,19 @@ class ControlPage(QWidget):
         if m.exec(self.table.viewport().mapToGlobal(pos)) == a:
             self.remove_point(name)
 
+    def add_tie_point(self) -> str | None:
+        """New manual tie point, selected so that it can be marked at once."""
+        if self.session is None or self.cfg is None or self.running:
+            return None
+        name = self.session.add_tie_point()
+        if not self.session.crs:
+            self.session.crs = self.control_crs()
+        self.save()
+        self._fill_points()
+        self._update()
+        self.select_point(name)
+        return name
+
     def remove_point(self, name: str):
         if self.session is None or self.running:
             return
@@ -700,6 +727,7 @@ class ControlPage(QWidget):
         self.empty.setVisible(not has and self.cfg is not None)
         self.split.setVisible(has)
         self.import_btn.setEnabled(self.cfg is not None and not self.running)
+        self.tie_btn.setEnabled(self.cfg is not None and s is not None and not self.running)
         aligned = s is not None and s.recon is not None
         self.align_btn.setVisible(not aligned)
         self.realign_btn.setVisible(aligned)

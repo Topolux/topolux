@@ -425,3 +425,30 @@ def test_precision_with_unseen_pose(adjusted, native):
     est = estimate(p, BundleOptions(huber=0), native=native)
     assert est["weak_poses"] == 1 and "error" not in est
     assert est["intrinsics"][0]["sigma"]["fx"] > 0
+
+
+# -- manual tie points ---------------------------------------------------------
+
+
+def test_manual_tie_points(perturbed_survey):
+    """A point marked in the photos without coordinates ties them and is placed by the adjustment."""
+    from topolux.ba import AdjustSettings, adjust
+    from topolux.core.model import ControlObservation, ControlPoint, ControlSet, Reconstruction
+
+    ctx = perturbed_survey
+    recon = Reconstruction.load(ctx.artifacts["georef"])
+    control = ControlSet.load(ctx.artifacts["control"])
+    cp = next(n for n, p in control.points.items() if p.role == "cp")
+    truth = control.points[cp].xyz.copy()
+    obs = [ControlObservation("MTP1", o.image, o.uv) for o in control.observations_of(cp)]
+    control.points["MTP1"] = ControlPoint("MTP1", [None, None, None], (0.0, 0.0, 0.0), "mtp")
+    control.observations += obs
+    assert not control.points["MTP1"].surveyed and "MTP1" not in control.surveyed().points
+    res = adjust(recon, control, AdjustSettings(refine_intrinsics=("f", "pp", "k1", "k2")))
+    rows = {r["name"]: r for r in res.report["mtp_residuals"]}
+    row = rows["MTP1"]
+    assert row["views"] == len(obs) >= 2 and row["reproj_px"] < 1.0
+    # the tie point lands where the surveyed check point is, without being told its coordinates
+    assert np.allclose([row["x"], row["y"], row["z"]], truth, atol=0.05)
+    assert "MTP1" not in res.report.get("control_not_triangulated", [])
+    assert res.report["cp_stats"]["rmse_xyz"] < 0.03

@@ -773,7 +773,7 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
                             **dict(zip("xyz", map(float, ctrl[name] + off)))})
         rep["cp_residuals"] = cp_rows
         rep["cp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in cp_rows]))
-        rep["control_not_triangulated"] = sorted(set(control.points) - set(lay.gcp_names)
+        rep["control_not_triangulated"] = sorted(set(control.points) - set(lay.gcp_names) - set(lay.mtp_names)
                                                  - {r["name"] for r in cp_rows})
     return out, rep
 

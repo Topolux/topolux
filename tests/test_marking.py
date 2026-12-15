@@ -167,3 +167,40 @@ def test_gps_predictions_before_any_run(sample):
                 # GNSS noise of a few metres at 60 m height
                 assert np.hypot(*(np.asarray(x.uv) - truth[(name, x.image)])) < 0.2 * spec.width
     assert n >= len(s.points)
+
+
+def test_manual_tie_points_mark_save_and_reload(scene, tmp_path):
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    name = s.add_tie_point()
+    assert name == "MTP1" and s.add_tie_point() == "MTP2"
+    with pytest.raises(ValueError):
+        s.add_tie_point("MTP1")
+    with pytest.raises(ValueError):
+        s.set_role("MTP1", "gcp")  # no coordinates, so it can only be a tie point
+    assert s.suggestions("MTP1") == [] or all(x.source != "model" for x in s.suggestions("MTP1"))
+    # marked on the spot of G1 in two photos: the other photos get predictions from the marks
+    imgs = [k[1] for k in truth if k[0] == "G1"]
+    for im in imgs[:2]:
+        s.set_mark("MTP1", im, truth[("G1", im)])
+    sug = {x.image: x for x in s.suggestions("MTP1")}
+    for im in imgs[2:]:
+        assert np.hypot(*(np.asarray(sug[im].uv) - truth[("G1", im)])) < 0.5
+    assert s.summary()["mtp"] == 2
+    s.save(tmp_path / "points.csv", tmp_path / "obs.csv")
+    with open(tmp_path / "points.csv") as fh:
+        row = next(r for r in csv.DictReader(fh) if r["name"] == "MTP1")
+    assert row["role"] == "mtp" and row["x"] == row["y"] == row["z"] == ""
+    cs = read_control(tmp_path / "points.csv", tmp_path / "obs.csv", crs=CRS)
+    assert cs.points["MTP1"].role == "mtp" and np.isnan(cs.points["MTP1"].xyz).all()
+    assert len(cs.observations_of("MTP1")) == 2 and "MTP1" not in cs.surveyed().points
+    assert set(cs.tie_points) == {"MTP1", "MTP2"}
+
+
+def test_tie_point_words_in_csv(tmp_path):
+    (tmp_path / "p.csv").write_text("name,x,y,z,role\nA,1,2,3,gcp\nT1,,,,tie\nT2,,,,MTP\n")
+    cs = read_control(tmp_path / "p.csv")
+    assert [cs.points[n].role for n in ("A", "T1", "T2")] == ["gcp", "mtp", "mtp"]
+    (tmp_path / "bad.csv").write_text("name,x,y,z,role\nB,,,,gcp\n")
+    with pytest.raises(ValueError):
+        read_control(tmp_path / "bad.csv")

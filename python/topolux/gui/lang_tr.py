@@ -549,6 +549,13 @@ TR: dict[str, str] = {
     "Find the points in the photos": "Noktaları fotoğraflarda bul",
     "Import points": "Noktaları içe aktar",
     "Import points…": "Noktaları içe aktar…",
+    "New tie point": "Yeni bağlama noktası",
+    "A point without coordinates that you mark in several photos to tie them together (MTP), for photos the "
+    "matching left loose": "Koordinatı olmayan, birkaç fotoğrafta işaretleyerek onları birbirine bağladığınız nokta "
+    "(MTP); eşleştirmenin zayıf bıraktığı fotoğraflar için",
+    "Tie point": "Bağlama noktası",
+    "No coordinates: a tie point that only ties the photos": "Koordinat yok: yalnızca fotoğrafları bağlayan nokta",
+    "{t} tie points.": "{t} bağlama noktası.",
     "Import the surveyed points to start, or choose a points file on the Project page.":
         "Başlamak için ölçülmüş noktaları içe aktarın ya da Proje sayfasında bir nokta dosyası seçin.",
     "Largest mark error {e} px": "En büyük işaret hatası {e} px",
