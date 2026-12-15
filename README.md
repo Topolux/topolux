@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.18.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.19.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -193,6 +193,19 @@ topolux vector export kadastro.dxf --layers BINA -c survey
 
 See [3D drawing](docs/draw3d.md).
 
+Buildings are also found for you: footprints from the DSM, DTM and classes,
+moved from the roof outline onto the walls where oblique photos show the
+facades, roof planes and a closed LOD2 solid. Each one waits as a candidate
+until you accept or reject it:
+
+```
+topolux extract buildings --region boundary -c survey
+topolux extract accept --min-score 0.9 -c survey
+topolux extract export buildings.json -c survey
+```
+
+See [building extraction](docs/extract.md).
+
 Drone cameras with a rolling shutter (Phantom 3 and 4, Inspire, Mavic 2 Pro,
 Mavic 3 and others) are corrected in the bundle adjustment: the motion of each
 photo during the sensor readout is solved, with readout times from a sourced
@@ -283,7 +296,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    processing area (1.11), image pre-check (1.12), a PDF quality report (1.13),
    measuring (1.14), vector digitizing in the map (1.15), rolling shutter correction (1.16), oblique and
    multi-camera rigs with mixed flying heights (1.17), drawing on the textured mesh and oblique
-   photos (1.18), semi-automatic building extraction, large data with CUDA SGM and COPC, glTF and 3D Tiles,
+   photos (1.18), semi-automatic building extraction (1.19), large data with CUDA SGM and COPC, glTF and 3D Tiles,
    and orthomosaic seamline editing.
 
 ## Repository layout

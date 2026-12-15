@@ -418,6 +418,130 @@ class Project:
             v = tools.set_heights(v, surf)
         return store.add_feature(layer, [v] if lay.geometry != "Point" else v[:1], props)
 
+    # -- semi-automatic building extraction ---------------------------------------------
+    def building_candidates(self):
+        """The building candidates found so far (:class:`topolux.extract.CandidateStore`)."""
+        from topolux.extract import CandidateStore
+
+        crs = None
+        try:
+            crs = self._measure_frame()[1]
+        except RuntimeError:
+            pass
+        return CandidateStore(self.config.workdir / "extract" / "candidates.json", crs)
+
+    def _extract_points(self):
+        """(xyz, classes or None) of the classified or dense cloud, in project coordinates."""
+        from topolux.io.pointcloud import read_las, read_ply
+
+        outs = self.outputs()
+        if outs.get("classified_las"):
+            xyz, _, cls = read_las(outs["classified_las"], with_classification=True)
+            return xyz, cls
+        if outs.get("dense_las"):
+            return read_las(outs["dense_las"])[0], None
+        if outs.get("dense_cloud"):
+            offset, _ = self._measure_frame()
+            return np.asarray(read_ply(outs["dense_cloud"])[0], np.float64) + np.asarray(offset), None
+        return None, None
+
+    def extract_buildings(self, region=None, *, min_height: float = 2.5, min_area: float = 20.0,
+                          walls: bool = True, res: float | None = None, settings=None) -> list:
+        """Find building candidates; returns the new ones (they wait as ``pending``).
+
+        Footprints come from the DSM, the DTM and the classified cloud; facade
+        points from oblique photos move each edge from the roof outline onto
+        the wall, and roof planes give an LOD2 solid. ``region`` is
+        ``"boundary"`` (the processing area), ``(xmin, ymin, xmax, ymax)`` or
+        None (the whole DSM). Candidates already accepted or rejected are not
+        offered again; pending ones found again are replaced and keep their number.
+        """
+        from topolux import extract
+
+        surf = self.surfaces()
+        if "DSM" not in surf or "DTM" not in surf:
+            raise RuntimeError("building extraction needs both the DSM and the DTM; run the project first")
+        boundary = None
+        bounds = None
+        if isinstance(region, str):
+            if region != "boundary":
+                raise ValueError("region is 'boundary' or a box (xmin, ymin, xmax, ymax)")
+            boundary = self.boundary_region()
+            if boundary is None:
+                raise RuntimeError("the project has no processing boundary ([project] boundary)")
+            bounds = boundary.bounds
+        elif region is not None:
+            bounds = tuple(float(v) for v in region)
+            if len(bounds) != 4:
+                raise ValueError("region is 'boundary' or a box (xmin, ymin, xmax, ymax)")
+        xyz, cls = self._extract_points()
+        if xyz is not None and bounds is not None:
+            pad = 5.0
+            sel = ((xyz[:, 0] >= bounds[0] - pad) & (xyz[:, 0] <= bounds[2] + pad)
+                   & (xyz[:, 1] >= bounds[1] - pad) & (xyz[:, 1] <= bounds[3] + pad))
+            xyz = xyz[sel]
+            cls = cls[sel] if cls is not None else None
+        found = extract.find(surf["DSM"], surf["DTM"], xyz, cls, bounds, walls=walls, settings=settings,
+                             min_height=min_height, min_area=min_area, res=res)
+        if boundary is not None:
+            mids = np.array([c.ring[:, :2].mean(axis=0) for c in found]).reshape(-1, 2)
+            inside = boundary.contains(np.c_[mids, np.zeros(len(mids))]) if len(mids) else []
+            found = [c for c, ok in zip(found, inside) if ok]
+        return self.building_candidates().merge(found)
+
+    def _building_layer(self, store, layer: str | None):
+        from topolux.draw3d.cadastre import TEMPLATES
+
+        if layer:
+            return store.layer(layer).name
+        names = {n.lower(): n for n in store.names()}
+        for want in ("building", "bina"):
+            if want in names:
+                return names[want]
+        name, geom, color, fields = TEMPLATES["en"][0]
+        store.add_layer(name, geom, color, fields)
+        return name
+
+    def accept_buildings(self, ids=None, *, min_score: float | None = None, layer: str | None = None) -> list:
+        """Accept candidates (by number, or all pending ones with at least ``min_score``) into a
+        building layer (``layer``, else BUILDING or BINA, made when missing); returns the new features."""
+        cands = self.building_candidates()
+        if ids is None and min_score is None:
+            raise ValueError("give the candidate numbers or a minimum score")
+        pick = [cands.get(i) for i in ids] if ids is not None else \
+            [c for c in cands.by_status("pending") if c.score >= float(min_score)]
+        store = self.vectors()
+        name = self._building_layer(store, layer)
+        fields = store.layer(name).fields
+        hkey = "yukseklik_m" if "yukseklik_m" in fields else "height_m"
+        out = []
+        for c in pick:
+            if c.status == "accepted":
+                continue
+            props = {hkey: round(c.height, 2), "roof": c.roof_type, "candidate": c.id, "score": c.score}
+            out.append(store.add_feature(name, [c.ring], props, save=False))
+            c.status = "accepted"
+        store.save()
+        cands.save()
+        return out
+
+    def reject_buildings(self, ids) -> list:
+        """Mark candidates as rejected; they are kept so that a new search leaves them out."""
+        return self.building_candidates().set_status(list(ids), "rejected")
+
+    def export_buildings(self, path: str | Path, status: str | None = "accepted") -> Path:
+        """LOD2 buildings to CityJSON (``.json``), OBJ or 3D DXF; ``status`` None writes every candidate."""
+        from topolux.extract import write
+
+        cands = self.building_candidates()
+        pick = cands.by_status(status)
+        if not pick:
+            raise RuntimeError(f"no {status or ''} building candidates to write".replace("  ", " "))
+        items = [{"id": c.id, "faces": c.faces, "lod": c.lod,
+                  "attributes": {"roof_type": c.roof_type, "height_m": round(c.height, 2), "score": c.score,
+                                 "status": c.status}} for c in pick]
+        return write(self.config.resolve(Path(path)), items, cands.crs)
+
     def index_rasters(self) -> dict[str, Path]:
         """GeoTIFFs that statistics can be taken from, by name.
 

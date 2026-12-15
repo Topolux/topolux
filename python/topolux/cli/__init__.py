@@ -634,6 +634,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_draw(sub)
 
+    from topolux.cli.extract import add_parser as add_extract
+
+    add_extract(sub)
+
     s = sub.add_parser("check", help="check the photos before processing: blur, exposure, copies, GPS, overlap")
     s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
     s.add_argument("--json", help="write the full results here (default: <workdir>/check/check.json)")

@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.19.0
+
+Semi-automatic building extraction: Topolux draws building candidates and
+the operator accepts, corrects or rejects them.
+
+- **Footprints:** areas 2.5 m above the DTM, trees taken out with the
+  point classes (or the roughness of the DSM), traced without cutting the
+  corners, simplified, squared and fitted back to the traced boundary.
+- **Walls instead of eaves:** vertical planes in the facade points from
+  oblique photos move each edge from the roof outline onto its wall, and
+  set the building's main direction. Edges without facade points keep the
+  roof outline and are listed.
+- **Roofs and LOD2:** roof planes as flat, shed, gable or hip roofs, kept
+  only when the roof points fit; other roofs become LOD1 blocks and say
+  so. Each candidate is a closed solid with outward faces: ground, walls up
+  to the roof line, roof cut at the walls.
+- **Review:** candidates with a score in `<workdir>/extract/candidates.json`;
+  accepted ones go to the building layer (BUILDING or BINA), rejected ones
+  are kept so a new search leaves them out.
+- **Output:** CityJSON 2.0 (LOD 2.2 solids with surface types and EPSG),
+  OBJ and 3D DXF (3DFACE on LOD2_ROOF, LOD2_WALL, LOD2_GROUND).
+- **Command line, Python, interface:** `topolux extract` (buildings, list,
+  accept, reject, export), `Project.extract_buildings`, `accept_buildings`,
+  `reject_buildings`, `export_buildings`, and a **Buildings** tab on the 3D
+  drawing page, in Turkish and English.
+- **Compiled core:** plane segmentation by region growing (normals from
+  neighbours within a radius, growth by normal angle and distance to the
+  plane), with a NumPy twin that gives the same labels and planes.
+- **Accuracy:** on a synthetic town with 0.6 m eaves and facade points,
+  every building is found and the tree is left out; corners on the walls
+  are within 5 mm (0.85 m on the roof outline), areas within 0.5%, eave
+  and ridge heights within 5 cm, solid volumes within 1%.
+
 ## 1.18.0
 
 Drawing in 3D on the textured mesh and on the oblique photos, for cadastre

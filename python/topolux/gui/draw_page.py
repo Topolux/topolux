@@ -19,12 +19,14 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QGraphicsPathItem,
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
     QSplitter,
     QStackedLayout,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -35,6 +37,10 @@ from topolux.gui.widgets import button, label
 
 SNAP_PX = 10.0
 GEOMETRY = {"Point": "Point", "LineString": "Line", "Polygon": "Polygon"}
+ROOF_TITLES = {"flat": "Flat roof", "shed": "Shed roof", "gable": "Gable roof", "hip": "Hip roof",
+               "block": "Block (LOD1)", "unknown": "Roof not recognised", "complex": "Roof not recognised"}
+STATUS_TITLES = {"pending": "waiting", "accepted": "accepted", "rejected": "rejected"}
+CANDIDATE_COLORS = {"pending": "#f4b400", "accepted": "#3ccf6e", "rejected": "#8a8f98"}
 
 
 def _rgb(hex_color: str) -> tuple[int, int, int]:
@@ -316,7 +322,10 @@ class DrawPage(QWidget):
         self.sketch_item = QGraphicsPathItem()
         self.photo.scene().addItem(self.sketch_item)
         sl.addWidget(self.photo, 1)
-        split.addWidget(side)
+        self.side_tabs = QTabWidget()
+        self.side_tabs.addTab(side, tr("Photos"))
+        self.side_tabs.addTab(self._building_panel(), tr("Buildings"))
+        split.addWidget(self.side_tabs)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         holder = QWidget()
@@ -340,6 +349,172 @@ class DrawPage(QWidget):
         outer.addWidget(self.info)
         self._update_info()
 
+    def _building_panel(self) -> QWidget:
+        """Building candidates: find, look over, accept or reject, write LOD2."""
+        w = QWidget()
+        bl = QVBoxLayout(w)
+        bl.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addWidget(button(tr("Find buildings"), "flat", "search", self.find_buildings,
+                             tip=tr("Footprints from the DSM, DTM and classes; facade points from oblique "
+                                    "photos move each edge onto its wall")))
+        row.addStretch(1)
+        bl.addLayout(row)
+        self.cands = QListWidget()
+        self.cands.currentRowChanged.connect(self._candidate_chosen)
+        bl.addWidget(self.cands, 1)
+        self.cand_text = label("", "muted", selectable=True)
+        self.cand_text.setWordWrap(True)
+        bl.addWidget(self.cand_text)
+        row = QHBoxLayout()
+        self.accept_btn = button(tr("Accept"), "flat", "check", self.accept_candidate)
+        self.reject_btn = button(tr("Reject"), "flat", "x", self.reject_candidate)
+        row.addWidget(self.accept_btn)
+        row.addWidget(self.reject_btn)
+        row.addStretch(1)
+        bl.addLayout(row)
+        row = QHBoxLayout()
+        self.min_score = QDoubleSpinBox()
+        self.min_score.setRange(0.0, 1.0)
+        self.min_score.setSingleStep(0.05)
+        self.min_score.setDecimals(2)
+        self.min_score.setValue(0.9)
+        row.addWidget(button(tr("Accept all with score at least"), "flat", "check", self.accept_all))
+        row.addWidget(self.min_score)
+        row.addStretch(1)
+        bl.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(button(tr("Write LOD2"), "flat", "file", self.export_buildings,
+                             tip=tr("Accepted buildings to CityJSON, OBJ or 3D DXF")))
+        row.addStretch(1)
+        bl.addLayout(row)
+        return w
+
+    # -- building candidates -------------------------------------------------------------
+    def _candidates(self):
+        return self.project.building_candidates() if self.project is not None else None
+
+    def _fill_candidates(self, select: int | None = None):
+        store = self._candidates()
+        cur = select if select is not None else self._current_candidate()
+        self.cands.blockSignals(True)
+        self.cands.clear()
+        items = sorted(store or [], key=lambda c: ({"pending": 0, "accepted": 1, "rejected": 2}[c.status], -c.score))
+        for c in items:
+            walls = c.props.get("wall_edges", 0)
+            text = (f"#{c.id}  {c.score:.2f}  {number(round(c.props.get('area', 0)))} m²  "
+                    f"{tr(ROOF_TITLES.get(c.roof_type, 'Roof not recognised'))}  "
+                    + tr("walls {a}/{b}", a=walls, b=len(c.ring)) + f"  ·  {tr(STATUS_TITLES[c.status])}")
+            it = QListWidgetItem(text)
+            it.setData(Qt.UserRole, c.id)
+            it.setForeground(QColor(CANDIDATE_COLORS[c.status]))
+            self.cands.addItem(it)
+        self.cands.blockSignals(False)
+        row = next((i for i in range(self.cands.count()) if self.cands.item(i).data(Qt.UserRole) == cur), -1)
+        if row < 0 and self.cands.count():
+            row = 0
+        self.cands.setCurrentRow(row)
+        self._candidate_chosen(row)
+
+    def _current_candidate(self) -> int | None:
+        it = self.cands.currentItem()
+        return None if it is None else int(it.data(Qt.UserRole))
+
+    def _candidate_chosen(self, row: int):
+        cid = self._current_candidate()
+        ok = cid is not None
+        self.accept_btn.setEnabled(ok)
+        self.reject_btn.setEnabled(ok)
+        if not ok:
+            self.cand_text.setText(tr("No candidates yet. Find buildings to start.") if self.project else "")
+            self._refresh_overlays()
+            return
+        c = self._candidates().get(cid)
+        p = c.props
+        lines = [tr("Height {h} m, eaves {e} m above the ground, LOD{lod}", h=number(round(c.height, 1)),
+                    e=number(round(p.get("eave", 0) - p.get("ground", 0), 1)), lod=c.lod)]
+        over = [o for o in p.get("overhang", []) if o is not None]
+        if over:
+            lines.append(tr("Eaves taken off: {m} m on average", m=number(round(float(np.mean(over)), 2))))
+        if p.get("wall_edges", 0) < len(c.ring):
+            lines.append(tr("{n} edges follow the roof outline (no facade points); check them",
+                            n=len(c.ring) - p.get("wall_edges", 0)))
+        if c.lod != "2.2":
+            lines.append(tr("Roof shape not recognised: drawn as a block"))
+        self.cand_text.setText("\n".join(lines))
+        self._refresh_overlays()
+
+    def find_buildings(self):
+        from PySide6.QtWidgets import QApplication
+
+        if self.project is None:
+            return
+        mode = self.region.currentData()
+        region = "boundary" if mode == "boundary" else (self._view_window() if mode == "view" and
+                                                        self.canvas.index is not None else None)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            new = self.project.extract_buildings(region)
+        except Exception as exc:  # noqa: BLE001
+            self.text.setText(tr("Could not find buildings: {e}", e=exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.text.setText(tr("{n} new building candidates", n=len(new)))
+        self._fill_candidates(new[0].id if new else None)
+
+    def _accept_layer(self) -> str | None:
+        name = self.layer.currentData()
+        return name if name is not None and self._geometry() == "Polygon" else None
+
+    def accept_candidate(self):
+        cid = self._current_candidate()
+        if cid is None:
+            return
+        layer = self._accept_layer()
+        self.project.accept_buildings([cid], layer=layer)
+        self._after_accept(layer)
+
+    def accept_all(self):
+        layer = self._accept_layer()
+        feats = self.project.accept_buildings(min_score=self.min_score.value(), layer=layer)
+        self._after_accept(layer)
+        self.text.setText(tr("{n} buildings accepted", n=len(feats)))
+
+    def _after_accept(self, layer):
+        self._fill_layers(layer)
+        if layer is None:  # the building layer may be new: select it
+            names = {n.lower(): n for n in self.project.vectors().names()}
+            pick = names.get("building") or names.get("bina")
+            self._fill_layers(pick)
+        self._fill_candidates()
+        self.drawings_changed.emit()
+
+    def reject_candidate(self):
+        cid = self._current_candidate()
+        if cid is None:
+            return
+        self.project.reject_buildings([cid])
+        self._fill_candidates()
+
+    def export_buildings(self, path=None):
+        from PySide6.QtWidgets import QFileDialog
+
+        if self.project is None:
+            return None
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, tr("Write LOD2"), "buildings.json",
+                                                  "CityJSON (*.json);;OBJ (*.obj);;DXF (*.dxf)")
+            if not path:
+                return None
+        try:
+            out = self.project.export_buildings(path)
+        except Exception as exc:  # noqa: BLE001
+            self.text.setText(tr("Could not write the buildings: {e}", e=exc))
+            return None
+        self.text.setText(tr("Written: {f}", f=str(out)))
+        return out
+
     # -- data --------------------------------------------------------------------------
     def set_outputs(self, outputs: dict, active: bool = False, project=None):
         self.project = project
@@ -351,6 +526,7 @@ class DrawPage(QWidget):
             self._loaded = None
             return
         self._fill_layers()
+        self._fill_candidates()
         key = (str(mesh), mesh.stat().st_mtime_ns if mesh.exists() else 0)
         if self._loaded is not None and self._loaded[0] != key:
             self._loaded = None
@@ -442,6 +618,17 @@ class DrawPage(QWidget):
                 for part in f.parts:
                     if part.shape[1] >= 3 and np.isfinite(part[:, 2]).all():
                         out.append((part, ly.geometry == "Polygon", ly.color))
+        cur = self._current_candidate() if hasattr(self, "cands") else None
+        for c in self._candidates() or []:
+            if c.status == "accepted" and c.id != cur:
+                continue  # it is on its layer now
+            color = "#ffffff" if c.id == cur else CANDIDATE_COLORS[c.status]
+            if c.status == "rejected" and c.id != cur:
+                continue
+            out.append((c.ring, True, color))
+            for kind, ring in c.faces:
+                if kind == "roof":
+                    out.append((ring, True, color))
         self.canvas.overlays = out
         self.canvas.update()
 

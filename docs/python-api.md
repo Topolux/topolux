@@ -40,6 +40,12 @@ coords, square=True, share=0.3)` adds a 3D shape with the building tools,
 `project.mesh_index(region="boundary")` opens part of the mesh for ray
 casting and snapping. See [3D drawing](draw3d.md).
 
+`project.extract_buildings("boundary")` finds building candidates (footprints
+on the walls, roof planes, LOD2 solids), `project.accept_buildings(min_score=0.9)`
+and `project.reject_buildings([4])` decide on them and
+`project.export_buildings("buildings.json")` writes the accepted ones as
+CityJSON, OBJ or 3D DXF. See [building extraction](extract.md).
+
 ## Background runs
 
 ```python

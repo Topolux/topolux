@@ -466,3 +466,97 @@ def test_draw_page(survey, tmp_path_factory, monkeypatch):
     page.load_mesh()
     assert page.canvas.index.n_faces > 0
     page.close()
+
+
+def _town_candidates(project):
+    """Candidates of the synthetic eaved town (test_extract), moved into the survey's coordinates."""
+    from test_extract import make
+    from topolux.extract import find
+
+    dsm, dtm, P, C = make(res=0.2, seed=4)
+    shift = np.array([E0, N0, 0.0])
+    found = find(dsm, dtm, P, C)
+    for c in found:
+        c.ring = c.ring + shift
+        c.faces = [(k, r + shift) for k, r in c.faces]
+    return project.building_candidates().merge(found)
+
+
+def test_extract_on_the_project(survey, tmp_path, capsys):
+    from topolux.cli import main
+
+    root, scene, project, ctx = survey
+    # the survey is bare terrain: no building stands 2.5 m above the DTM
+    assert project.extract_buildings() == []
+    assert project.extract_buildings((E0 + 5, N0 + 5, E0 + 25, N0 + 25), min_height=2.5) == []
+    with pytest.raises(ValueError):
+        project.extract_buildings("everything")
+    added = _town_candidates(project)
+    assert len(added) == 3
+    ids = [c.id for c in added]
+    names = {n.lower() for n in project.vectors().names()}
+    n0 = len(project.vectors().layer("BUILDING").features) if "building" in names else 0
+    feats = project.accept_buildings([ids[0]])
+    lay = project.vectors().layer("BUILDING")
+    assert len(feats) == 1 and feats[0] in lay.features and feats[0].has_z
+    assert feats[0].props["height_m"] > 5 and feats[0].props["candidate"] == ids[0]
+    assert project.accept_buildings([ids[0]]) == []  # already accepted
+    c = ["-c", str(root)]
+    capsys.readouterr()
+    assert main(["extract", "reject", str(ids[1]), *c]) == 0
+    assert main(["extract", "list", *c]) == 0
+    out = capsys.readouterr().out
+    assert "accepted" in out and "rejected" in out and "pending" in out
+    assert main(["extract", "accept", "--min-score", "0.5", *c]) == 0
+    assert project.building_candidates().get(ids[2]).status == "accepted"
+    assert len(project.vectors().layer("BUILDING").features) == n0 + 2
+    assert main(["extract", "export", str(tmp_path / "lod2.json"), *c]) == 0
+    cj = json.loads((tmp_path / "lod2.json").read_text())
+    assert len(cj["CityObjects"]) == 2 and cj["metadata"]["referenceSystem"].endswith("/32635")
+    assert main(["extract", "export", str(tmp_path / "lod2.dxf"), "--status", "all", *c]) == 0
+    assert (tmp_path / "lod2.dxf").stat().st_size > 1000
+    assert main(["extract", "buildings", *c]) == 0  # nothing new on bare ground; decided ones stay
+    assert "0 new building candidates" in capsys.readouterr().out
+    assert len(project.building_candidates()) == 3
+
+
+def test_building_candidates_page(survey, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    qt = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6.QtCore import QSettings
+
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, str(tmp_path_factory.mktemp("qsettings")))
+    app = qt.QApplication.instance() or qt.QApplication([])
+    from topolux.gui import i18n, theme
+    from topolux.gui.draw_page import DrawPage
+
+    i18n.set_language("tr")
+    theme.apply(app, "dark")
+    root, scene, project, ctx = survey
+    store = project.building_candidates()
+    for c in list(store):
+        store.items.remove(c)
+    store.save()
+    assert len(_town_candidates(project)) == 3
+    page = DrawPage()
+    page.resize(1100, 700)
+    page.show()
+    page.set_outputs(project.outputs(), active=False, project=project)
+    app.processEvents()
+    assert page.cands.count() == 3 and "bekliyor" in page.cands.item(0).text()
+    assert "Yükseklik" in page.cand_text.text() and "Saçak payı" in page.cand_text.text()
+    n0 = sum(1 for o in page.canvas.overlays if o[2] == "#ffffff")
+    assert n0 >= 2  # the chosen candidate: footprint and roof faces
+    page.cands.setCurrentRow(1)
+    page.reject_candidate()
+    assert sum(c.status == "rejected" for c in project.building_candidates()) == 1
+    page.min_score.setValue(0.5)
+    page.accept_all()
+    assert sum(c.status == "accepted" for c in project.building_candidates()) == 2
+    assert "BUILDING" in project.vectors().names() or "BINA" in project.vectors().names()
+    out = page.export_buildings(str(tmp_path_factory.mktemp("lod2") / "b.obj"))
+    assert out is not None and out.exists()
+    page.find_buildings()  # bare ground: nothing new
+    assert page.cands.count() == 3
+    i18n.set_language("en")
+    page.close()

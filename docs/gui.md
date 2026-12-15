@@ -177,6 +177,11 @@ go into the vector layers of the map page; **Cadastre layers** adds
 building, parcel, wall, fence, road and point layers in Turkish or
 English (see [3D drawing](draw3d.md)).
 
+The **Buildings** tab beside the photos finds building candidates, shows
+the chosen one on the mesh and accepts or rejects it; accepted buildings go
+into the building layer and can be written as LOD2 CityJSON, OBJ or 3D DXF
+(see [building extraction](extract.md)).
+
 ## Results
 
 ![Results](assets/gui-results.png)

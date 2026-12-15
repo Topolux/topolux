@@ -201,6 +201,25 @@ def contour_lines(grid, levels):
     return _numpy.contour_lines(grid, levels)
 
 
+def segment_planes(xyz, radius, max_angle, max_dist, min_points):
+    """Planes of a point cloud by region growing (roofs, walls).
+
+    ``xyz`` should be centred near the origin (subtract the mean) so that the
+    sums stay precise. Neighbours are the points within ``radius``; a point
+    joins a region when its normal is within ``max_angle`` (radians) of the
+    region's plane and it lies within ``max_dist`` of the plane. Returns
+    ``(labels, planes, normals, curvature)``: label per point (-1: none),
+    planes ``(k, 4)`` as ``a x + b y + c z + d = 0`` with unit normals.
+    """
+    xyz = np.ascontiguousarray(xyz, dtype=np.float64).reshape(-1, 3)
+    if _use_native:
+        lab, planes, normal, curv = _core.segment_planes(xyz, float(radius), float(max_angle), float(max_dist),
+                                                         int(min_points))
+        return (np.asarray(lab).reshape(-1), np.asarray(planes).reshape(-1, 4), np.asarray(normal).reshape(-1, 3),
+                np.asarray(curv).reshape(-1))
+    return _numpy.segment_planes(xyz, float(radius), float(max_angle), float(max_dist), int(min_points))
+
+
 def _rings(xy, ring_offsets):
     return (np.ascontiguousarray(xy, dtype=np.float64).reshape(-1, 2),
             np.ascontiguousarray(ring_offsets, dtype=np.int64).ravel())
