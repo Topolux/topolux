@@ -21,6 +21,7 @@ the tiles share are sorted together. The result is kept next to the cloud
 from __future__ import annotations
 
 import heapq
+import itertools
 import json
 import logging
 import math
@@ -38,6 +39,7 @@ from topolux.core import memory
 log = logging.getLogger(__name__)
 
 VERSION = 1
+_FRESH = itertools.count()
 CELLS = 128  # cells per node axis: a node's point spacing is its width / 128
 MAX_DEPTH = 14
 LEAF_POINTS = 60_000  # about this many points in a deepest node of a surface
@@ -55,7 +57,7 @@ def node_key(level, x, y, z):
 
 
 def cache_dir(path) -> Path:
-    """Where the octree of a cloud file is kept."""
+    """Where the octrees of a cloud file are kept: one sub folder per version of the file."""
     path = Path(path)
     return path.parent / ".topolux-view" / f"{path.name}.lod"
 
@@ -65,17 +67,23 @@ def _stamp(path) -> dict:
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
+def _generation(path: Path) -> str:
+    s = _stamp(path)
+    return f"{s['mtime_ns']}-{s['size']}"
+
+
 def cached(path, directory=None) -> LodCloud | None:
     """The octree kept for a cloud file when it is still up to date, otherwise None."""
     path = Path(path)
-    for d in ([Path(directory)] if directory else [cache_dir(path), _temp_dir(path)]):
-        meta = d / "meta.json"
+    want = {**_stamp(path), "name": path.name}
+    for base in ([Path(directory)] if directory else [cache_dir(path), _temp_dir(path)]):
+        meta = base / _generation(path) / "meta.json"
         if not meta.exists():
             continue
         try:
             m = json.loads(meta.read_text())
-            if m.get("version") == VERSION and m.get("source") == {**_stamp(path), "name": path.name}:
-                return LodCloud(d)
+            if m.get("version") == VERSION and m.get("source") == want:
+                return LodCloud(meta.parent)
         except (ValueError, OSError, KeyError):
             continue
     return None
@@ -88,6 +96,19 @@ def _temp_dir(path: Path) -> Path:
     return Path(tempfile.gettempdir()) / "topolux-view" / f"{h}-{path.name}.lod"
 
 
+def _remove_others(base: Path, keep: str) -> None:
+    """Remove the octrees of earlier versions of a file. One still open by a view (Windows keeps open files)
+    stays until the next time; its description goes first so it is never taken for a current one."""
+    for d in base.iterdir() if base.is_dir() else []:
+        if d.name == keep or not d.is_dir():
+            continue
+        try:
+            (d / "meta.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def open_or_build(path, offset=None, directory=None, progress=None) -> LodCloud:
     """The octree of a cloud file: the one kept from before when the file has not changed, otherwise a
     new one (written next to the file, or under the temporary folder when that is read-only)."""
@@ -95,18 +116,20 @@ def open_or_build(path, offset=None, directory=None, progress=None) -> LodCloud:
     hit = cached(path, directory)
     if hit is not None:
         return hit
-    out = Path(directory) if directory else cache_dir(path)
+    base = Path(directory) if directory else cache_dir(path)
     try:
-        out.mkdir(parents=True, exist_ok=True)
-        probe = out / ".write"
+        base.mkdir(parents=True, exist_ok=True)
+        probe = base / ".write"
         probe.write_bytes(b"")
         probe.unlink()
     except OSError:
         if directory is not None:
             raise
-        out = _temp_dir(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-    return build(path, out, offset=offset, progress=progress)
+        base = _temp_dir(path)
+        base.mkdir(parents=True, exist_ok=True)
+    gen = _generation(path)
+    _remove_others(base, gen)
+    return build(path, base / gen, offset=offset, progress=progress)
 
 
 def build(path, out, offset=None, progress=None, leaf_points: int = LEAF_POINTS) -> LodCloud:
@@ -153,7 +176,10 @@ def build_from_source(src, out, offset=(0.0, 0.0, 0.0), progress=None, leaf_poin
     """Octree of a :class:`topolux.io.cloudsource.PointSource` (coordinates + ``offset``) in ``out``."""
     out = Path(out)
     if out.exists():
-        shutil.rmtree(out)
+        (out / "meta.json").unlink(missing_ok=True)
+        shutil.rmtree(out, ignore_errors=True)
+        if out.exists():  # files still open elsewhere (Windows): write beside them
+            out = out.with_name(f"{out.name}-{os.getpid()}-{next(_FRESH)}")
     out.mkdir(parents=True)
     off = np.asarray(offset, np.float64).reshape(3)
     report = progress or (lambda f: None)
@@ -347,6 +373,19 @@ class LodCloud:
     def __len__(self) -> int:
         return self.count
 
+    def close(self) -> None:
+        """Let go of the points file, so the octree can be removed."""
+        self._cache.clear()
+        self._cached = 0
+        mm = getattr(self._points, "_mmap", None)
+        self._points = np.zeros(0, POINT)
+        self.nodes = self.nodes[:0]
+        if mm is not None:
+            try:
+                mm.close()
+            except (BufferError, ValueError):
+                pass
+
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
         if not len(self.nodes):
@@ -486,9 +525,10 @@ class LodCloud:
 
 
 def clear_cache(path) -> None:
-    """Remove the kept octree of a cloud file."""
+    """Remove the kept octrees of a cloud file (one still open by a view goes once it is closed)."""
     d = cache_dir(path)
     if d.exists():
+        _remove_others(d, "")
         shutil.rmtree(d, ignore_errors=True)
     parent = d.parent
     if parent.exists() and not os.listdir(parent):

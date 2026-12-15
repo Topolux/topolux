@@ -94,9 +94,15 @@ def test_cache_reused_and_rebuilt_when_the_file_changes(tmp_path):
     write_ply(path, xyz[:1000], rgb[:1000])
     os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10_000_000))
     assert pointlod.cached(path) is None
-    assert len(pointlod.open_or_build(path)) == 1000
-    pointlod.clear_cache(path)
+    new = pointlod.open_or_build(path)  # the earlier octree is still open
+    assert len(new) == 1000 and len(pointlod.cached(path)) == 1000
+    assert len(list(pointlod.cache_dir(path).iterdir())) <= 2
+    pointlod.clear_cache(path)  # with an octree open on Windows its files go later, but it is no longer found
     assert pointlod.cached(path) is None
+    for c in (cloud, again, new):
+        c.close()
+    pointlod.clear_cache(path)
+    assert not pointlod.cache_dir(path).exists()
 
 
 def test_las_classes_carried(tmp_path):
