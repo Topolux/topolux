@@ -11,6 +11,8 @@ import numpy as np
 
 from topolux.core import memory
 
+MAX_CELLS = 2_000_000_000
+
 
 @dataclass
 class GridSpec:
@@ -23,7 +25,7 @@ class GridSpec:
     ncols: int
 
     @classmethod
-    def from_bounds(cls, xmin, ymin, xmax, ymax, res, max_cells: int = 2_000_000_000) -> "GridSpec":
+    def from_bounds(cls, xmin, ymin, xmax, ymax, res, max_cells: int = MAX_CELLS) -> "GridSpec":
         if res <= 0:
             raise ValueError("resolution must be positive")
         x_left = math.floor(xmin / res) * res
@@ -33,6 +35,26 @@ class GridSpec:
         if nrows * ncols > max_cells:
             raise ValueError(f"grid of {nrows} x {ncols} cells is too large; increase the resolution value")
         return cls(x_left, y_top, res, nrows, ncols)
+
+    @classmethod
+    def fitting(cls, xmin, ymin, xmax, ymax, res, max_cells: int = MAX_CELLS,
+                step=None) -> "GridSpec":
+        """Like :meth:`from_bounds`, but a grid that would have more than ``max_cells`` cells gets a
+        coarser resolution (``step(res)`` rounds it, e.g. to a nice value) instead of failing."""
+        try:
+            return cls.from_bounds(xmin, ymin, xmax, ymax, res, max_cells)
+        except ValueError:
+            if res <= 0:
+                raise
+        cells = math.ceil((xmax - xmin) / res + 1) * math.ceil((ymax - ymin) / res + 1)
+        new = res * math.sqrt(cells / max_cells) * 1.01
+        for _ in range(64):
+            new = step(new) if step else new
+            try:
+                return cls.from_bounds(xmin, ymin, xmax, ymax, new, max_cells)
+            except ValueError:
+                new *= 1.1
+        raise ValueError("no resolution fits the grid limit")
 
     def with_resolution(self, res: float) -> "GridSpec":
         return GridSpec.from_bounds(self.x_left, self.y_top - self.nrows * self.res,

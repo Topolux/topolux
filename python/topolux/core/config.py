@@ -363,6 +363,10 @@ class DsmSection(_Section):
     reducer: Literal["max", "mean", "min"] = "max"
     fill_iterations: int = 32  # passes of hole filling, 0 disables it
     source: Literal["dense", "sparse"] = "dense"
+    # area of the surface model, and so of the terrain model and orthomosaic, when no processing
+    # area is drawn: "photos" = around the camera positions (points far outside, such as the horizon
+    # seen in oblique photos, are left out); "points" = wherever the points are
+    area: Literal["photos", "points"] = "photos"
 
 
 class DtmSection(_Section):
@@ -620,6 +624,7 @@ class Config(_Section):
 QUIET_DEFAULTS: dict[str, dict[str, Any]] = {
     "project": {"extra_images": [], "skip_copies": True},
     "control": {"pause": "auto"},
+    "dsm": {"area": "photos"},
 }
 
 
@@ -685,6 +690,7 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "",
         "[dsm]",
         "# resolution = 0.05",
+        '# area = "points"   # cover every point, not only around the photos',
         "",
         "[dtm]",
         "window = 18.0   # widest building or tree crown to remove (m)",

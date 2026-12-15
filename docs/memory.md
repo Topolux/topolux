@@ -93,7 +93,7 @@ images.
 | Step | Large data |
 |------|------------|
 | Dense matching | SGM matches as many pairs at once as fit in half of the budget |
-| DSM | dense cloud read in chunks and sorted into tiles; tiles sized so the points around one tile fit |
+| DSM | dense cloud read in chunks and sorted into tiles; tiles sized so the points around one tile fit; a grid above 2 billion cells is made at the next coarser resolution (logged) |
 | DTM | lowest points gathered chunk by chunk on the filter grid; ground points sorted into bands of rows |
 | Classification | whole cloud when it fits; else tiles with a two-voxel halo and one footprint grid for the whole area |
 | Point cloud files | LAS written chunk by chunk; COPC when the cloud fits, else LAZ written block by block |

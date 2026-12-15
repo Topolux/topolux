@@ -201,6 +201,7 @@ See [Oblique and multi-camera](oblique.md).
 | `reducer` | `"max"` | `max`, `mean` or `min` per cell. |
 | `fill_iterations` | 32 | Hole-filling passes; 0 disables it. |
 | `source` | `"dense"` | `dense` or `sparse`. |
+| `area` | `"photos"` | Without a `[project] boundary`: `photos` covers the camera positions' outline widened by their height (far points such as the horizon in oblique photos are left out), `points` covers every point. See [terrain.md](terrain.md#without-a-processing-area). |
 
 ## `[dtm]`
 

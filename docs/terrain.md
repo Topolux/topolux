@@ -100,3 +100,26 @@ polygons of the file (the same formats as above; holes are left out). The
 photos are still aligned together, so images outside the area keep helping
 the alignment. Drawing or changing the area reruns the steps from the dense
 cloud on, not the alignment.
+
+### Without a processing area
+
+Oblique and ground photos also see the horizon and land far away, and dense
+matching can leave scattered points kilometres from the survey. A grid over
+all of them would be mostly empty. So when no area is drawn, the DSM (and the
+DTM and orthomosaic on its grid) covers the area around the photo positions:
+the outline of the camera positions, widened by 1.5 times the median camera
+height above the ground, by a quarter of the block's size, and at least as
+far as most tie points lie from the nearest camera. Inside that outline the
+box is cut further to where the points are dense, so a few scattered points
+at the edges do not stretch it.
+
+```toml
+[dsm]
+area = "points"   # cover every point instead (the outermost 0.1 % left out)
+```
+
+When the area is still too large for the chosen resolution, the DSM is made
+at the next coarser resolution that fits (1, 2, 2.5 or 5 times a power of
+ten) and a warning is logged; it does not stop. The quality report lists the
+area used, how far it was widened, the share of points left outside it and,
+if it was coarsened, the resolution that was asked for.

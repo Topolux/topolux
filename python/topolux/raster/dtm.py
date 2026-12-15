@@ -83,7 +83,7 @@ def smrf(points, params: SmrfParams | None = None, spec: GridSpec | None = None)
     src = points if isinstance(points, PointSource) else PointSource.from_arrays(points)
     if spec is None:
         xmin, ymin, xmax, ymax = robust_bounds(src)
-        spec = GridSpec.from_bounds(xmin, ymin, xmax, ymax, p.cell)
+        spec = GridSpec.fitting(xmin, ymin, xmax, ymax, p.cell)
     zmin = None
     for _, xyz, _ in src.chunks():
         z, _ = accel.rasterize(xyz, spec.x_left, spec.y_top, spec.res, spec.nrows, spec.ncols, "min")

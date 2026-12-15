@@ -28,6 +28,7 @@ class DsmResult:
     count: np.ndarray | None  # points per cell (None when built tile by tile)
     gsd: float | None
     filled: int
+    asked_res: float | None = None  # the resolution asked for, when the grid needed a coarser one
 
 
 def ground_sampling_distance(recon: Reconstruction, ground_z: float | None = None) -> float | None:
@@ -110,7 +111,12 @@ def build_dsm(points, resolution: float, reducer: str = "max", fill_iterations: 
     keep = _finite(keep)
     if bounds is None:
         bounds = robust_bounds(src, keep=keep)
-    spec = GridSpec.from_bounds(*bounds, resolution)
+    spec = GridSpec.fitting(*bounds, resolution, step=nice_resolution)
+    asked = None
+    if spec.res != resolution:
+        asked = resolution
+        log.warning("a surface model of %.0f x %.0f m at %.3f m would be too large; using %.3f m",
+                    bounds[2] - bounds[0], bounds[3] - bounds[1], resolution, spec.res)
     if callable(out):
         out = out(spec)
     t = tiles.budget_tile(tile, DSM_BYTES_PER_CELL)
@@ -137,7 +143,7 @@ def build_dsm(points, resolution: float, reducer: str = "max", fill_iterations: 
         filled = _build_tiled(src, keep, spec, reducer, fill_iterations, t, grid, workdir)
         count = None
     log.info("DSM %d x %d at %.3f m, %d cells filled", spec.nrows, spec.ncols, spec.res, filled)
-    return DsmResult(grid, spec, count, gsd, filled)
+    return DsmResult(grid, spec, count, gsd, filled, asked)
 
 
 def _budget_tile(src: PointSource, keep, spec: GridSpec, halo: int) -> int:
