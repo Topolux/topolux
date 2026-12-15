@@ -19,6 +19,20 @@ In the desktop window the Results page has **Open full report** and
 RMSE, ground sample distance, area and processing time, and the warnings of
 the run.
 
+**Coordinate system.** The system of the products under the title, and a
+table with its name, EPSG code, horizontal datum, ellipsoid, projection with
+its central meridian, scale factor and false easting, axis units and the
+heights: ellipsoidal (as GNSS measures them) unless a compound system with a
+vertical datum is chosen, in which case the geoid transformation that PROJ
+used is named. If PROJ could not find the geoid grid it leaves heights
+ellipsoidal; the report warns about that. Below: the system of the photo
+positions and of the control point file, and the system of each product.
+When the photos lie outside the area where the chosen system is meant to be
+used (a Transverse Mercator zone whose central meridian is far from the
+block, for example TM33 for photos at 36° E), the report warns and names a
+central meridian that fits. Nothing is changed; the products can be
+transformed afterwards.
+
 **Overlap map.** How many aligned photos see each spot of the surface, after
 alignment (the photo check before processing gives an estimate from GPS).
 Each photo is projected onto the DSM with the orthomosaic kernel, hidden
@@ -71,6 +85,17 @@ so that they can be seen, with a scale bar for both.
 **Photo check, georeferencing and processing.** The pre-check summary, the
 transform and its residuals, camera positions against the GNSS positions,
 the dense cloud and surface figures, and the time of every step.
+
+**Processing parameters.** The settings the run used, grouped as project,
+camera positions (source, sigmas, lever arm, time offset, GNSS solver),
+control points, matching and alignment (mapper, camera model, image size,
+features, pair selection, pairs matched, GPU), georeferencing and bundle
+adjustment (calibration refined, sigmas, robust loss, rolling shutter),
+dense matching (method, preset, image size, pairs), DSM, DTM, orthomosaic,
+contours and mesh. Values that were chosen automatically are shown as used.
+
+**Software.** Versions of Topolux, COLMAP (program or pycolmap), PROJ,
+pyproj, NumPy and the other main libraries, and Python.
 
 ## Settings
 

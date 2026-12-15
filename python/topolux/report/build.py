@@ -13,7 +13,7 @@ import numpy as np
 
 from topolux import __version__, accel
 from topolux.core.model import Reconstruction
-from topolux.report import charts, quality
+from topolux.report import charts, info, quality
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +82,12 @@ def collect(ctx, out_dir: Path | None = None) -> dict:
         data["warnings"].append("Local frame: " + str(lf["warning"]) + ". Add a scale bar, a known distance or "
                                 "ArUco targets with scale.target_size.")
     data["local_frame"] = {k: lf.get(k) for k in ("method", "scale", "axes") if lf.get(k) is not None}
+    georef = bool(acc.get("target_crs")) or recon.frame.is_georeferenced
+    data["crs"] = info.crs_section(cfg, acc, recon.frame.crs if georef else None, data["local_frame"],
+                                   recon.frame.offset if georef else None)
+    data["warnings"] = data["crs"]["warnings"] + data["warnings"]
+    data["parameters"] = info.processing_parameters(cfg, m, acc)
+    data["software"] = info.software_versions(m)
     data["distances"] = acc.get("distances") or []
     data["scale_stats"] = acc.get("scale_stats") or {}
     data["check_stats"] = acc.get("check_stats") or {}

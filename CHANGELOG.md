@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.16.1
+
+Quality report: coordinate system and processing parameters.
+
+- **Coordinate system:** the report and the PDF name the system of the
+  products under the title and give its EPSG code, horizontal datum,
+  ellipsoid, projection with central meridian, scale factor and false
+  easting, axis units and heights (ellipsoidal, or the vertical datum and
+  the geoid transformation of a compound system). The systems of the photo
+  positions, the control point file and each product are listed.
+- **Zone check:** a warning when the photos lie outside the area of use of
+  the chosen system, such as a Transverse Mercator zone whose central
+  meridian is far from the block, naming a meridian that fits. Nothing is
+  changed automatically.
+- **Geoid check:** a warning when a compound system was chosen but PROJ had
+  no geoid grid, so the heights stayed ellipsoidal.
+- **Processing parameters:** the settings the run used, grouped by step:
+  camera positions, control points, matching and alignment, bundle
+  adjustment, dense matching, DSM, DTM, orthomosaic, contours and mesh.
+- **Software versions:** Topolux, COLMAP, PROJ and the main libraries.
+
 ## 1.16.0
 
 Rolling shutter correction for drone cameras that read the sensor out row
