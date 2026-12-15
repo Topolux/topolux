@@ -319,6 +319,9 @@ def write_pdf(data: dict, path: Path) -> Path:
         rows.append(["Dense points", f"{_n(m['dense'].get('points'))} ({m['dense'].get('engine', '')})"])
     if dsm:
         rows.append(["DSM", f"{dsm.get('cols')} x {dsm.get('rows')} at {_n(dsm.get('resolution_m'), 3)} m"])
+        if dsm.get("requested_resolution_m"):
+            rows.append(["DSM resolution", f"{_n(dsm['requested_resolution_m'], 3)} m asked for; the area needed a "
+                                           "coarser grid"])
     story.append(table(rows, header=False, col_widths=[70 * mm, width - 70 * mm]))
     for gp in data.get("parameters", []):
         story += [KeepTogether([P(gp["title"], h3), kv_table(gp["rows"])])]
