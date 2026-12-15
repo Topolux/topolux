@@ -373,7 +373,13 @@ def test_precision_native_matches_numpy(adjusted):
     a = covariance_columns(adjusted, cols, BundleOptions(huber=0), native=True)
     b = covariance_columns(adjusted, cols, BundleOptions(huber=0), native=False)
     assert a["valid_obs"] == b["valid_obs"]
-    np.testing.assert_allclose(a["columns"], b["columns"], rtol=1e-5, atol=1e-6 * np.abs(b["columns"]).max())
+    ca, cb = a["columns"], b["columns"]
+    np.testing.assert_allclose(np.diag(ca), np.diag(cb), rtol=1e-5)  # the variances behind every sigma
+    # The system has a condition number near 1e10, so rounding in a different summation order moves each
+    # covariance by about 1e-16 x 1e10 of the scale of its two parameters. Compare on that scale (correlation
+    # units): a fixed absolute tolerance fails on small covariances between parameters with large variances.
+    scale = np.sqrt(np.outer(np.diag(cb), np.diag(cb)))
+    assert np.max(np.abs(ca - cb) / scale) < 2e-5
     np.testing.assert_array_equal(a["free"], b["free"])
 
 

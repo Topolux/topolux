@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.13.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.14.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -156,6 +156,18 @@ topolux volume pit.kml --base-surface old_dsm.tif   # change between two dates
 ```
 
 See [terrain products](docs/terrain.md).
+
+Distances, areas, height profiles and cross-sections on the DSM and DTM, on
+the map of the desktop window or from the command line, saved with the
+project and exported to GeoPackage, CSV or DXF:
+
+```
+topolux measure distance 452310,4541288 452390,4541310 -c survey
+topolux measure sections 452300,4541250 452500,4541400 --interval 20 --width 40 --dxf road.dxf -c survey
+topolux measure export measurements.gpkg -c survey
+```
+
+See [measuring](docs/measure.md).
 
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
 `dtm/cloud_classified.las`, `contours/contours.gpkg` and `.dxf`,
@@ -237,8 +249,8 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
 7. **1.7 to 1.10:** ground control point marking and accuracy report, RTK/PPK
    camera positions, PRIDE PPP-AR installed with Topolux, faster processing.
 8. **1.11 to 1.20:** the remaining survey tools: contour lines, volumes and
-   processing area (1.11), image pre-check, a PDF quality report, measuring and
-   vector digitizing in the map, rolling shutter correction, oblique and
+   processing area (1.11), image pre-check (1.12), a PDF quality report (1.13),
+   measuring (1.14), vector digitizing in the map, rolling shutter correction, oblique and
    multi-camera rigs, large data with CUDA SGM and COPC, glTF and 3D Tiles,
    and orthomosaic seamline editing.
 

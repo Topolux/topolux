@@ -559,6 +559,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="also write the results to this JSON file")
     s.set_defaults(func=cmd_volume)
 
+    from topolux.cli.measure import add_parser as add_measure
+
+    add_measure(sub)
+
     s = sub.add_parser("check", help="check the photos before processing: blur, exposure, copies, GPS, overlap")
     s.add_argument("-c", "--config", default=".", help="project file or folder (default: .)")
     s.add_argument("--json", help="write the full results here (default: <workdir>/check/check.json)")

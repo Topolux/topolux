@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.14.0
+
+Measuring tools on the DSM and DTM, on the map, in the command line and in
+Python.
+
+- **`topolux measure`** with six tools: `point` (X, Y and both model
+  heights), `distance` (horizontal and 3D length, height difference, slope,
+  length along the surface), `area` (horizontal and surface area, perimeter,
+  lowest, highest and mean height), `profile` (both models along a line,
+  climb and descent), `sections` (cross-sections at a fixed interval along an
+  axis, the area between DSM and DTM in each and the volume between them)
+  and `volume` (the engine of `topolux volume`). Coordinates on the command
+  line or shapes from a GeoPackage, GeoJSON, KML/KMZ or DXF file.
+- **Cross-sections to DXF:** the axis, station lines with chainage labels
+  and the sections as 3D polylines at their real place, plus a second
+  drawing with the sections laid out flat for printing. Profiles and
+  sections also go to CSV.
+- **Saved measurements** in `topolux_out/measure/measurements.json`:
+  `topolux measure list`, `delete` and `export` to GeoPackage (point, line
+  and polygon layers with the figures as fields), CSV with WKT, GeoJSON or
+  DXF.
+- **Map page:** a **Measure** panel with the six tools. Click corners on the
+  map, double-click or Enter to finish; the figures, a profile or section
+  chart and the saved list show beside the map, and saved measurements are
+  drawn on it. Volume takes the same bases as the volume command.
+- **3D view:** **Measure distance** picks points on the cloud and shows the
+  3D length, horizontal length and height difference; the result can be
+  saved with the project.
+- **Python:** `Project.measure(kind, coords, ...)`, `Project.measurements()`
+  and `Project.export_measurements(path)`; `topolux.measure` works on any
+  height model without a project.
+- Heights between cells are interpolated bilinearly, and cells without data
+  are left out and reported.
+- New page `docs/measure.md`.
+
+Checked on analytic surfaces: lengths, areas and surface areas on planes and
+a dome, profile climb and descent, section areas and volumes between two
+parallel planes come out as computed by hand.
+
 ## 1.13.0
 
 A quality report with the content of a Pix4D report, also as a PDF.

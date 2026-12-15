@@ -73,12 +73,15 @@ def test_every_text_has_a_turkish_translation():
     texts |= {t for _, t in presets.OUTPUTS}
     texts |= {t for _, t, _ in presets.MODES} | {d for _, _, d in presets.MODES}
     from topolux.check import MESSAGES, NOTES
-    from topolux.gui import check_card, fields, process, volume_card
+    from topolux.gui import check_card, fields, measure_panel, process, volume_card
 
     texts |= set(fields.SECTION_TITLES.values()) | set(fields.LABELS.values())
     texts |= {t for t, _ in process.STAGE_TITLES.values()} | {d for _, d in process.STAGE_TITLES.values()}
     texts |= {t for _, t in volume_card.BASES} | set(volume_card.COLUMNS)
     texts |= set(check_card.COLUMNS) | set(MESSAGES.values()) | set(NOTES.values())
+    texts |= {t for _, t, _ in measure_panel.TOOLS} | {h for _, _, h in measure_panel.TOOLS}
+    texts |= {lab for lab, _, _ in measure_panel.ROWS.values()} | set(measure_panel.KIND_TITLES.values())
+    texts |= {lab for _, lab, _ in measure_panel.PROFILE_ROWS}
     missing = sorted(t for t in texts if t not in TR)
     assert not missing, missing
     for en, tr_text in TR.items():  # the same {fields} on both sides
@@ -455,3 +458,225 @@ def test_volume_card(qapp, tmp_path):
     assert card.options() == {"surface": "dsm", "base": "surface", "base_surface": "old.tif"}
     card.set_project(None, {})
     assert card.isHidden()
+
+
+# -- measuring tools (1.14.0) ---------------------------------------------------------------------------
+
+def _measure_project(tmp_path):
+    """A stand-in project: a sloping plane z = 50 + 0.1 x as DSM and 40 + 0.1 x as DTM, 100 m x 100 m."""
+    from topolux.measure import Measurement, MeasurementStore, compute, export, summary
+    from topolux.raster.grid import GridSpec
+    from topolux.raster.volume import HeightSurface
+
+    spec = GridSpec(1000.0, 2100.0, 0.5, 200, 200)
+    x = spec.x_left + (np.arange(spec.ncols) + 0.5) * spec.res
+    plane = np.tile(0.1 * (x - spec.x_left), (spec.nrows, 1)).astype(np.float32)
+    surfaces = {"DSM": HeightSurface(plane + 50.0, spec, 0.0, "DSM"),
+                "DTM": HeightSurface(plane + 40.0, spec, 0.0, "DTM")}
+    store = MeasurementStore(tmp_path / "measurements.json", "EPSG:32635")
+
+    class FakeProject:
+        config = Config()
+
+        def measurements(self):
+            return store
+
+        def measure(self, kind, coords, *, surface="dsm", name="", save=False, source="api", **opts):
+            full = compute(kind, coords, surfaces, surface=surface, **opts)
+            stored = dict(opts)
+            if kind in ("distance", "area", "volume"):
+                stored["surface"] = surface.upper()
+            m = Measurement(kind, coords, name, stored, summary(full), source=source)
+            m.details = full
+            if save:
+                store.add(m)
+            return m
+
+        def export_measurements(self, path, ids=None):
+            return export(path, store.items, store.crs)
+
+    return FakeProject(), store
+
+
+def _height_tif(tmp_path):
+    from topolux.raster.geotiff import GeoInfo, write_geotiff
+
+    a = np.tile(np.linspace(50, 60, 200, dtype=np.float32), (200, 1))[..., None]
+    tif = tmp_path / "dsm.tif"
+    write_geotiff(tif, a, GeoInfo(1000.0, 2100.0, 0.5, "EPSG:32635", -9999.0))
+    return tif
+
+
+def test_map_sketching(qapp, tmp_path):
+    from topolux.gui import data
+    from topolux.gui.mapview import MapView
+
+    view = MapView()
+    view.resize(400, 300)
+    assert view.set_layer(data.RasterLayer("dsm", "DSM", _height_tif(tmp_path), None))
+    done = []
+    view.sketch_done.connect(lambda kind, pts: done.append((kind, pts)))
+    view.add_vertex(1010.0, 2090.0)  # no tool: ignored
+    assert view.sketch == []
+    view.set_tool("distance")
+    view.add_vertex(1010.0, 2090.0)
+    assert not view.finish_sketch() and not done  # one vertex is not a line
+    view.add_vertex(1010.0, 2090.0)  # the same point twice counts once
+    view.add_vertex(1050.0, 2090.0)
+    view.add_vertex(1060.0, 2080.0)
+    view.undo_vertex()
+    assert view.finish_sketch()
+    assert done[-1] == ("distance", [(1010.0, 2090.0), (1050.0, 2090.0)]) and view.sketch == []
+    view.set_tool("area")
+    for p in [(1010, 2090), (1050, 2090)]:
+        view.add_vertex(*p)
+    assert not view.finish_sketch()  # an area needs three
+    view.cancel_sketch()
+    assert view.sketch == []
+    view.set_tool("point")
+    view.add_vertex(1020.0, 2070.0)  # a point finishes at once
+    assert done[-1] == ("point", [(1020.0, 2070.0)])
+    view.set_shapes([{"kind": "area", "coords": np.array([[1010, 2090], [1050, 2090], [1050, 2050]]),
+                      "label": "A", "chosen": True, "extra": []},
+                     {"kind": "point", "coords": np.array([[1020, 2070]]), "label": "P", "chosen": False}])
+    assert len(view._shape_items) == 4  # outline, label, dot, label
+    view.fit_all()
+    with pytest.raises(ValueError):
+        view.set_tool("circle")
+    view.set_tool(None)
+    assert view.tool is None
+
+
+def test_measure_panel(qapp, tmp_path):
+    from topolux.gui.mapview import MapView
+    from topolux.gui.measure_panel import MeasurePanel, main_figure, result_rows
+
+    project, store = _measure_project(tmp_path)
+    view = MapView()
+    panel = MeasurePanel(view)
+    panel.set_project(None, {})
+    assert not panel.tool_buttons["distance"].isEnabled()
+    panel.set_project(project, {"dsm_grid": "x"})
+    assert panel.tool_buttons["distance"].isEnabled()
+    assert not panel.surface.model().item(panel.surface.findData("dtm")).isEnabled()  # no DTM yet
+    panel.set_project(project, {"dsm_grid": "x", "dtm_grid": "y"})
+
+    panel.set_tool("distance")
+    assert view.tool == "distance" and panel.tool_buttons["distance"].isChecked()
+    view.add_vertex(1010.0, 2050.0)
+    view.add_vertex(1050.0, 2050.0)
+    view.finish_sketch()  # the map hands the line to the panel, which measures and saves it
+    assert len(store.items) == 1 and panel.list.count() == 1
+    m = panel.current
+    assert m.kind == "distance" and m.source == "map" and m.result["length_2d_m"] == pytest.approx(40.0)
+    assert m.result["dz_m"] == pytest.approx(4.0, abs=0.06)
+    assert "40" in panel.list.item(0).text() and "40.00" in main_figure("distance", m.result)
+    assert any("40" in v for _, v in result_rows("distance", m.result))
+
+    panel.set_tool("sections")
+    panel.interval.setValue(10.0)
+    panel.width.setValue(8.0)
+    assert panel.options("sections") == {"interval": 10.0, "width": 8.0}
+    panel.measure_shape("sections", [(1010.0, 2050.0), (1050.0, 2050.0)])
+    sec = panel.current
+    assert sec.kind == "sections" and len(sec.details["sections"]) == 5
+    assert not panel.nav.isHidden() and not panel.dxf_btn.isHidden()
+    assert not panel.prev_btn.isEnabled() and panel.next_btn.isEnabled()
+    panel.show_section(99)  # clipped to the last station
+    assert panel.section_index == 4 and "0+040.00" in panel.section_label.text()
+    assert "80.00" in panel.section_label.text()  # 10 m between DSM and DTM across an 8 m section
+    shapes = panel.shapes()
+    assert len(shapes) == 2 and shapes[1]["chosen"] and len(shapes[1]["extra"]) == 5
+    assert panel.save_csv(tmp_path / "sec.csv").exists()
+    assert panel.save_dxf(tmp_path / "sec.dxf").exists() and (tmp_path / "sec_sheet.dxf").exists()
+
+    panel.set_tool("volume")
+    panel.base.setCurrentIndex(panel.base.findData("dtm"))
+    assert panel.options("volume") == {"surface": "dsm", "base": "surface", "base_surface": "dtm"}
+    panel.measure_shape("volume", [(1010, 2090), (1030, 2090), (1030, 2070), (1010, 2070)])
+    vol = panel.current
+    assert vol.result["cut_m3"] == pytest.approx(4000.0, rel=0.01)  # 400 m² x 10 m between the models
+
+    panel.measure_shape("area", [(1010, 2090)])  # too few vertices: the error shows, nothing is saved
+    assert "Could not measure" in panel.status.text() and len(store.items) == 3
+
+    # a saved profile is worked out again when it is chosen from the list
+    panel.measure_shape("profile", [(1010.0, 2050.0), (1090.0, 2050.0)])
+    pid = panel.current.id
+    store.get(pid).details = None
+    panel.list.setCurrentRow(0)
+    panel.list.setCurrentRow(panel.list.count() - 1)
+    assert panel.current.id == pid and panel.current.details["length_m"] == pytest.approx(80.0)
+    assert not panel.chart.isHidden() and panel.chart.series
+
+    out = panel.export_to(tmp_path / "all.gpkg")
+    assert out is not None and out.exists()
+    n = panel.list.count()
+    panel.delete_current()
+    assert panel.list.count() == n - 1 and panel.current is None
+    panel.set_tool(None)
+    assert view.tool is None
+
+
+def test_profile_chart(qapp):
+    from topolux.gui.measure_panel import ProfileChart
+
+    chart = ProfileChart()
+    chart.resize(320, 180)
+    x = np.linspace(0, 50, 51)
+    chart.set_data(x, {"DSM": 50 + 0.1 * x, "DTM": np.where(x > 20, np.nan, 40 + 0.1 * x)}, "distance (m)", [25.0])
+    chart.grab()  # paints without errors
+    chart.set_data(x, {"DSM": np.full_like(x, np.nan)})  # nothing to draw
+    chart.grab()
+    chart.clear()
+    chart.grab()
+
+
+def test_viewer_picking(qapp, tmp_path):
+    from topolux.gui.viewer3d import ViewerPage
+
+    project, store = _measure_project(tmp_path)
+    page = ViewerPage()
+    page.resize(640, 480)
+    page.show()
+    page.project = project
+    rng = np.random.default_rng(3)
+    xyz = np.column_stack([rng.uniform(-20, 20, 40000), rng.uniform(-20, 20, 40000), np.zeros(40000)])
+    page._center = np.array([660_000.0, 4_540_000.0, 50.0])
+    view = page.view
+    view.set_cloud(xyz, np.full((len(xyz), 3), 180, np.uint8))
+    view._render()
+    p = view.pick(view.width() / 2, view.height() / 2)
+    assert p is not None and abs(p[2]) < 0.2 and np.hypot(*(p[:2] - view.target[:2])) < 1.0
+    assert view.pick(-50, -50) is None  # outside the image
+    page._measure_toggled(True)
+    assert view.measuring and not page.mbar.isHidden()
+    view.picks += [np.array([0.0, 0.0, 0.0]), np.array([3.0, 4.0, 12.0])]
+    view.picked.emit()
+    assert "13.000" in page.mtext.text()
+    m = page.save_measurement()
+    assert m is not None and m.source == "3d" and m.result["length_3d_m"] == pytest.approx(13.0)
+    assert store.items[0].coords[0, 0] == pytest.approx(660_000.0)
+    page._undo_pick()
+    assert len(view.picks) == 1 and page.save_btn.isEnabled() is False
+    page._measure_toggled(False)
+    assert view.picks == [] and page.mbar.isHidden()
+
+
+def test_map_page_measuring(qapp, tmp_path):
+    from topolux.gui.mapview import MapPage
+
+    project, store = _measure_project(tmp_path)
+    page = MapPage()
+    page.set_outputs({"dsm": _height_tif(tmp_path), "dsm_grid": tmp_path / "dsm_grid.npy"}, tmp_path, project)
+    assert page.view.raster is not None and page.panel.isHidden()
+    page.measure_btn.setChecked(True)
+    assert not page.panel.isHidden()
+    page.panel.set_tool("area")
+    for p in [(1010, 2090), (1030, 2090), (1030, 2070)]:
+        page.view.add_vertex(*p)
+    page.view.finish_sketch()
+    assert store.items[0].result["area_2d_m2"] == pytest.approx(200.0)
+    assert page.view._shape_items  # the saved area is drawn on the map
+    page.measure_btn.setChecked(False)
+    assert page.panel.isHidden() and page.view.tool is None
