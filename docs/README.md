@@ -22,6 +22,7 @@
 - [Viewing large data](viewing.md): the 3D view and 3D drawing on the graphics card or the processor, levels of detail, point and face budgets, view settings.
 - [3D drawing](draw3d.md): points, lines and polygons on the textured mesh and the oblique photos with snapping, right angles, rectangles, shared walls and heights, cadastre layers for DXF and GeoPackage.
 - [Building extraction](extract.md): building candidates from the height models, classes and facade points: footprints on the walls, roof planes, LOD2 solids, accept or reject, CityJSON, OBJ and 3D DXF.
+- [Web and 3D viewer files](web3d.md): the textured mesh as one glTF (GLB) file, the mesh and the point cloud as OGC 3D Tiles with levels of detail, placed on the Earth through the project's coordinate system, `topolux tiles`.
 - [Point classification](classification.md): ground, vegetation, buildings and noise in the dense cloud.
 - [Gaussian splatting](splat.md): photorealistic 3D models with gsplat on a CUDA GPU.
 - [Large data](large-data.md): memory limit, large blocks in parts in one run, census SGM on the GPU, COPC and LAZ point clouds, measured memory.

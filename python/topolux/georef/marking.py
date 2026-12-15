@@ -189,6 +189,60 @@ class MarkingSession:
         self.dirty = True
         return name
 
+    def add_point(self, name: str, xyz, sigma=None, role: str = "gcp") -> str:
+        """New surveyed point typed by hand (control or check point)."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("a point needs a name")
+        if name in self.points:
+            raise ValueError(f"a point named {name} exists")
+        if role not in ("gcp", "cp"):
+            raise ValueError("a point with coordinates is a control (gcp) or check (cp) point")
+        sigma = tuple(float(v) for v in (sigma if sigma is not None else ControlPoint.sigma))
+        if len(sigma) != 3 or not all(v > 0 and math.isfinite(v) for v in sigma):
+            raise ValueError("accuracies must be three positive numbers")
+        self.points[name] = ControlPoint(name, [np.nan if v is None else float(v) for v in xyz], sigma, role)
+        self.dirty = True
+        return name
+
+    def edit_point(self, name: str, new_name: str | None = None, xyz=None, sigma=None,
+                   role: str | None = None) -> str:
+        """Change a point's name, coordinates, accuracy or role; its marks follow a new name.
+
+        Coordinates given to a tie point make it a control point unless ``role`` says otherwise.
+        Returns the point's name after the change.
+        """
+        p = self.points[name]
+        new = (new_name if new_name is not None else name).strip()
+        if not new:
+            raise ValueError("a point needs a name")
+        if new != name and new in self.points:
+            raise ValueError(f"a point named {new} exists")
+        coords = p.xyz if xyz is None else np.array([np.nan if v is None else float(v) for v in xyz])
+        if role is None:
+            role = "gcp" if p.role == "mtp" and xyz is not None and np.isfinite(coords).all() else p.role
+        if role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}")
+        if role == "mtp":
+            coords = np.full(3, np.nan)
+        elif not np.isfinite(coords).all():
+            raise ValueError(f"{new} needs X, Y and Z to be a control or check point")
+        sig = tuple(float(v) for v in (sigma if sigma is not None else p.sigma))
+        if role == "mtp":
+            sig = (0.0, 0.0, 0.0)
+        elif sigma is None and p.role == "mtp":
+            sig = ControlPoint.sigma
+        elif len(sig) != 3 or not all(v > 0 and math.isfinite(v) for v in sig):
+            raise ValueError("accuracies must be three positive numbers")
+        point = ControlPoint(new, coords, sig, role)
+        if new != name:
+            self.points = {(new if k == name else k): (point if k == name else v) for k, v in self.points.items()}
+            self.marks = {((new if pt == name else pt), img): uv for (pt, img), uv in self.marks.items()}
+        else:
+            self.points[name] = point
+        self.dirty = True
+        return new
+
     def import_points(self, path, crs: str | None = None, fmt: str = "auto") -> int:
         """Add or replace points from a file; marks of points that stay are kept. Returns the count read."""
         from topolux.io.control import read_control

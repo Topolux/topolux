@@ -55,8 +55,8 @@ NEEDS = ("", "multispectral", "thermal")
 
 # what a scenario may set: processing settings, never files, places or coordinate systems of a project
 SECTIONS = ("project", "video", "scale", "positions", "control", "sfm", "georef", "adjust", "rig", "dense", "dsm",
-            "dtm", "contours", "check", "classify", "ortho", "mesh", "splat", "report", "cloud", "compute",
-            "multispectral", "thermal")
+            "dtm", "contours", "check", "classify", "ortho", "mesh", "splat", "report", "cloud", "tiles3d",
+            "compute", "multispectral", "thermal")
 SKIP = {
     "project": {"name", "mode", "scenario", "images", "extra_images", "workdir", "image_list", "masks", "groups",
                 "boundary", "exclude", "image_extensions"},

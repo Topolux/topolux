@@ -480,6 +480,20 @@ class CloudSection(_Section):
     max_points_per_node: int = 100_000  # COPC: about this many points in the deepest nodes
 
 
+class Tiles3dSection(_Section):
+    # Files for web maps and 3D viewers: the textured mesh as one glTF binary file (mesh.glb) and
+    # as OGC 3D Tiles, the point cloud as 3D Tiles (CesiumJS, web maps, desktop GIS).
+    enabled: bool = True
+    glb: bool = True  # the whole mesh as one .glb file
+    mesh: bool = True  # 3D Tiles of the textured mesh
+    cloud: bool = True  # 3D Tiles of the point cloud
+    # which point cloud: "auto" = the classified cloud when there is one, else the dense cloud
+    cloud_source: Literal["auto", "dense", "ground", "classified"] = "auto"
+    faces_per_tile: int = 50_000  # mesh tiles are split until they hold about this many faces
+    page_size: int = 2048  # side of a mesh tile's texture page in pixels
+    jpeg_quality: int = 85  # texture quality of the mesh tiles (1-100)
+
+
 class ComputeSection(_Section):
     threads: int = 0  # 0 = all cores
     native: bool = True  # use the compiled core when it is installed
@@ -557,6 +571,7 @@ class Config(_Section):
     splat: SplatSection = Field(default_factory=SplatSection)
     report: ReportSection = Field(default_factory=ReportSection)
     cloud: CloudSection = Field(default_factory=CloudSection)
+    tiles3d: Tiles3dSection = Field(default_factory=Tiles3dSection)
     compute: ComputeSection = Field(default_factory=ComputeSection)
 
     base_dir: Path = Field(default=Path("."), exclude=True)
@@ -710,6 +725,12 @@ def default_config_toml(images: str = "images", workdir: str = "topolux_out", cr
         "backend = \"auto\"   # DSM mesh for nadir flights, full 3D (\"poisson\") with oblique photos",
         "max_faces = 1000000",
         "texture = \"views\"   # or \"none\"",
+        "",
+        "[tiles3d]",
+        "# mesh.glb and OGC 3D Tiles of the mesh and the point cloud for web maps and 3D viewers",
+        "glb = true",
+        "mesh = true",
+        "cloud = true",
         "",
         "[compute]",
         "threads = 0",

@@ -2,8 +2,9 @@
 
 The points table holds every point with its role (control, check or manual
 tie point: a spot marked in the photos without coordinates, which ties photos
-that the matching left loose), the
-number of photos it is marked in and its error after the last run. For the
+that the matching left loose), its coordinates, the number of photos it is
+marked in and its error after the last run. Names and coordinates are edited
+in the table; "New control point" types in a surveyed point by hand. For the
 selected point the photo list shows the photos it is marked in, then the
 photos that should show it, best first, with the predicted position. A click
 in the photo places the mark; the next photo opens by itself.
@@ -19,6 +20,7 @@ Every change is written to the project's control files at once.
 from __future__ import annotations
 
 import logging
+import math
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
@@ -27,11 +29,15 @@ from PySide6.QtGui import QColor, QImage, QImageReader, QKeySequence, QPainterPa
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QGraphicsItem,
     QGraphicsPathItem,
     QHBoxLayout,
     QHeaderView,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -50,6 +56,9 @@ from topolux.gui.widgets import Card, Switch, button, label
 
 log = logging.getLogger(__name__)
 ROLE_ORDER = {"gcp": 0, "cp": 1, "mtp": 2}
+# columns of the points table
+C_NAME, C_ROLE, C_X, C_Y, C_Z, C_PHOTOS, C_EXY, C_EZ = range(8)
+DEFAULT_SIGMA = (0.02, 0.02, 0.03)
 
 POINTS_FILE = "control_points.csv"  # written beside topolux.toml
 MARKS_FILE = "control_marks.csv"
@@ -172,6 +181,123 @@ class MarkView(ImageView):
         ev.accept()
 
 
+def parse_number(text: str) -> float | None:
+    """A typed number; a comma works as the decimal mark, an empty cell is None."""
+    t = text.strip().replace(" ", "").replace("\u00a0", "")
+    if not t:
+        return None
+    if "," in t and "." not in t:
+        t = t.replace(",", ".")
+    v = float(t)
+    if not math.isfinite(v):
+        raise ValueError(t)
+    return v
+
+
+class PointDialog(QDialog):
+    """Name, role, coordinates and accuracy of one point, typed by hand."""
+
+    def __init__(self, parent=None, point=None, crs: str | None = None, taken=()):
+        super().__init__(parent)
+        self.taken = set(taken) - ({point.name} if point is not None else set())
+        self.values: dict | None = None
+        title = tr("Edit point") if point is not None else tr("New control point")
+        self.setWindowTitle(title)
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(10)
+        lay.addWidget(label(title, "title"))
+        lay.addWidget(label(tr("Coordinates in {crs}, accuracies in metres.", crs=crs) if crs else
+                            tr("Coordinates in the system of the control points, accuracies in metres."),
+                            "muted", wrap=True))
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.name = QLineEdit(point.name if point is not None else "")
+        self.name.setPlaceholderText(tr("e.g. GCP7"))
+        form.addRow(tr("Name"), self.name)
+        self.role = QComboBox()
+        self.role.addItem(tr("Control point (used in the adjustment)"), "gcp")
+        self.role.addItem(tr("Check point (only measures the error)"), "cp")
+        if point is not None and point.role == "mtp":
+            self.role.addItem(tr("Tie point (no coordinates)"), "mtp")
+        form.addRow(tr("Role"), self.role)
+        xyz = point.xyz if point is not None else (math.nan,) * 3
+        self.xyz = []
+        for axis, v in zip((tr("X (easting)"), tr("Y (northing)"), tr("Z (height)")), xyz):
+            e = QLineEdit(f"{v:.4f}" if math.isfinite(v) else "")
+            self.xyz.append(e)
+            form.addRow(axis, e)
+        sig = point.sigma if point is not None and point.role != "mtp" else DEFAULT_SIGMA
+        row = QHBoxLayout()
+        self.sigma = []
+        for v in sig:
+            e = QLineEdit(f"{v:g}")
+            e.setMaximumWidth(90)
+            self.sigma.append(e)
+            row.addWidget(e)
+        row.addStretch(1)
+        form.addRow(tr("Accuracy X, Y, Z"), row)
+        lay.addLayout(form)
+        self.msg = label("", "error", wrap=True)
+        self.msg.hide()
+        lay.addWidget(self.msg)
+        bb = QDialogButtonBox()
+        bb.addButton(tr("Save"), QDialogButtonBox.AcceptRole).setProperty("kind", "primary")
+        bb.addButton(tr("Cancel"), QDialogButtonBox.RejectRole)
+        bb.accepted.connect(self.submit)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.role.currentIndexChanged.connect(self._role_changed)
+        if point is not None:
+            self.role.setCurrentIndex(max(0, self.role.findData(point.role)))
+        self._role_changed()
+
+    def _role_changed(self, *_):
+        surveyed = self.role.currentData() != "mtp"
+        for e in self.xyz + self.sigma:
+            e.setEnabled(surveyed)
+
+    def read(self) -> dict:
+        """The typed values; raises ValueError with a message for the user."""
+        name = self.name.text().strip()
+        if not name:
+            raise ValueError(tr("Give the point a name."))
+        if name in self.taken:
+            raise ValueError(tr("A point named {p} exists.", p=name))
+        role = self.role.currentData()
+        if role == "mtp":
+            return {"name": name, "role": role, "xyz": None, "sigma": None}
+        xyz = []
+        for e, axis in zip(self.xyz, "XYZ"):
+            try:
+                v = parse_number(e.text())
+            except ValueError:
+                v = None
+            if v is None:
+                raise ValueError(tr("Type a number for {a}.", a=axis))
+            xyz.append(v)
+        sigma = []
+        for e in self.sigma:
+            try:
+                v = parse_number(e.text())
+            except ValueError:
+                v = None
+            if v is None or v <= 0:
+                raise ValueError(tr("Accuracies are positive numbers in metres."))
+            sigma.append(v)
+        return {"name": name, "role": role, "xyz": tuple(xyz), "sigma": tuple(sigma)}
+
+    def submit(self):
+        try:
+            self.values = self.read()
+        except ValueError as exc:
+            self.msg.setText(str(exc))
+            self.msg.show()
+            return
+        self.accept()
+
+
 class ControlPage(QWidget):
     """``files_changed(points, marks, crs)`` asks the window to point the project at the saved files;
     ``align_requested`` asks it to run the steps up to georeferencing."""
@@ -212,10 +338,13 @@ class ControlPage(QWidget):
                                    "in every photo"))
         self.realign_btn = button(tr("Find the points again"), "flat", "refresh", lambda: self.align_requested.emit(),
                                   tr("Align again with the marks made since, for closer expected positions"))
+        self.new_btn = button(tr("New control point…"), "flat", "plus", self.new_point,
+                              tr("Type in a surveyed point (control or check point) with its coordinates"))
         self.tie_btn = button(tr("New tie point"), "flat", "target", self.add_tie_point,
                               tr("A point without coordinates that you mark in several photos to tie them "
                                  "together (MTP), for photos the matching left loose"))
         head.addWidget(self.import_btn)
+        head.addWidget(self.new_btn)
         head.addWidget(self.tie_btn)
         head.addWidget(self.realign_btn)
         head.addWidget(self.align_btn)
@@ -243,19 +372,26 @@ class ControlPage(QWidget):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(10)
         pc = Card(tr("Points"), margins=12)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels([tr("Point"), tr("Role"), tr("Photos"), tr("Error XY"), tr("Error Z")])
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels([tr("Point"), tr("Role"), "X", "Y", "Z", tr("Photos"), tr("Error XY"),
+                                              tr("Error Z")])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table.itemChanged.connect(self._cell_edited)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._point_menu)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        hh.setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._point_selected)
         pc.add(self.table, 1)
+        self.table_msg = label("", "error", wrap=True)
+        self.table_msg.hide()
+        pc.add(self.table_msg)
+        pc.add(label(tr("Double-click a name or a coordinate to change it; right click a point for more."),
+                     "muted", wrap=True))
         self.rmse = label("", "muted", wrap=True)
         pc.add(self.rmse)
         acc_row = QHBoxLayout()
@@ -288,18 +424,18 @@ class ControlPage(QWidget):
         for b in (self.remove_btn, self.prev_btn, self.next_btn, self.fit_btn):
             bar.addWidget(b)
         rl.addLayout(bar)
+        self.hint = label("", "hint", wrap=True)
+        rl.addWidget(self.hint)
         self.view = MarkView()
         self.view.placed.connect(self.place_mark)
         self.view.removed.connect(self.remove_mark)
         rl.addWidget(self.view, 1)
-        self.hint = label(tr("Click the centre of the target to mark it. Drag to move, scroll to zoom, right click "
-                             "to remove the mark. The dashed circle shows where the point is expected."), "muted",
-                          wrap=True)
-        rl.addWidget(self.hint)
+        rl.addWidget(label(tr("Drag to move the photo, scroll to zoom, right click to remove the mark. "
+                              "N and P open the next and previous photo, F the whole photo."), "muted", wrap=True))
         split.addWidget(right)
         split.setStretchFactor(0, 2)
         split.setStretchFactor(1, 5)
-        split.setSizes([400, 900])
+        split.setSizes([540, 860])
         self.split = split
         lay.addWidget(split, 1)
         for key, slot in (("N", lambda: self._step(1)), ("P", lambda: self._step(-1)), ("F", self._fit),
@@ -426,9 +562,25 @@ class ControlPage(QWidget):
                 p = s.points[n]
                 it = QTableWidgetItem(n)
                 it.setData(Qt.UserRole, n)
-                it.setToolTip(", ".join(f"{v:.3f}" for v in p.xyz) if p.surveyed
-                              else tr("No coordinates: a tie point that only ties the photos"))
-                t.setItem(i, 0, it)
+                if p.surveyed:
+                    it.setToolTip(tr("Accuracy X {x}, Y {y}, Z {z}", x=_m(p.sigma[0]), y=_m(p.sigma[1]),
+                                     z=_m(p.sigma[2])))
+                else:
+                    it.setToolTip(tr("No coordinates: a tie point that only ties the photos"))
+                    f = it.font()
+                    f.setItalic(True)
+                    it.setFont(f)
+                t.setItem(i, C_NAME, it)
+                for j, v in zip((C_X, C_Y, C_Z), p.xyz):
+                    xi = QTableWidgetItem(f"{v:.3f}" if p.surveyed else "–")
+                    xi.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if p.surveyed:
+                        xi.setToolTip(tr("Double-click to change"))
+                    else:
+                        xi.setFlags(xi.flags() & ~Qt.ItemIsEditable)
+                        xi.setForeground(QColor(c.muted))
+                        xi.setToolTip(tr("A tie point has no coordinates; use Edit point to give it some"))
+                    t.setItem(i, j, xi)
                 role = QComboBox()
                 if p.surveyed:
                     role.addItem(tr("Control"), "gcp")
@@ -437,9 +589,10 @@ class ControlPage(QWidget):
                 role.setCurrentIndex(max(0, role.findData(p.role)))
                 role.setEnabled(p.surveyed)
                 role.currentIndexChanged.connect(lambda _i, name=n, w=role: self.set_role(name, w.currentData()))
-                t.setCellWidget(i, 1, role)
+                t.setCellWidget(i, C_ROLE, role)
                 k = len(s.marks_of(n))
                 mk = QTableWidgetItem(str(k))
+                mk.setFlags(mk.flags() & ~Qt.ItemIsEditable)
                 mk.setTextAlignment(Qt.AlignCenter)
                 if k < 2:
                     mk.setForeground(QColor(c.warn))
@@ -448,10 +601,11 @@ class ControlPage(QWidget):
                     errs = s.mark_errors(n) if s.recon is not None else {}
                     if errs:
                         mk.setToolTip(tr("Largest mark error {e} px", e=f"{max(errs.values()):.1f}"))
-                t.setItem(i, 2, mk)
+                t.setItem(i, C_PHOTOS, mk)
                 r = res.get(n)
-                for j, key in ((3, "dxy"), (4, "dz")):
+                for j, key in ((C_EXY, "dxy"), (C_EZ, "dz")):
                     v = QTableWidgetItem(_m(r[key]) if r else "–")
+                    v.setFlags(v.flags() & ~Qt.ItemIsEditable)
                     v.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     if r:
                         v.setToolTip(tr("After the last run"))
@@ -636,11 +790,115 @@ class ControlPage(QWidget):
         it = self.table.itemAt(pos)
         if it is None or self.session is None:
             return
-        name = self.table.item(it.row(), 0).data(Qt.UserRole)
+        name = self.table.item(it.row(), C_NAME).data(Qt.UserRole)
         m = QMenu(self)
-        a = m.addAction(tr("Remove point {p}", p=name))
-        if m.exec(self.table.viewport().mapToGlobal(pos)) == a:
-            self.remove_point(name)
+        edit = m.addAction(tr("Edit point {p}…", p=name))
+        remove = m.addAction(tr("Remove point {p}…", p=name))
+        if self.running:
+            edit.setEnabled(False)
+            remove.setEnabled(False)
+        a = m.exec(self.table.viewport().mapToGlobal(pos))
+        if a == edit:
+            self.edit_point_dialog(name)
+        elif a == remove:
+            k = len(self.session.marks_of(name))
+            text = (tr("Remove {p} and its marks in {n} photos?", p=name, n=k) if k else
+                    tr("Remove {p}?", p=name))
+            if QMessageBox.question(self, "Topolux", text) == QMessageBox.Yes:
+                self.remove_point(name)
+
+    def _show_table_error(self, text: str = ""):
+        self.table_msg.setText(text)
+        self.table_msg.setVisible(bool(text))
+
+    def _cell_edited(self, item):
+        """A name or a coordinate typed in the table; applied once the editor has closed."""
+        if self._filling or self.session is None:
+            return
+        name_item = self.table.item(item.row(), C_NAME)
+        if name_item is None:
+            return
+        name = name_item.data(Qt.UserRole)
+        col, text = item.column(), item.text()
+        if col == C_NAME:
+            QTimer.singleShot(0, lambda: self.edit_point(name, new_name=text))
+        elif col in (C_X, C_Y, C_Z) and name in self.session.points:
+            try:
+                v = parse_number(text)
+            except ValueError:
+                v = None
+            if v is None:
+                self._show_table_error(tr("Type a number for {a} of {p}.", a="XYZ"[col - C_X], p=name))
+                QTimer.singleShot(0, self._fill_points)
+                return
+            xyz = list(self.session.points[name].xyz)
+            xyz[col - C_X] = v
+            QTimer.singleShot(0, lambda: self.edit_point(name, xyz=xyz))
+
+    def edit_point(self, name: str, **changes) -> str | None:
+        """Change a point (new_name, xyz, sigma, role) and save; returns its name, or None if refused."""
+        if self.session is None or self.running or name not in self.session.points:
+            return None
+        new_name = changes.get("new_name")
+        if new_name is not None:
+            new_name = new_name.strip()
+            err = (tr("Give the point a name.") if not new_name else
+                   tr("A point named {p} exists.", p=new_name) if new_name != name and new_name in self.session.points
+                   else "")
+            if err:
+                self._show_table_error(err)
+                self._fill_points()
+                return None
+        try:
+            new = self.session.edit_point(name, **changes)
+        except ValueError as exc:
+            self._show_table_error(str(exc))
+            self._fill_points()
+            return None
+        self._show_table_error()
+        if self.point == name:
+            self.point = new
+        self.save()
+        self._fill_points()
+        self.select_point(new)
+        self._fill_photos()
+        return new
+
+    def edit_point_dialog(self, name: str):
+        if self.session is None or self.running:
+            return
+        dlg = PointDialog(self, self.session.points[name], self.session.crs or self.control_crs(),
+                          self.session.points)
+        if dlg.exec() and dlg.values:
+            v = dlg.values
+            self.edit_point(name, new_name=v["name"], xyz=v["xyz"], sigma=v["sigma"], role=v["role"])
+
+    def new_point(self, values: dict | None = None) -> str | None:
+        """A surveyed point typed by hand; asks for it when not given. Selected so it can be marked at once."""
+        if self.session is None or self.cfg is None or self.running:
+            return None
+        if values is None:
+            dlg = PointDialog(self, None, self.session.crs or self.control_crs(), self.session.points)
+            if not dlg.exec() or not dlg.values:
+                return None
+            values = dlg.values
+        if values["name"].strip() in self.session.points:
+            self._show_table_error(tr("A point named {p} exists.", p=values["name"].strip()))
+            return None
+        try:
+            name = self.session.add_point(values["name"], values["xyz"], values.get("sigma"),
+                                          values.get("role", "gcp"))
+        except ValueError as exc:
+            self._show_table_error(str(exc))
+            return None
+        self._show_table_error()
+        if not self.session.crs:
+            self.session.crs = self.control_crs()
+        self.save()
+        self._fill_points()
+        self._update()
+        self.select_point(name)
+        return name
 
     def add_tie_point(self) -> str | None:
         """New manual tie point, selected so that it can be marked at once."""
@@ -748,6 +1006,7 @@ class ControlPage(QWidget):
         self.split.setVisible(has)
         self.import_btn.setEnabled(self.cfg is not None and not self.running)
         self.tie_btn.setEnabled(self.cfg is not None and s is not None and not self.running)
+        self.new_btn.setEnabled(self.cfg is not None and s is not None and not self.running)
         aligned = s is not None and s.recon is not None
         self.align_btn.setVisible(not aligned)
         self.realign_btn.setVisible(aligned)
@@ -758,3 +1017,25 @@ class ControlPage(QWidget):
         for b in (self.prev_btn, self.next_btn):
             b.setEnabled(self.photos.count() > 1)
         self.export_btn.setEnabled(bool(self.accuracy.get("gcp_residuals") or self.accuracy.get("cp_residuals")))
+        self.hint.setText(self.hint_text())
+
+    def hint_text(self) -> str:
+        """What a click in the photo does now, for the selected point and photo."""
+        s = self.session
+        if s is None or self.point is None or self.point not in s.points:
+            return tr("Select a point in the table to mark it in the photos.")
+        if self.running:
+            return tr("Marking is paused while processing runs.")
+        if self.image is None:
+            return tr("No photo to show for {p}.", p=self.point)
+        p = self.point
+        if (p, self.image) in s.marks:
+            return tr("{p} is marked in this photo. Click again to move the mark, right click to remove it.", p=p)
+        guess = self.view.guess.isVisible()
+        if s.points[p].role == "mtp":
+            text = tr("Click the same spot of tie point {p} in this photo to mark it.", p=p)
+        else:
+            text = tr("Click the centre of the target of {p} in this photo to mark it.", p=p)
+        if guess:
+            text += " " + tr("The dashed circle shows where it is expected.")
+        return text

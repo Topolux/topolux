@@ -596,3 +596,45 @@ def test_same_products_under_the_smallest_memory_budget(survey, tmp_path):
     _, _, c1 = read_las(ctx.artifacts["classified_las"], with_classification=True)
     _, _, c2 = read_las(got.artifacts["classified_las"], with_classification=True)
     assert np.array_equal(np.bincount(c1, minlength=8), np.bincount(c2, minlength=8))
+
+
+def test_glb_and_3d_tiles(survey):
+    from test_tiles3d import tile_parts, walk
+    from topolux.export.gltf import accessor_array, from_y_up, read_glb
+
+    root, scene, project, ctx = survey
+    m = ctx.metrics["tiles3d"]
+    assert m["glb"]["faces"] == ctx.metrics["mesh"]["faces"]
+    assert m["mesh"]["faces"] == ctx.metrics["mesh"]["faces"] and m["cloud"]["points"] > 0
+    out = ctx.artifacts["tiles3d"].parent
+    # the GLB: y up around an origin given in true coordinates
+    doc, binary = read_glb(out / "mesh.glb")
+    origin = np.array(doc["asset"]["extras"]["origin"])
+    assert doc["asset"]["extras"]["crs"] == CRS
+    pts = np.concatenate([from_y_up(accessor_array(doc, binary, p["attributes"]["POSITION"])) + origin
+                          for p in doc["meshes"][0]["primitives"]]) - [E0, N0, 0.0]
+    inner = (pts[:, 0] > 2) & (pts[:, 0] < 26) & (pts[:, 1] > 2) & (pts[:, 1] < 26)
+    assert inner.sum() > 1000
+    assert np.median(np.abs(pts[inner, 2] - terrain(pts[inner, 0], pts[inner, 1]))) < 0.1
+    # the mesh tiles: back on the terrain, through latitude, longitude and ECEF
+    ts = json.loads((out / "mesh" / "tileset.json").read_text())
+    for node, _ in walk(ts["root"]):
+        if node.get("children"):
+            continue
+        for xyz, *_ in tile_parts(out / "mesh", node["content"]["uri"], ts["root"]["transform"], CRS):
+            v = xyz - [E0, N0, 0.0]
+            inner = (v[:, 0] > 2) & (v[:, 0] < 26) & (v[:, 1] > 2) & (v[:, 1] < 26)
+            if inner.sum() > 20:
+                assert np.median(np.abs(v[inner, 2] - terrain(v[inner, 0], v[inner, 1]))) < 0.1
+    # the point tiles: the same points as the cloud they came from
+    cloud = ctx.artifacts["classified_las" if "classified_las" in ctx.artifacts else "dense_las"]
+    assert m["cloud"]["source"] == cloud.name
+    xyz, _ = read_las(cloud)
+    ts = json.loads((out / "cloud" / "tileset.json").read_text())
+    got = np.concatenate([p for node, _ in walk(ts["root"]) if "content" in node
+                          for p, *_ in tile_parts(out / "cloud", node["content"]["uri"], ts["root"]["transform"], CRS)])
+    assert len(got) == len(xyz)
+    key = np.round((xyz - xyz.min(axis=0)) * 1000).astype(np.int64)  # the LAS file stores millimetres
+    gkey = np.round((got - xyz.min(axis=0)) * 1000).astype(np.int64)
+    span = key.max(axis=0) + 10
+    assert np.isin(gkey @ [span[1] * span[2], span[2], 1], key @ [span[1] * span[2], span[2], 1]).mean() > 0.999

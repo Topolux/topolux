@@ -116,12 +116,15 @@ points are measured in the photos.
 1. **Import points…** reads the surveyed points from a CSV or TXT file
    (`name, X, Y, Z` and optionally `sx, sy, sz, role`, or an ODM
    `gcp_list.txt`). Topolux guesses the coordinate system of the file from
-   the photo positions and asks you to confirm it.
+   the photo positions and asks you to confirm it. **New control point…**
+   types in one point by hand instead: name, role, X, Y, Z and the accuracy
+   of each coordinate (0.02, 0.02 and 0.03 m unless you change them).
 2. Pick a point in the table. The photo list shows the photos it is marked
    in (✓) and the photos that should show it, best first. A dashed circle
    marks where the point is expected and the photo opens zoomed on it.
 3. Click the centre of the target to mark it; the next photo opens by
-   itself. Drag to move, scroll to zoom, right click (or Delete) removes the
+   itself. The line above the photo says what a click does for the point
+   and photo shown: mark the point, move its mark, or mark a tie point. Drag to move, scroll to zoom, right click (or Delete) removes the
    mark, N and P go to the next and previous photo, F shows the whole photo.
 4. Set the **Role** of each point: **Control** points fix the model,
    **Check** points are left out of the adjustment and measure its accuracy.
@@ -130,6 +133,12 @@ points are measured in the photos.
    weak, such as a roof corner seen from the nadir and the oblique cameras,
    or photos from two flying heights. The bundle adjustment ties those
    photos through it; the report lists its photos and reprojection error.
+   Tie points show in italics, without coordinates.
+6. Double-click a name or a coordinate in the table to correct it; type a
+   comma or a point as the decimal mark. A new name keeps the point's marks.
+   Right click a point for **Edit point…** (every field, including the
+   accuracies, and coordinates for a tie point, which turns it into a
+   control point) and **Remove point…**, which asks first.
 
 Where the expected positions come from:
 
