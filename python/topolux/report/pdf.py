@@ -119,7 +119,11 @@ def write_pdf(data: dict, path: Path) -> Path:
     m = data.get("metrics", {})
     sfm = m.get("sfm", {})
     g = data.get("georef", {})
-    story += [P(data.get("project", ""), h1),
+    crs = data.get("crs") or {}
+    crs_line = str(crs.get("name") or "")
+    if crs.get("target") and crs["target"] != crs.get("name"):
+        crs_line += f" ({crs['target']})"
+    story += [P(data.get("project", ""), h1), P(crs_line, body),
               P(f"Topolux {data.get('version', '')} · {data.get('created', '')} · "
                 f"{data.get('system', {}).get('kernels', '')} kernels", small), Spacer(1, 6)]
     # -- summary --------------------------------------------------------------
@@ -145,6 +149,20 @@ def write_pdf(data: dict, path: Path) -> Path:
     story += [P("Summary", h2), table(rows, header=False, col_widths=[70 * mm, width - 70 * mm])]
     for w in data.get("warnings", []):
         story += [Spacer(1, 4), P(w, warn)]
+
+    cell = ParagraphStyle("c", parent=body, fontSize=8, leading=10)
+    cell_b = ParagraphStyle("cb", parent=cell, fontName=bold)
+
+    def kv_table(rows):
+        return table([[Paragraph(escape(str(k)), cell_b), Paragraph(escape(str(v)), cell)] for k, v in rows],
+                     header=False, col_widths=[60 * mm, width - 60 * mm])
+
+    # -- coordinate system ----------------------------------------------------
+    if crs.get("rows"):
+        story += [P("Coordinate system", h2), kv_table(crs["rows"])]
+        if crs.get("inputs") or crs.get("products"):
+            both = list(crs.get("inputs", [])) + list(crs.get("products", []))
+            story += [P("Inputs and products", h3), kv_table(both)]
     # -- overview -------------------------------------------------------------
     story.append(P("Overview", h2))
     figure("top_view", "Camera centres (blue), tie points (grey), GCPs (red), check points (green).", 120 * mm)
@@ -244,9 +262,7 @@ def write_pdf(data: dict, path: Path) -> Path:
     story.append(P("Georeferencing", h2))
     g0 = g.get("georef", {})
     method = (g0.get("method", "") + " + bundle adjustment") if g.get("adjusted") else g.get("method", "none")
-    crs = g.get("target_crs") or ("local, in metres" if data.get("local_frame", {}).get("scale")
-                                  else "arbitrary (not georeferenced)")
-    story.append(table([["Method", str(method)], ["Coordinate system", str(crs)]], header=False,
+    story.append(table([["Method", str(method)], ["Coordinate system", crs_line]], header=False,
                        col_widths=[70 * mm, width - 70 * mm]))
     for key, title in (("camera_positions", "Camera positions (inliers)"), ("gcp_stats", "Ground control points"),
                        ("cp_stats", "Check points (independent)")):
@@ -264,7 +280,7 @@ def write_pdf(data: dict, path: Path) -> Path:
     figure("control", "GCPs (red) and check points (green): arrows show the horizontal error, grey bars the "
            "vertical error, both enlarged by the same factor.", 130 * mm)
     # -- processing ---------------------------------------------------------------------
-    story += [PageBreak(), P("Processing", h2)]
+    story += [PageBreak(), P("Processing parameters", h2)]
     rows = [["SfM engine", f"{sfm.get('engine', '–')} {sfm.get('mapper', '')}".strip()],
             ["Mean track length", _n(sfm.get("mean_track_length"), 2)]]
     if m.get("dense"):
@@ -272,10 +288,14 @@ def write_pdf(data: dict, path: Path) -> Path:
     if dsm:
         rows.append(["DSM", f"{dsm.get('cols')} x {dsm.get('rows')} at {_n(dsm.get('resolution_m'), 3)} m"])
     story.append(table(rows, header=False, col_widths=[70 * mm, width - 70 * mm]))
+    for gp in data.get("parameters", []):
+        story += [KeepTogether([P(gp["title"], h3), kv_table(gp["rows"])])]
     t = data.get("timings", {})
     if t:
         story += [P("Processing time", h3), table([["Stage", "Seconds"]] + [[k, _n(v, 1)] for k, v in t.items()],
                                                   col_widths=[70 * mm, 30 * mm])]
+    if data.get("software"):
+        story += [P("Software", h3), kv_table(data["software"])]
     sysd = data.get("system", {})
     story.append(P(f"{sysd.get('platform', '')} · Python {sysd.get('python', '')}", small))
 

@@ -116,8 +116,15 @@ def test_report_and_cache(survey):
     assert sum(rep["residuals"]["histogram"]["counts"]) > 0 and rep["residuals"]["cameras"]
     assert rep["precision"]["sigma0"] > 0 and rep["precision"]["positions"]["n"] == len(scene.names)
     assert rep["georef"]["intrinsics"][0]["sigma"]["fx"] > 0
-    for title in ("Reprojection errors", "Photos", "Camera calibration"):
+    for title in ("Reprojection errors", "Photos", "Camera calibration", "Coordinate system", "Central meridian",
+                  "Processing parameters", "Matching and alignment", "Software"):
         assert title in html
+    # the coordinate system and the settings of the run, also in report.json
+    assert rep["crs"]["target"] == CRS and rep["crs"]["name"]
+    assert rep["crs"]["inputs"] and rep["crs"]["products"]
+    assert dict(rep["software"])["Topolux"]
+    titles = [g["title"] for g in rep["parameters"]]
+    assert "Matching and alignment" in titles and "Dense matching" in titles
     pdf = ctx.artifacts["report"].parent / "report.pdf"
     assert pdf.read_bytes()[:4] == b"%PDF" and 'href="report.pdf"' in html
     st = {r["stage"]: r for r in project.status()}

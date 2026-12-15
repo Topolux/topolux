@@ -28,7 +28,9 @@ code { font-size:13px; }
 </style>
 </head>
 <body>
+{% set crs = crs | default({'name': georef.get('target_crs') or 'arbitrary (not georeferenced)', 'target': georef.get('target_crs'), 'rows': [], 'inputs': [], 'products': [], 'vertical': none}, true) %}
 <h1>{{ project }}</h1>
+<div class="muted"><b>{{ crs.name }}</b>{% if crs.target and crs.target != crs.name %} ({{ crs.target }}){% endif %}{% if crs.get('vertical') %} · {{ crs.vertical.split(';')[0].split(',')[0] }}{% endif %}</div>
 <div class="muted">Topolux {{ version }} · {{ created }} · {{ system.kernels }} kernels, {{ system.threads }} threads{% if pdf_name %} · <a href="{{ pdf_name }}">PDF</a>{% endif %}</div>
 
 {% set sfm = metrics.get('sfm', {}) %}{% set dsm = metrics.get('dsm', {}) %}
@@ -45,6 +47,12 @@ code { font-size:13px; }
 
 {% for w in warnings %}<div class="warn">{{ w }}</div>{% endfor %}
 
+{% if crs.rows %}<h2>Coordinate system</h2>
+<table>{% for k, v in crs.rows %}<tr><th>{{ k }}</th><td style="text-align:left">{{ v }}</td></tr>{% endfor %}</table>
+{% if crs.inputs or crs.products %}<h3>Inputs and products</h3>
+<table>{% for k, v in crs.inputs %}<tr><th>{{ k }}</th><td style="text-align:left">{{ v }}</td></tr>{% endfor %}
+{% for k, v in crs.products %}<tr><th>{{ k }}</th><td style="text-align:left">{{ v }}</td></tr>{% endfor %}</table>{% endif %}{% endif %}
+
 <h2>Overview</h2>
 <div class="figs">
   <figure>{{ top_view_svg | safe }}<figcaption>Camera centres (blue), tie points (grey), GCPs (red), check points (green).</figcaption></figure>
@@ -59,7 +67,7 @@ code { font-size:13px; }
 <table>
   {% set g0 = georef.get('georef', {}) %}
   <tr><th>Method</th><td>{{ g0.get('method') ~ ' + bundle adjustment' if georef.get('adjusted') else georef.get('method', 'none') }}</td></tr>
-  <tr><th>Coordinate system</th><td>{{ georef.get('target_crs') or ('local, in metres' if local_frame.get('scale') else 'arbitrary (not georeferenced)') }}</td></tr>
+  <tr><th>Coordinate system</th><td>{{ crs.name }}{% if crs.target and crs.target != crs.name %} ({{ crs.target }}){% endif %}</td></tr>
   <tr><th>Scale of SfM model</th><td>{{ (g0.get('scale') if georef.get('adjusted') else georef.get('scale')) | num(6) }}</td></tr>
 </table>
 
@@ -199,6 +207,12 @@ code { font-size:13px; }
   {% if dsm %}<tr><th>DSM</th><td>{{ dsm.cols }} x {{ dsm.rows }} at {{ dsm.resolution_m | num(3) }} m, {{ (dsm.valid_fraction * 100) | num(1) }} % filled, from {{ dsm.source }} cloud</td></tr>{% endif %}
 </table>
 
+{% if parameters %}
+<h2>Processing parameters</h2>
+{% for gp in parameters %}<h3>{{ gp.title }}</h3>
+<table>{% for k, v in gp.rows %}<tr><th>{{ k }}</th><td style="text-align:left">{{ v }}</td></tr>{% endfor %}</table>{% endfor %}
+{% endif %}
+
 <h2>Processing time</h2>
 <table><tr><th>Stage</th><th>Seconds</th></tr>
 {% for k, v in timings.items() %}<tr><td>{{ k }}</td><td>{{ v | num(1) }}</td></tr>{% endfor %}
@@ -206,6 +220,8 @@ code { font-size:13px; }
 
 <h2>Outputs</h2>
 <table>{% for k, v in outputs.items() %}<tr><th>{{ k }}</th><td style="text-align:left"><code>{{ v }}</code></td></tr>{% endfor %}</table>
+{% if software %}<h2>Software</h2>
+<table>{% for k, v in software %}<tr><th>{{ k }}</th><td style="text-align:left">{{ v }}</td></tr>{% endfor %}</table>{% endif %}
 <p class="muted">{{ system.platform }} · Python {{ system.python }}</p>
 </body>
 </html>
