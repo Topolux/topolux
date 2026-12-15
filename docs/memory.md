@@ -103,3 +103,4 @@ images.
 | Volumes | a polygon window too large for the budget is worked on coarser cells (logged) |
 | GeoTIFF writing | bands of rows sized from the budget |
 | Large blocks | split into parts that are adjusted on their own and merged (`[compute] split`, [distributed.md](distributed.md)) |
+| 3D view, 3D drawing | point clouds through an octree read from disk node by node within a point budget; meshes simplified above a face budget ([viewing.md](viewing.md)) |

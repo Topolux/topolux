@@ -1,7 +1,10 @@
 """3D drawing page: the textured mesh and the oblique photos side by side.
 
-The mesh is drawn by the C++ renderer into an image (no OpenGL needed, as
-in the 3D view). A click on the mesh or in a photo adds a vertex: the click
+The mesh is drawn on the graphics card when it works (OpenGL 3.3, see
+:mod:`topolux.view.gl`), otherwise by the C++ renderer into an image, as in
+the 3D view. A large mesh is drawn simplified while the view moves and above
+the face budget (:mod:`topolux.view.meshlod`); picking and snapping always use
+the full mesh. A click on the mesh or in a photo adds a vertex: the click
 becomes a ray that is cut with the mesh, and it snaps to a drawn vertex or a
 mesh corner within a few pixels, otherwise to an edge. The photos that see
 the last vertex are listed best first (near and head-on), so the operator
@@ -53,9 +56,18 @@ class MeshCanvas(QWidget):
 
     clicked = Signal(float, float)
 
+    rendered = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        from topolux.view.meshlod import MeshLevels
+        from topolux.view.options import ViewOptions
+
         self.index = None
+        self.levels = MeshLevels(None)
+        self.opts = ViewOptions()
+        self.renderer_used = "cpu"
+        self.shown = 0
         self.view = None
         self.image: QImage | None = None
         self.overlays: list[tuple[np.ndarray, bool, str]] = []  # absolute vertices, closed, colour
@@ -77,8 +89,13 @@ class MeshCanvas(QWidget):
 
     def set_index(self, index):
         from topolux.draw3d import Viewpoint
+        from topolux.view.meshlod import MeshLevels
 
+        old = self.levels
         self.index = index
+        self.levels = MeshLevels(index)
+        if old.index is not None and old.index is not index:
+            self._forget(old)
         self.view = Viewpoint.fit(index, yaw=20.0, pitch=50.0) if index is not None and index.n_faces else None
         self.update_view()
 
@@ -92,6 +109,27 @@ class MeshCanvas(QWidget):
         self._moving = False
         self.update_view()
 
+    def _forget(self, levels):
+        from topolux.view import gl
+
+        r = gl.shared() if gl._SHARED is not None else None
+        if r is not None:
+            for m in [levels.index, *levels._levels.values()]:
+                r.forget_mesh(m)
+
+    def _renderer(self) -> str:
+        if self.opts.wanted_renderer() == "cpu":
+            return "cpu"
+        from topolux.view import gl
+
+        return "gpu" if gl.shared(self.opts.gpu_memory_mb) is not None else "cpu"
+
+    def mesh_for(self, renderer: str):
+        """The mesh drawn now: the full one, or a simplified one while moving or above the face budget."""
+        if not self.opts.lod:
+            return self.index
+        return self.levels.at_most(self.opts.faces(renderer, moving=self._moving))
+
     def _render(self):
         if self.view is None or self.width() < 2:
             self.image = None
@@ -99,11 +137,38 @@ class MeshCanvas(QWidget):
             return
         from topolux.draw3d import render_view
 
+        bg = _rgb(theme.colors().viewer_bg)
+        renderer = self._renderer()
+        mesh = self.mesh_for(renderer)
+        if renderer == "gpu":
+            from topolux.view import gl
+
+            r = gl.shared()
+            while mesh.n_faces > 1000 and r.mesh_bytes(mesh) > r.memory * 0.6:
+                smaller = self.levels.at_most(mesh.n_faces // 2)
+                if smaller is mesh or smaller.n_faces >= mesh.n_faces:
+                    break
+                mesh = smaller
+            w, h = max(self.width(), 2), max(self.height(), 2)
+            v = self.view
+            try:
+                self.image = r.render_mesh(mesh, v.center - mesh.offset, v.rotation(), v.focal(h), w, h,
+                                           textured=self.opts.texture, shading=self.opts.shading("gpu"),
+                                           background=bg, near=max(0.01, 1e-4 * v.distance))
+                self.renderer_used, self.shown = "gpu", mesh.n_faces
+                self.update()
+                self.rendered.emit()
+                return
+            except Exception as exc:  # noqa: BLE001 - draw on the processor from now on
+                gl.mark_failed(exc)
+                mesh = self.mesh_for("cpu")
         s = 0.5 if self._moving else 1.0
         w, h = max(int(self.width() * s), 2), max(int(self.height() * s), 2)
-        rgb, _, _ = render_view(self.index, self.view, w, h, background=_rgb(theme.colors().viewer_bg))
+        rgb, _, _ = render_view(mesh, self.view, w, h, background=bg, textured=self.opts.texture)
         self.image = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        self.renderer_used, self.shown = "cpu", mesh.n_faces
         self.update()
+        self.rendered.emit()
 
     # -- geometry ----------------------------------------------------------------------
     def project(self, points) -> tuple[np.ndarray, np.ndarray]:
@@ -266,6 +331,12 @@ class DrawPage(QWidget):
         bar.addWidget(button(tr("Cadastre layers"), "flat", "layers", self.add_template,
                              tip=tr("Add building, parcel, wall, fence, road and point layers")))
         bar.addStretch(1)
+        from topolux.gui import view_options as vopts
+
+        self.opts = vopts.load()
+        self.options_btn, self.options = vopts.options_button(self.opts, mesh=True)
+        self.options.changed.connect(self._options_changed)
+        bar.addWidget(self.options_btn)
         bar.addWidget(button(tr("Reset view"), "flat", "fit", lambda: self.canvas.reset_view()))
         outer.addLayout(bar)
 
@@ -306,6 +377,8 @@ class DrawPage(QWidget):
         split = QSplitter(Qt.Horizontal)
         self.canvas = MeshCanvas()
         self.canvas.clicked.connect(self._canvas_click)
+        self.canvas.opts = self.opts
+        self.canvas.rendered.connect(self._mesh_info)
         split.addWidget(self.canvas)
         side = QWidget()
         sl = QVBoxLayout(side)
@@ -569,8 +642,25 @@ class DrawPage(QWidget):
         self.canvas.set_index(index)
         self.cancel()
         self._refresh_overlays()
-        self.info.setText(tr("{n} faces", n=number(index.n_faces)) +
-                          ("" if self.rays else "  ·  " + tr("no oriented photos")))
+        self._mesh_info()
+
+    def _options_changed(self, opts):
+        self.opts = opts
+        self.canvas.opts = opts
+        self.canvas.update_view()
+
+    def _mesh_info(self):
+        index = self.canvas.index
+        if index is None:
+            return
+        parts = [tr("{n} faces", n=number(index.n_faces))]
+        c = self.canvas
+        if c.shown and c.shown != index.n_faces:
+            parts.append(tr("{m} drawn", m=number(c.shown)))
+        parts.append(tr("graphics card") if c.renderer_used == "gpu" else tr("processor"))
+        if getattr(self, "rays", None) is None:
+            parts.append(tr("no oriented photos"))
+        self.info.setText("  ·  ".join(parts))
 
     def _view_window(self):
         """Box around what the view shows (where the view rays meet the mesh)."""

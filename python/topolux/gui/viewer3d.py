@@ -1,25 +1,32 @@
-"""3D page: point cloud viewer that needs no OpenGL.
+"""3D page: the point clouds of a project, on the graphics card or on the processor.
 
-Points are projected and drawn with NumPy into an image, nearest point per
-pixel, with eye-dome lighting for depth. That runs the same on every
-computer, also in remote desktops and virtual machines without a GPU
-driver. While you drag, a thinned set keeps the view fluid; the full set is
-drawn as soon as you stop.
+A cloud file is sorted once into a level-of-detail octree on disk
+(:mod:`topolux.view.pointlod`); the view reads only the nodes it needs, the
+coarse ones far away and while moving, up to a point budget, so a cloud of any
+size opens at once and turns smoothly. The nodes are drawn on the graphics
+card (OpenGL 3.3, :mod:`topolux.view.gl`) when it works, otherwise with NumPy
+into an image (nearest point per pixel, eye-dome lighting for depth), which
+runs on every computer, also in remote desktops and virtual machines. Picking
+always uses every point of the cloud. The defaults are the fastest settings;
+the view settings change the renderer, the detail, the budget and the shading.
 """
 
 from __future__ import annotations
 
 import math
+import threading
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QSlider, QStackedLayout, QVBoxLayout, QWidget
 
 from topolux.gui import data, theme
+from topolux.gui import view_options as vopts
 from topolux.gui.i18n import number, tr
 from topolux.gui.widgets import button, label
+from topolux.view.options import ViewOptions
 
 _RAMP = np.array([
     [0.00, 48, 18, 140], [0.20, 40, 110, 200], [0.40, 40, 180, 160],
@@ -81,14 +88,28 @@ def render(xyz: np.ndarray, rgb: np.ndarray, cam: np.ndarray, target: np.ndarray
     return img, depth
 
 
+FOV = 50.0
+
+
+def class_lut() -> np.ndarray:
+    lut = np.full((32, 3), 160, np.uint8)
+    for k, v in data.CLASS_COLORS.items():
+        if k < 32:
+            lut[k] = v
+    return lut
+
+
 class PointView(QWidget):
     """Orbit (left drag), pan (right or middle drag), zoom (wheel), reset (double click).
 
-    With ``measuring`` on, a click without dragging picks the point under the
-    cursor (``picked``); the picks are joined by a line.
+    Shows either a level-of-detail cloud (:meth:`set_lod`) or a set of points held in memory
+    (:meth:`set_cloud`, for small clouds and the first look while the octree is made). With
+    ``measuring`` on, a click without dragging picks the point under the cursor (``picked``);
+    the picks are joined by a line.
     """
 
     picked = Signal()
+    rendered = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -102,6 +123,14 @@ class PointView(QWidget):
         self.xyz = np.zeros((0, 3), np.float32)
         self.colors = np.zeros((0, 3), np.uint8)
         self.cams = np.zeros((0, 3), np.float32)
+        self.lod = None
+        self.opts = ViewOptions()
+        self.mode = "rgb"
+        self.zrange = (0.0, 1.0)
+        self._sel: list[int] = []
+        self._gathered = None
+        self.renderer_used = "cpu"
+        self.shown = 0
         self.show_cams = True
         self.point_size = 2
         self.edl = 1.0
@@ -121,7 +150,10 @@ class PointView(QWidget):
         self._dirty.setInterval(0)
         self._dirty.timeout.connect(self._render)
 
+    # -- content --------------------------------------------------------------------------------
     def set_cloud(self, xyz: np.ndarray, colors: np.ndarray, cams: np.ndarray | None = None):
+        self.lod = None
+        self._sel, self._gathered = [], None
         n = len(xyz)
         perm = np.random.default_rng(0).permutation(n)  # a prefix is an even thinning
         self.xyz = np.ascontiguousarray(xyz[perm], np.float32)
@@ -133,9 +165,39 @@ class PointView(QWidget):
         self.colors = np.ascontiguousarray(colors, np.uint8)
         self.update_view()
 
+    def set_lod(self, cloud, cams: np.ndarray | None = None, shift: np.ndarray | None = None):
+        """Show a :class:`topolux.view.LodCloud`; view coordinates are relative to ``cloud.center``.
+        With ``shift`` (old origin minus the cloud's centre) the camera and the picks stay where they were."""
+        self.lod = cloud
+        self.xyz = np.zeros((0, 3), np.float32)
+        self.colors = np.zeros((0, 3), np.uint8)
+        self._sel, self._gathered = [], None
+        self.cams = np.zeros((0, 3), np.float32) if cams is None else np.asarray(cams, np.float32)
+        roots = cloud.gather(cloud.roots)[0] if len(cloud) else np.zeros((0, 3), np.float32)
+        if len(roots):
+            lo, hi = np.percentile(roots, [1, 99], axis=0)
+            zlo, zhi = np.percentile(roots[:, 2], [2, 98])
+        else:
+            lo = hi = np.zeros(3)
+            zlo, zhi = 0.0, 1.0
+        self._extent = (lo, hi)
+        self.zrange = (float(zlo), float(max(zhi, zlo + 1e-6)))
+        if shift is not None:
+            s = np.asarray(shift, float)
+            self.target = self.target + s
+            self.picks = [p + s for p in self.picks]
+            self.update_view()
+        else:
+            self.reset_view()
+
     def reset_view(self):
-        if len(self.xyz):
+        if self.lod is not None and len(self.lod):
+            lo, hi = self._extent
+        elif len(self.xyz):
             lo, hi = np.percentile(self.xyz, [1, 99], axis=0)
+        else:
+            lo = hi = None
+        if lo is not None:
             self.target = ((lo + hi) / 2).astype(float)
             self.radius = float(max(np.linalg.norm(hi - lo) / 2, 1e-3))
         self.yaw, self.pitch = 0.6, 0.75
@@ -150,20 +212,98 @@ class PointView(QWidget):
     def update_view(self):
         self._dirty.start()
 
+    def focal(self) -> float:
+        return (max(self.height(), 2) / 2) / math.tan(math.radians(FOV) / 2)
+
+    # -- drawing ----------------------------------------------------------------------------------
+    def _renderer(self) -> str:
+        want = self.opts.wanted_renderer()
+        if want == "cpu" or self.lod is None:
+            return "cpu"
+        from topolux.view import gl
+
+        return "gpu" if gl.shared(self.opts.gpu_memory_mb) is not None else "cpu"
+
+    def _nodes(self, renderer: str, w: int, h: int) -> list[int]:
+        if self._moving and self._sel:
+            if renderer == "gpu":
+                from topolux.view import gl
+
+                return gl.shared().resident(self.lod, self._sel)
+            out, total, cap = [], 0, self.opts.points("cpu", moving=True)
+            counts = self.lod.nodes["count"]
+            for k in self._sel:
+                if out and total + counts[k] > cap:
+                    break
+                out.append(k)
+                total += int(counts[k])
+            return out
+        cam, r, u, f = self._basis()
+        R = np.stack([r, -u, f])
+        self._sel = self.lod.select(cam + self.lod.center, R, self.focal(), w, h, self.opts.points(renderer),
+                                    self.opts.min_spacing() if self.opts.lod else 0.0)
+        return self._sel
+
+    def _colorize(self, rgb, cls, xyz) -> np.ndarray:
+        mode = self.mode
+        if mode == "class":
+            return class_lut()[cls & 31]
+        if mode == "height" or not self.lod.has_rgb:
+            lo, hi = self.zrange
+            return ramp(np.clip((xyz[:, 2] - lo) / max(hi - lo, 1e-9), 0, 1))
+        return rgb
+
     def _render(self):
         w, h = max(self.width(), 2), max(self.height(), 2)
-        n = len(self.xyz)
         bg = QColor(theme.colors().viewer_bg)
-        if n == 0:
+        background = (bg.red(), bg.green(), bg.blue())
+        if self.lod is None and len(self.xyz) == 0:
             self.image = None
+            self.shown = 0
             self.update()
             return
-        m = min(n, self.interactive_points) if self._moving else n
-        img, self._depth = render(self.xyz[:m], self.colors[:m], self.camera(), self.target, w, h,
-                                  point_size=self.point_size, edl=self.edl,
-                                  background=(bg.red(), bg.green(), bg.blue()))
+        if self.lod is None:
+            m = min(len(self.xyz), self.interactive_points) if self._moving else len(self.xyz)
+            img, self._depth = render(self.xyz[:m], self.colors[:m], self.camera(), self.target, w, h,
+                                      point_size=self.point_size, edl=self.edl, background=background)
+            self.image = QImage(img.data, w, h, img.strides[0], QImage.Format_RGB888).copy()
+            self.renderer_used, self.shown = "cpu", m
+            self.update()
+            self.rendered.emit()
+            return
+        renderer = self._renderer()
+        nodes = self._nodes(renderer, w, h)
+        counts = self.lod.nodes["count"]
+        shading = self.edl > 0
+        if renderer == "gpu":
+            from topolux.view import gl
+
+            cam, r, u, f = self._basis()
+            mode = self.mode if (self.mode != "rgb" or self.lod.has_rgb) else "height"
+            try:
+                self.image = gl.shared().render_points(
+                    self.lod, nodes, cam, np.stack([r, -u, f]), self.focal(), w, h, point_size=self.point_size,
+                    round_points=self.opts.round_points, mode=mode, zrange=self.zrange, lut=class_lut(),
+                    edl=1.0 if shading else 0.0, background=background)
+                self._depth = None
+                self.renderer_used, self.shown = "gpu", int(counts[nodes].sum()) if len(nodes) else 0
+                self.update()
+                self.rendered.emit()
+                return
+            except Exception as exc:  # noqa: BLE001 - draw on the processor from now on
+                gl.mark_failed(exc)
+                nodes = self._nodes("cpu", w, h)
+        key = tuple(nodes), self.mode
+        if self._gathered is None or self._gathered[0] != key:
+            xyz, rgb, cls = self.lod.gather(nodes)
+            self._gathered = (key, xyz, self._colorize(rgb, cls, xyz))
+        _, xyz, cols = self._gathered
+        img, self._depth = render(xyz, cols, self.camera(), self.target, w, h, point_size=self.point_size,
+                                  edl=self.edl, background=background)
         self.image = QImage(img.data, w, h, img.strides[0], QImage.Format_RGB888).copy()
+        self.renderer_used, self.shown = "cpu", len(xyz)
         self.update()
+        self.rendered.emit()
 
     def _settle(self):
         self._moving = False
@@ -179,15 +319,27 @@ class PointView(QWidget):
         r /= np.linalg.norm(r)
         return cam, r, np.cross(r, f), f
 
+    def ray(self, px: float, py: float) -> tuple[np.ndarray, np.ndarray]:
+        """Origin (view coordinates) and unit direction through the widget position (px, py)."""
+        cam, r, u, f = self._basis()
+        foc = self.focal()
+        d = f + r * ((px - self.width() / 2) / foc) + u * ((self.height() / 2 - py) / foc)
+        return cam, d / np.linalg.norm(d)
+
     def pick(self, px: float, py: float, radius: int = 5) -> np.ndarray | None:
-        """The point drawn nearest to the pixel (px, py), within ``radius`` pixels; None over the background."""
+        """The point nearest to the pixel (px, py), within ``radius`` pixels, in view coordinates; None over
+        the background. A level-of-detail cloud is searched at full resolution along the click ray."""
+        if not (0 <= px < self.width() and 0 <= py < self.height()):
+            return None
+        if self.lod is not None:
+            o, d = self.ray(px, py)
+            p = self.lod.pick(o + self.lod.center, d, radius / self.focal())
+            return None if p is None else p - self.lod.center
         d = self._depth
         if d is None or d.shape != (max(self.height(), 2), max(self.width(), 2)):
             return None
         h, w = d.shape
         x, y = int(round(px)), int(round(py))
-        if not (0 <= x < w and 0 <= y < h):
-            return None
         y0, y1, x0, x1 = max(0, y - radius), min(h, y + radius + 1), max(0, x - radius), min(w, x + radius + 1)
         win = d[y0:y1, x0:x1]
         if not np.isfinite(win).any():
@@ -197,7 +349,7 @@ class PointView(QWidget):
         k = np.unravel_index(np.argmin(dist), dist.shape)
         z = float(win[k])
         sx, sy = xx[k], yy[k]
-        focal = (h / 2) / math.tan(math.radians(50.0) / 2)
+        focal = (h / 2) / math.tan(math.radians(FOV) / 2)
         cam, r, u, f = self._basis()
         return cam + r * ((sx - w / 2) * z / focal) + u * ((h / 2 - sy) * z / focal) + f * z
 
@@ -326,6 +478,7 @@ class ViewerPage(QWidget):
         self.sources: list[tuple[str, str, Path]] = []
         self.outputs: dict = {}
         self.cloud: data.Cloud | None = None
+        self.lod = None
         self._center = np.zeros(3)
         self._perm_inv = None
         outer = QVBoxLayout(self)
@@ -342,25 +495,28 @@ class ViewerPage(QWidget):
         self.mode.addItem(tr("Photo colours"), "rgb")
         self.mode.addItem(tr("Height"), "height")
         self.mode.addItem(tr("Point classes"), "class")
-        self.mode.currentIndexChanged.connect(self._recolor)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
         bar.addWidget(self.mode)
         bar.addSpacing(8)
         bar.addWidget(label(tr("Point size"), "muted"))
         self.size = QSlider(Qt.Horizontal)
-        self.size.setRange(1, 5)
+        self.size.setRange(1, 10)
         self.size.setValue(2)
         self.size.setFixedWidth(90)
-        self.size.valueChanged.connect(self._style)
+        self.size.valueChanged.connect(self._size_changed)
         bar.addWidget(self.size)
+        self.opts = vopts.load()
         self.edl = QCheckBox(tr("Depth shading"))
-        self.edl.setChecked(True)
-        self.edl.toggled.connect(self._style)
+        self.edl.toggled.connect(self._shading_toggled)
         bar.addWidget(self.edl)
         self.cams = QCheckBox(tr("Cameras"))
         self.cams.setChecked(True)
         self.cams.toggled.connect(self._style)
         bar.addWidget(self.cams)
         bar.addStretch(1)
+        self.options_btn, self.options = vopts.options_button(self.opts)
+        self.options.changed.connect(self._options_changed)
+        bar.addWidget(self.options_btn)
         self.measure_btn = button(tr("Measure distance"), "flat", "target",
                                   tip=tr("Pick points on the cloud; the distance between them is shown"))
         self.measure_btn.setCheckable(True)
@@ -396,18 +552,28 @@ class ViewerPage(QWidget):
         outer.addWidget(self.mbar)
         outer.addWidget(self.info)
         self.view.picked.connect(self._picks_changed)
+        self.view.rendered.connect(self._update_info)
         self._loaded_key = None
+        self._build_token = 0
+        self._building = None  # percent while the octree is made
+        self._builder = _Builder()
+        self._builder.progress.connect(self._build_progress)
+        self._builder.done.connect(self._build_done)
+        self._builder.failed.connect(self._build_failed)
+        self._apply_options(self.opts)
 
     def set_outputs(self, outputs: dict, active: bool = False, project=None):
         self.project = project
         self.save_btn.setEnabled(project is not None)
         self.outputs = outputs
         new = data.cloud_sources(outputs)
-        if [s[2] for s in new] == [s[2] for s in self.sources] and self.cloud is not None:
+        if [s[2] for s in new] == [s[2] for s in self.sources] and self._loaded_key is not None:
             return
         self.sources = new
         self.cloud = None
         self._loaded_key = None
+        self._build_token += 1
+        self._building = None
         self.source.blockSignals(True)
         self.source.clear()
         for key, title, _ in self.sources:
@@ -416,12 +582,13 @@ class ViewerPage(QWidget):
         self.stack.setCurrentIndex(1 if self.sources else 0)
         if not self.sources:
             self.view.set_cloud(np.zeros((0, 3)), np.zeros((0, 3), np.uint8))
+            self.lod = None
             self.info.clear()
         elif active:
             self._load(0)
 
     def ensure_loaded(self):
-        if self.sources and self.cloud is None:
+        if self.sources and self._loaded_key is None:
             self._load(max(0, self.source.currentIndex()))
 
     def _load(self, i):
@@ -432,9 +599,20 @@ class ViewerPage(QWidget):
             return
         from PySide6.QtWidgets import QApplication
 
+        from topolux.view import pointlod
+
+        self._build_token += 1
+        self._building = None
+        self.view.clear_picks()
+        cams = None
+        lod = None
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.cloud = data.load_cloud(path)
+            if path.is_file():
+                lod = pointlod.cached(path)
+            if lod is None:
+                # a first look at a thinned cloud while the octree is made
+                self.cloud = data.load_cloud(path, max_points=400_000 if path.is_file() else 1_500_000)
         except Exception as exc:  # noqa: BLE001
             self.cloud = None
             self.info.setText(tr("Could not read {f}: {e}", f=path.name, e=exc))
@@ -442,34 +620,84 @@ class ViewerPage(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         self._loaded_key = (key, str(path))
+        if lod is not None:
+            self.cloud = None
+            self._show_lod(lod, None)
+            return
         c = self.cloud
         self._center = np.median(c.xyz, axis=0) if len(c.xyz) else np.zeros(3)
-        cams = None
-        md = data.model_dir(self.outputs)
-        if md is not None:
-            try:
-                cams = data.camera_centers(md)[1] - self._center
-            except Exception:  # noqa: BLE001
-                cams = None
-        idx = self.mode.findData("class")
-        self.mode.model().item(idx).setEnabled(c.classes is not None)
-        if self.mode.currentData() == "class" and c.classes is None:
-            self.mode.setCurrentIndex(0)
+        cams = self._cameras(self._center)
+        self._class_item(c.classes is not None)
         self.view.set_cloud(c.xyz - self._center, self._colors(), cams)
-        self.view.clear_picks()
-        shown = len(c.xyz)
-        self.info.setText(tr("{n} points", n=number(c.total)) +
-                          ("" if shown == c.total else "  ·  " + tr("{m} shown", m=number(shown))))
         self._style()
+        if path.is_file():
+            self._building = 0
+            self._builder.start(path, self._build_token)
+        self._update_info()
+
+    def _cameras(self, origin):
+        md = data.model_dir(self.outputs)
+        if md is None:
+            return None
+        try:
+            return data.camera_centers(md)[1] - origin
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _class_item(self, enabled: bool):
+        idx = self.mode.findData("class")
+        self.mode.model().item(idx).setEnabled(enabled)
+        if self.mode.currentData() == "class" and not enabled:
+            self.mode.setCurrentIndex(0)
+
+    def _show_lod(self, lod, shift):
+        self.lod = lod
+        self._center = lod.center
+        self._class_item(lod.has_classes)
+        self.view.mode = self.mode.currentData()
+        self.view.set_lod(lod, self._cameras(lod.center), shift)
+        self._style()
+        self._update_info()
+
+    def _build_progress(self, token, fraction):
+        if token == self._build_token and self._building is not None:
+            self._building = int(round(100 * fraction))
+            self._update_info()
+
+    def _build_done(self, token, lod):
+        if token != self._build_token:
+            return
+        self._building = None
+        shift = self._center - lod.center
+        self._show_lod(lod, shift)
+
+    def _build_failed(self, token, message):
+        if token != self._build_token:
+            return
+        self._building = None
+        self.info.setText(tr("Levels of detail could not be made ({e}); showing a thinned cloud.", e=message))
+
+    def _update_info(self):
+        lod = self.view.lod
+        if lod is not None:
+            total = len(lod)
+        elif self.cloud is not None:
+            total = self.cloud.total
+        else:
+            return
+        parts = [tr("{n} points", n=number(total))]
+        if self.view.shown and self.view.shown != total:
+            parts.append(tr("{m} shown", m=number(self.view.shown)))
+        parts.append(tr("graphics card") if self.view.renderer_used == "gpu" else tr("processor"))
+        if self._building is not None:
+            parts.append(tr("preparing levels of detail {p} %", p=self._building))
+        self.info.setText("  ·  ".join(parts))
 
     def _colors(self) -> np.ndarray:
         c = self.cloud
         mode = self.mode.currentData()
         if mode == "class" and c.classes is not None:
-            lut = np.full((256, 3), 160, np.uint8)
-            for k, v in data.CLASS_COLORS.items():
-                lut[k] = v
-            return lut[c.classes]
+            return class_lut()[c.classes & 31]
         if mode == "height" or c.rgb is None:
             z = c.xyz[:, 2]
             lo, hi = np.percentile(z, [2, 98])
@@ -477,15 +705,59 @@ class ViewerPage(QWidget):
         return c.rgb
 
     def _recolor(self, *_):
-        if self.cloud is None:
+        if self.cloud is None or self.view.lod is not None:
             return
         cols = self._colors()
         perm = np.random.default_rng(0).permutation(len(cols))
         self.view.set_colors(cols[perm])
 
+    def _mode_changed(self, *_):
+        self.view.mode = self.mode.currentData()
+        self.opts.color = self.view.mode
+        vopts.save(self.opts)
+        self.view._gathered = None
+        if self.view.lod is not None:
+            self.view.update_view()
+        else:
+            self._recolor()
+
+    def _size_changed(self, v):
+        self.opts.point_size = int(v)
+        vopts.save(self.opts)
+        self._style()
+
+    def _shading_toggled(self, on):
+        self.opts.lighting = "on" if on else "off"
+        vopts.save(self.opts)
+        self.options.set_options(self.opts)
+        self._style()
+
+    def _options_changed(self, opts):
+        self._apply_options(opts)
+
+    def _apply_options(self, opts: ViewOptions):
+        self.opts = opts
+        self.view.opts = opts
+        for w in (self.size, self.mode):
+            w.blockSignals(True)
+        self.size.setValue(opts.point_size)
+        i = self.mode.findData(opts.color)
+        if i >= 0:
+            self.mode.setCurrentIndex(i)
+        self.size.blockSignals(False)
+        self.mode.blockSignals(False)
+        self.view.mode = self.mode.currentData()
+        self.view._gathered = None
+        self._style()
+
     def _style(self, *_):
         self.view.point_size = self.size.value()
-        self.view.edl = 1.0 if self.edl.isChecked() else 0.0
+        renderer = "gpu" if self.view.renderer_used == "gpu" else self.opts.wanted_renderer()
+        on = self.opts.shading("gpu" if renderer in ("gpu", "auto") else "cpu")
+        self.edl.blockSignals(True)
+        self.edl.setChecked(on)
+        self.edl.blockSignals(False)
+        self.view.edl = 1.0 if on else 0.0
         self.view.show_cams = self.cams.isChecked()
         self.view.update_view()
 
@@ -537,3 +809,24 @@ class ViewerPage(QWidget):
         self.mtext.setText(tr("Saved as {name}", name=m.name))
         self.measurement_saved.emit()
         return m
+
+
+class _Builder(QObject):
+    """Makes the octree of a cloud file in a background thread; the signals arrive in the window's thread."""
+
+    progress = Signal(int, float)
+    done = Signal(int, object)
+    failed = Signal(int, str)
+
+    def start(self, path: Path, token: int) -> None:
+        def work():
+            from topolux.view import pointlod
+
+            try:
+                lod = pointlod.open_or_build(path, progress=lambda f: self.progress.emit(token, float(f)))
+            except Exception as exc:  # noqa: BLE001
+                self.failed.emit(token, str(exc))
+                return
+            self.done.emit(token, lod)
+
+        threading.Thread(target=work, name="topolux-view-octree", daemon=True).start()

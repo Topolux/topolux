@@ -290,17 +290,20 @@ class Buckets:
     """
 
     def __init__(self, source: PointSource, key: Callable[[np.ndarray], np.ndarray], nkeys: int,
-                 workdir=None, with_rgb: bool = False, share: float = 0.25):
+                 workdir=None, with_rgb: bool = False, share: float = 0.25, with_classes: bool = False):
         self.nkeys = int(nkeys)
         self.with_rgb = with_rgb and source.has_rgb
+        self.with_classes = with_classes and source.classes is not None
         self._runs: list[tuple[np.ndarray, np.ndarray | None, np.ndarray]] = []
+        self._classes: list[np.ndarray | None] = []
         size = source.chunk_size(share)
         self._dir = None
         if source.n > size:
             self._dir = Path(tempfile.mkdtemp(prefix="topolux_buckets_",
                                               dir=workdir or os.environ.get("TOPOLUX_TMP")))
         self.count = 0
-        for i, (_, xyz, rgb) in enumerate(source.chunks(size)):
+        for i, (a, xyz, rgb) in enumerate(source.chunks(size)):
+            cls = source.classes(a, a + len(xyz)) if self.with_classes else None
             k = np.asarray(key(xyz), np.int64)
             keep = (k >= 0) & (k < self.nkeys)
             order = np.flatnonzero(keep)
@@ -309,32 +312,43 @@ class Buckets:
             offsets = np.searchsorted(ks, np.arange(self.nkeys + 1)).astype(np.int64)
             pts = xyz[order]
             col = rgb[order] if self.with_rgb and rgb is not None else None
-            del xyz, rgb, k, ks, order
+            cl = cls[order] if cls is not None else None
+            del xyz, rgb, cls, k, ks, order
             if self._dir is not None:
                 pts = _spill(pts, self._dir / f"run{i}_xyz.npy")
                 if col is not None:
                     col = _spill(col, self._dir / f"run{i}_rgb.npy")
+                if cl is not None:
+                    cl = _spill(cl, self._dir / f"run{i}_cls.npy")
             self._runs.append((pts, col, offsets))
+            self._classes.append(cl)
             self.count += len(pts)
 
     def size(self, key: int) -> int:
         return int(sum(o[key + 1] - o[key] for _, _, o in self._runs))
 
-    def get(self, keys) -> tuple[np.ndarray, np.ndarray | None]:
-        xs, cs = [], []
-        for pts, col, o in self._runs:
+    def get(self, keys, with_classes: bool = False):
+        """``(xyz, rgb or None)`` of the buckets ``keys``; with ``with_classes`` also their classes (or None)."""
+        xs, cs, ls = [], [], []
+        for (pts, col, o), cl in zip(self._runs, self._classes):
             for k in keys:
                 a, b = o[k], o[k + 1]
                 if b > a:
                     xs.append(np.asarray(pts[a:b]))
                     if col is not None:
                         cs.append(np.asarray(col[a:b]))
+                    if cl is not None:
+                        ls.append(np.asarray(cl[a:b]))
         xyz = np.concatenate(xs) if xs else np.zeros((0, 3))
         rgb = (np.concatenate(cs) if cs else np.zeros((0, 3), np.uint8)) if self.with_rgb else None
-        return xyz, rgb
+        if not with_classes:
+            return xyz, rgb
+        classes = (np.concatenate(ls) if ls else np.zeros(0, np.uint8)) if self.with_classes else None
+        return xyz, rgb, classes
 
     def close(self) -> None:
         self._runs = []
+        self._classes = []
         if self._dir is not None:
             shutil.rmtree(self._dir, ignore_errors=True)
             self._dir = None
