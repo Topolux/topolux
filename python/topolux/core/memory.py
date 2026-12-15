@@ -299,15 +299,18 @@ COPC_BYTES_PER_POINT = 140
 
 
 # --- estimate of the peak memory of one run --------------------------------------------------------
-# Measured on synthetic nadir blocks (benchmarks/large_block.py, docs/large-data.md): alignment and
-# bundle adjustment take about BYTES_PER_IMAGE per photo (features are capped, so this does not grow
-# with the megapixels); the fused cloud holds about POINT_SHARE points per pixel of the images as they
-# are matched, and the steps after it (rasters, ground filter, classes, COPC) take about
-# BYTES_PER_DENSE_POINT per point.
-BASE_BYTES = int(0.3 * GB)
-BYTES_PER_IMAGE = 14 * 2**20
+# Measured on synthetic nadir blocks of 36, 144 and 400 photos (benchmarks/large_block.py,
+# docs/large-data.md): alignment and bundle adjustment take about BYTES_PER_FEATURE per SIFT feature
+# (a photo has about FEATURES_PER_PIXEL features per pixel of the image as it is matched, up to
+# [sfm] max_num_features); the fused cloud holds about POINT_SHARE points per pixel of the images as
+# the dense step matches them, at about BYTES_PER_DENSE_POINT each while it is fused and written.
+# The two are added, which keeps the estimate above the measured peaks.
+BASE_BYTES = int(0.5 * GB)
+BYTES_PER_FEATURE = 1250
+FEATURES_PER_PIXEL = 0.0054
 POINT_SHARE = 0.06
-BYTES_PER_DENSE_POINT = 600
+BYTES_PER_DENSE_POINT = 170
+SFM_IMAGE_SIZE = 3200  # [sfm] max_image_size default: features are found on photos at most this large
 
 
 def dense_pixels(width: int, height: int, dense) -> int:
@@ -326,11 +329,22 @@ def dense_pixels(width: int, height: int, dense) -> int:
     return int(width * s) * int(height * s)
 
 
-def per_image_bytes(width: int, height: int, dense) -> int:
+def features_per_image(width: int, height: int, max_features: int = 8192,
+                       image_size: int = SFM_IMAGE_SIZE) -> int:
+    """SIFT features one photo of this size is expected to give."""
+    side = max(width, height)
+    if side <= 0:
+        return 0
+    s = min(1.0, image_size / side)
+    return int(min(max_features, FEATURES_PER_PIXEL * width * height * s * s))
+
+
+def per_image_bytes(width: int, height: int, dense, max_features: int = 8192) -> int:
     """Memory one more photo of this size adds to a run."""
-    return BYTES_PER_IMAGE + int(dense_pixels(width, height, dense) * POINT_SHARE * BYTES_PER_DENSE_POINT)
+    return (features_per_image(width, height, max_features) * BYTES_PER_FEATURE
+            + int(dense_pixels(width, height, dense) * POINT_SHARE * BYTES_PER_DENSE_POINT))
 
 
-def estimate_peak(n_images: int, width: int, height: int, dense) -> int:
+def estimate_peak(n_images: int, width: int, height: int, dense, max_features: int = 8192) -> int:
     """Rough peak memory in bytes of processing ``n_images`` photos of this size in one block."""
-    return BASE_BYTES + n_images * per_image_bytes(width, height, dense)
+    return BASE_BYTES + n_images * per_image_bytes(width, height, dense, max_features)

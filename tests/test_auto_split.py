@@ -17,9 +17,13 @@ def test_estimate_grows_with_photos_and_size():
     assert memory.dense_pixels(640, 480, dense) == 640 * 480  # never above the photo itself
     fixed = dense.model_copy(update={"max_image_size": 1000})
     assert memory.dense_pixels(5472, 3648, fixed) == 1000 * 666
-    # the measured synthetic blocks (docs/large-data.md): 36 and 144 photos of 640 x 480
-    assert 0.9 < memory.estimate_peak(36, 640, 480, dense) / memory.GB < 1.4
-    assert 3.4 < memory.estimate_peak(144, 640, 480, dense) / memory.GB < 4.2
+    # at or a little above the measured synthetic blocks of 640 x 480 photos (docs/large-data.md):
+    # 0.68 GB for 36, 1.12 GB for 144 and 1.76 GB for 400
+    for n, measured in ((36, 0.68), (144, 1.12), (400, 1.76)):
+        assert measured * 0.95 < memory.estimate_peak(n, 640, 480, dense) / memory.GB < measured * 1.5
+    # a 20 MP photo gives as many features as SIFT is allowed to keep
+    assert memory.features_per_image(5472, 3648) == 8192
+    assert memory.features_per_image(640, 480) < 8192
 
 
 def test_sgm_pairs_in_memory():

@@ -6,6 +6,7 @@
 - [Configuration](configuration.md): every `topolux.toml` option.
 - [Close range](closerange.md): buildings, rooms and objects with any camera, phone photos and videos, scale bars, full 3D mesh.
 - [Oblique and multi-camera](oblique.md): five-camera oblique heads, DJI oblique capture, nadir and oblique flights at different heights in one block, manual tie points, textured 3D mesh.
+- [Mixed photo sets](mixed-photos.md): aerial and ground photos, interior and exterior, several flights: how photos are paired, every aligned part kept and joined by shared marks or by its own control.
 - [Dense matching speed](dense.md): presets, what makes PatchMatch faster, `topolux bench-dense`.
 - [GNSS processing](gnss.md): camera positions from raw receiver data (PRIDE PPP-AR, RTKLIB).
 - [Multispectral](multispectral.md): reflectance maps, calibration panels, NDVI and other indices.

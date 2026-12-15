@@ -69,7 +69,7 @@ def plan(cfg) -> PartPlan:
     paths = project_images(cfg)
     n = len(paths)
     w, h = _image_size(paths) if n else (0, 0)
-    est = memory.estimate_peak(n, w, h, cfg.dense)
+    est = memory.estimate_peak(n, w, h, cfg.dense, cfg.sfm.max_num_features)
     bud = memory.config_budget(cfg)
     if c.split == "off":
         return PartPlan(n, w, h, est, bud, 0, "split is off")
@@ -79,7 +79,7 @@ def plan(cfg) -> PartPlan:
         return PartPlan(n, w, h, est, bud, 0, "the block has no more photos than compute.images_per_submodel")
     if est <= bud:
         return PartPlan(n, w, h, est, bud, 0, "fits in memory")
-    each = memory.per_image_bytes(w, h, cfg.dense)
+    each = memory.per_image_bytes(w, h, cfg.dense, cfg.sfm.max_num_features)
     per = int((bud - memory.BASE_BYTES) / each) if bud > memory.BASE_BYTES else 0
     if per < MIN_PART:
         log.warning("the memory limit of %.1f GB allows only %d photos per part; using %d",
