@@ -275,6 +275,12 @@ class AdjustSection(_Section):
     # standard deviations and correlations of the intrinsics and camera poses
     # for the quality report (inverse of the normal matrix)
     precision: bool = True
+    # Rolling shutter: the camera's velocity and rotation during the row-by-row
+    # readout are solved for each photo (docs/rolling-shutter.md). "auto" corrects
+    # cameras that the table lists as rolling shutter with a known readout time;
+    # true also corrects others when readout_ms is set; false switches it off.
+    rolling_shutter: bool | Literal["auto"] = "auto"
+    readout_ms: float | None = None  # sensor readout time (ms); overrides the camera table
 
 
 class DenseSection(_Section):

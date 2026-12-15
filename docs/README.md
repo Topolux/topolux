@@ -10,6 +10,7 @@
 - [Multispectral](multispectral.md): reflectance maps, calibration panels, NDVI and other indices.
 - [Thermal](thermal.md): temperature maps from FLIR radiometric JPEGs and temperature TIFFs.
 - [Photo check](check.md): blurred and badly exposed photos, copies, missing GPS, overlap and coverage before processing.
+- [Rolling shutter](rolling-shutter.md): correcting the row-by-row readout of drone cameras in flight, the camera table, readout times.
 - [Quality report](report.md): overlap map, photo counts, reprojection errors, camera calibration with standard deviations, control point vectors, PDF.
 - [Terrain products](terrain.md): contour lines, cut and fill volumes, the processing-area polygon.
 - [Measuring](measure.md): coordinates, distances, areas, profiles, cross-sections with DXF and volumes, on the map, in the CLI and in Python.

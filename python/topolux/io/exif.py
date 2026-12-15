@@ -42,6 +42,7 @@ class ImageMeta:
     gimbal: tuple[float, float, float] | None = None  # yaw, pitch, roll
     rtk_flag: int | None = None
     rtk_std: tuple[float, float, float] | None = None  # east, north, up (m)
+    speed: tuple[float, float, float] | None = None  # flight velocity east, north, up (m/s), DJI XMP
     xmp: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -169,6 +170,10 @@ def read_image_meta(path: str | Path) -> ImageMeta:
         stds = (_f(xmp, "RtkStdLon"), _f(xmp, "RtkStdLat"), _f(xmp, "RtkStdHgt"))
         if all(s is not None for s in stds):
             meta.rtk_std = stds  # type: ignore[assignment]
+        # DJI flight velocity: X north, Y east, Z down (m/s)
+        vn, ve, vd = _f(xmp, "FlightXSpeed"), _f(xmp, "FlightYSpeed"), _f(xmp, "FlightZSpeed")
+        if vn is not None and ve is not None:
+            meta.speed = (ve, vn, -(vd or 0.0))
         fpx = _f(xmp, "CalibratedFocalLength")
         if fpx:
             meta.focal_px = fpx

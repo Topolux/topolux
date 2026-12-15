@@ -444,6 +444,8 @@ TR: dict[str, str] = {
     "Rounds": "Tur",
     "Max iterations": "En fazla yineleme",
     "Dense max dim": "Yoğun çözüm boyut sınırı",
+    "Rolling shutter correction": "Rolling shutter düzeltmesi",
+    "Readout time (ms, empty = camera table)": "Okuma süresi (ms, boş = kamera tablosu)",
     "Geom consistency": "Geometrik tutarlılık",
     "Min num pixels": "En az piksel",
     "Reducer": "İndirgeme",

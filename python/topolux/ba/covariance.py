@@ -46,8 +46,8 @@ def covariance_columns(problem: BundleProblem, cols, options: BundleOptions | No
         d = dict(_core.bundle_covariance(
             p.R, p.t, p.intr, p.pose_cam, p.pose_free, p.intr_free, p.X, p.point_free, p.obs_pose, p.obs_point,
             p.obs_uv, p.obs_sigma, p.center_prior, p.center_sigma, p.lever_arm, p.point_prior, p.point_sigma,
-            cols, huber=o.huber, dense_max_dim=o.dense_max_dim, pcg_max_iterations=max(1000, o.pcg_max_iterations),
-            pcg_tolerance=1e-10))
+            p.obs_time, p.motion, p.motion_free, p.motion_prior, p.motion_sigma, cols, huber=o.huber,
+            dense_max_dim=o.dense_max_dim, pcg_max_iterations=max(1000, o.pcg_max_iterations), pcg_tolerance=1e-10))
         d["backend"] = "native"
     else:
         from topolux.ba import _numpy
@@ -99,9 +99,11 @@ def estimate(p: BundleProblem, options: BundleOptions | None = None, native: boo
     N, C, _, _ = p.sizes
     seen = np.bincount(p.obs_pose, minlength=N)
     weak = (seen < MIN_POSE_OBS) & p.pose_free.any(axis=1)
-    if weak.any():  # a pose without enough points makes the system singular
+    motion = bool(p.motion_free.any())
+    if weak.any() or motion:
         p = p.copy()
-        p.pose_free[weak] = 0
+        p.pose_free[weak] = 0  # a pose without enough points makes the system singular
+        p.motion_free[:] = 0  # rolling shutter motion counts as known here
     n_red = POSE_DIM * N + INTR_DIM * C
     dense = n_red <= o.dense_max_dim
     want = pose_sample if pose_sample is not None else (N if dense and N <= MAX_POSES_DENSE else POSE_SAMPLE)
@@ -129,6 +131,8 @@ def estimate(p: BundleProblem, options: BundleOptions | None = None, native: boo
         return out
     if weak.any():
         out["weak_poses"] = int(weak.sum())
+    if motion:
+        out["motion_held"] = True
     free = d["free"]
     red = _redundancy(p, free, int(d["valid_obs"]))
     s0sq = 2.0 * float(d["cost"]) / red if red > 0 else 1.0

@@ -216,6 +216,7 @@ def build_ortho(recon: Reconstruction, dsm: np.ndarray, dsm_spec: GridSpec, reso
                     h, hs.x_left + c0 * spec.res, hs.y_top - r0 * spec.res, spec.res,
                     brown, pose.R, pose.t, img, b, ws, ac, edge_margin=edge_margin, blend=blend,
                     visibility=visibility, buffer_scale=bs, occlusion_tol=occlusion_tol,
+                    motion=pose.motion, readout=pose.readout,
                 )
                 if n:
                     best[r0:r1, c0:c1] = b

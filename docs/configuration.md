@@ -144,6 +144,8 @@ are weighted by their sigmas; check points are never used.
 | `max_iterations` | 50 | Levenberg-Marquardt iterations per round. |
 | `dense_max_dim` | 1500 | Up to this many camera parameters use dense Cholesky, more use PCG. |
 | `precision` | `true` | Standard deviations and correlations of the camera calibration and of the camera positions, from the inverse normal matrix. All cameras in blocks solved densely, 24 sampled cameras in larger ones. |
+| `rolling_shutter` | `"auto"` | Rolling shutter correction: the velocity and turn rate of each photo during the sensor readout. `auto` corrects cameras the table lists as rolling shutter with a known readout time, `true` also others when `readout_ms` is set, `false` switches it off. See [Rolling shutter](rolling-shutter.md). |
+| `readout_ms` | none | Sensor readout time in milliseconds; overrides the camera table. |
 
 ## `[dense]`
 

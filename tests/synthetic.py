@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from topolux.core.camera import project
-from topolux.core.model import Camera, ImageSet, Observations, Pose, Reconstruction
+from topolux.core.model import Camera, ImageRecord, ImageSet, Observations, Pose, Reconstruction
 from topolux.sfm.base import SfmResult
 
 E0, N0, H0 = 660_000.0, 4_540_000.0, 50.0  # UTM 35N near Istanbul, ground at about 50 m
@@ -323,3 +323,95 @@ class FakeSfm:
         Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
         recon = recon.transform(0.13, Rz, np.array([5.0, -3.0, 2.0]), recon.frame)
         return SfmResult(recon, {"fake": True})
+
+
+# ---------------------------------------------------------------------------
+# rolling shutter block (geometry only, no images)
+
+RS_W, RS_H = 2000, 1500
+RS_PARAMS = np.array([2000.0, 2000.0, 1000.0, 750.0, -0.05, 0.01, 0.001, -0.0005])  # OPENCV
+
+
+def rolling_shutter_block(readout: float = 0.033, speed: float = 10.0, wind: float = 3.0, turn_rate: float = 0.02,
+                          seed: int = 0, noise_px: float = 0.3, model: str = "FC330", n_points: int = 1500,
+                          hover: bool = False, speed_in_photo: bool = False):
+    """Nadir block flown at about ``speed`` m/s by a camera that reads its rows out in ``readout`` s.
+
+    Four lines of eight photos taken 2 s apart, 100 m above the ground, the
+    image top towards the flight direction. A tail wind on every second line
+    makes the ground speed ``speed`` + or - ``wind``, and the camera turns
+    by about ``turn_rate`` rad/s while it reads out. The photos have RTK
+    positions (the centre of the readout). Image measurements, also of the
+    control points, follow the rolling shutter model. The model starts from
+    the truth moved a little, as SfM would deliver it. Returns
+    (reconstruction, control set, true points) in UTM 35N.
+
+    ``hover`` stops the drone for each photo (no motion during the readout,
+    the flight velocity in the photo metadata 0); ``speed_in_photo`` writes
+    the true flight velocity into the metadata like DJI's XMP.
+    """
+    from topolux.core import rolling_shutter as rs
+    from topolux.core.model import ControlObservation, ControlPoint, ControlSet, Frame, PositionPrior
+    from topolux.georef.crs import transform
+
+    rng = np.random.default_rng(seed)
+    cam = Camera(1, "OPENCV", RS_W, RS_H, RS_PARAMS.copy(), label=model)
+    brown = cam.brown
+    R, C, motion, times = [], [], [], []
+    for j in range(4):
+        d = 1.0 if j % 2 == 0 else -1.0
+        v = speed + d * wind
+        for i in range(8):
+            c = np.array([70.0 + d * (i - 3.5) * 2.0 * v, j * 30.0, H0 + 100.0])
+            r = look_down(-np.pi / 2 if d > 0 else np.pi / 2)  # image top towards the flight direction
+            u, _, vt = np.linalg.svd(np.eye(3) + _skew(rng.normal(0, 0.01, 3)))
+            r = (u @ vt) @ r
+            R.append(r)
+            C.append(c)
+            vel = np.zeros(3) if hover else np.array([d * v, 0.0, 0.0])
+            motion.append(np.r_[np.zeros(3) if hover else rng.normal(0, turn_rate, 3), r @ vel])
+            times.append(1000.0 + 30.0 * j + 2.0 * i)
+    R, C, motion = np.array(R), np.array(C), np.array(motion)
+    X = np.c_[rng.uniform(-30, 170, n_points), rng.uniform(-30, 120, n_points), np.zeros(n_points)]
+    X[:, 2] = terrain(X[:, 0], X[:, 1])
+    gcp = {"G1": (5.0, 5.0), "G2": (135.0, 5.0), "G3": (5.0, 85.0), "G4": (135.0, 85.0),
+           "C1": (70.0, 45.0), "C2": (40.0, 70.0), "C3": (105.0, 20.0)}
+    G = np.array([[x, y, terrain(x, y)] for x, y in gcp.values()])
+
+    def measure(P, n):
+        u, v, z = rs.project(P, brown, R[n], -R[n] @ C[n], motion[n], readout, RS_H, iterations=8)
+        ok = (z > 0) & (u > 10) & (u < RS_W - 10) & (v > 10) & (v < RS_H - 10)
+        return np.c_[u, v] + rng.normal(0, noise_px, (len(P), 2)), ok
+
+    offset = (E0, N0, 0.0)
+    frame = Frame(CRS, offset)
+    llh = transform(C + np.array(offset), CRS, "EPSG:4979")
+    recon = Reconstruction(cameras={1: cam}, frame=frame)
+    recon.point_ids = np.arange(n_points, dtype=np.int64)
+    recon.points = X + rng.normal(0, 0.2, X.shape)
+    recon.colors = np.zeros((n_points, 3), np.uint8)
+    recon.errors = np.zeros(n_points)
+    obs = []
+    for n in range(len(R)):
+        iid = n + 1
+        name = f"DJI_{iid:04d}.JPG"
+        recon.images[iid] = ImageRecord(iid, name, name, 1, RS_W, RS_H, times[n],
+                                        PositionPrior(*llh[n], sigma=(0.02, 0.02, 0.03), source="file"),
+                                        meta={"make": "DJI", "model": model})
+        if hover or speed_in_photo:
+            recon.images[iid].meta["speed_enu"] = list(R[n].T @ motion[n][3:])
+        dR = np.linalg.svd(np.eye(3) + _skew(rng.normal(0, 0.002, 3)))
+        Rp = dR[0] @ dR[2] @ R[n]
+        recon.poses[iid] = Pose(Rp, -Rp @ (C[n] + rng.normal(0, 0.1, 3)))
+        uv, ok = measure(X, n)
+        recon.observations[iid] = Observations(uv[ok], np.flatnonzero(ok).astype(np.int64))
+        guv, gok = measure(G, n)
+        obs += [ControlObservation(g, name, (float(guv[q, 0]), float(guv[q, 1])))
+                for q, g in enumerate(gcp) if gok[q]]
+    control = ControlSet(CRS, {g: ControlPoint(g, G[q] + np.array(offset), role="gcp" if g[0] == "G" else "cp")
+                               for q, g in enumerate(gcp)}, obs)
+    return recon, control, X
+
+
+def _skew(w):
+    return np.array([[0.0, -w[2], w[1]], [w[2], 0.0, -w[0]], [-w[1], w[0], 0.0]])

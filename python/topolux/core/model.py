@@ -90,14 +90,41 @@ class Camera:
 
 @dataclass
 class Pose:
-    """World-to-camera transformation: x_cam = R @ X + t."""
+    """World-to-camera transformation: x_cam = R @ X + t.
+
+    With a rolling shutter ``R``, ``t`` hold the pose at the middle of the
+    sensor readout (``readout`` seconds from the first row to the last) and
+    ``motion`` the angular velocity (rad/s) and velocity (m/s) in the camera
+    frame during it; see :mod:`topolux.core.rolling_shutter`.
+    """
 
     R: np.ndarray
     t: np.ndarray
+    motion: np.ndarray | None = None
+    readout: float = 0.0
 
     def __post_init__(self):
         self.R = np.asarray(self.R, dtype=np.float64).reshape(3, 3)
         self.t = np.asarray(self.t, dtype=np.float64).reshape(3)
+        if self.motion is not None:
+            self.motion = np.asarray(self.motion, dtype=np.float64).reshape(6)
+        self.readout = float(self.readout)
+
+    @property
+    def rolling(self) -> bool:
+        """Whether the pose carries a rolling shutter motion."""
+        return self.motion is not None and self.readout > 0
+
+    def to_dict(self) -> dict:
+        d = {"R": self.R.ravel().tolist(), "t": self.t.tolist()}
+        if self.rolling:
+            d["motion"] = self.motion.tolist()
+            d["readout"] = self.readout
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Pose":
+        return cls(np.array(d["R"]).reshape(3, 3), d["t"], d.get("motion"), d.get("readout", 0.0))
 
     @property
     def center(self) -> np.ndarray:
@@ -268,7 +295,9 @@ class Reconstruction:
         for i, p in self.poses.items():
             Rn = p.R @ R.T
             c = s * R @ p.center + t
-            poses[i] = Pose(Rn, -Rn @ c)
+            # camera-frame angular velocity is unchanged, the velocity scales with the model
+            m = None if p.motion is None else np.r_[p.motion[:3], s * p.motion[3:]]
+            poses[i] = Pose(Rn, -Rn @ c, m, p.readout)
         pts = s * self.points @ R.T + t if len(self.points) else self.points.copy()
         return Reconstruction(
             self.cameras, self.images, poses, self.point_ids.copy(), pts,
@@ -283,9 +312,7 @@ class Reconstruction:
             "frame": self.frame.to_dict(),
             "cameras": [c.to_dict() for c in self.cameras.values()],
             "images": [im.to_dict() for im in self.images.values()],
-            "poses": {
-                str(i): {"R": p.R.ravel().tolist(), "t": p.t.tolist()} for i, p in self.poses.items()
-            },
+            "poses": {str(i): p.to_dict() for i, p in self.poses.items()},
         }
         (d / "reconstruction.json").write_text(json.dumps(meta))
         obs_ids = np.array(sorted(self.observations), dtype=np.int64)
@@ -315,9 +342,7 @@ class Reconstruction:
         return cls(
             cameras={c["id"]: Camera.from_dict(c) for c in meta["cameras"]},
             images={im["id"]: ImageRecord.from_dict(im) for im in meta["images"]},
-            poses={
-                int(i): Pose(np.array(p["R"]).reshape(3, 3), p["t"]) for i, p in meta["poses"].items()
-            },
+            poses={int(i): Pose.from_dict(p) for i, p in meta["poses"].items()},
             point_ids=a["point_ids"], points=a["points"], colors=a["colors"], errors=a["errors"],
             observations=obs, frame=Frame.from_dict(meta["frame"]),
         )

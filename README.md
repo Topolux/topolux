@@ -83,7 +83,7 @@ needs no Python and brings everything with it.
 With Python:
 
 ```
-pip install "topolux-1.15.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
+pip install "topolux-1.16.0-cp312-cp312-win_amd64.whl[geo,gui]"   # a wheel from the releases page
 pip install ".[geo,gui]"                                         # or from a source checkout
 ```
 
@@ -181,6 +181,13 @@ topolux vector rx Fields --index ndvi --zones 3 --rates 120,100,80 --out rx.shp 
 
 See [vector digitizing](docs/digitize.md).
 
+Drone cameras with a rolling shutter (Phantom 3 and 4, Inspire, Mavic 2 Pro,
+Mavic 3 and others) are corrected in the bundle adjustment: the motion of each
+photo during the sensor readout is solved, with readout times from a sourced
+camera table and the flight speed the drone writes into the photo. The
+orthophoto and the check points use the same model. See
+[rolling shutter](docs/rolling-shutter.md).
+
 Outputs go to `topolux_out/`: `dsm/dsm.tif`, `dtm/dtm.tif`,
 `dtm/cloud_classified.las`, `contours/contours.gpkg` and `.dxf`,
 `ortho/orthomosaic.tif`, `dense/cloud.las`,
@@ -262,7 +269,7 @@ The tests run a synthetic survey end to end, so no COLMAP is needed for them.
    camera positions, PRIDE PPP-AR installed with Topolux, faster processing.
 8. **1.11 to 1.20:** the remaining survey tools: contour lines, volumes and
    processing area (1.11), image pre-check (1.12), a PDF quality report (1.13),
-   measuring (1.14), vector digitizing in the map, rolling shutter correction, oblique and
+   measuring (1.14), vector digitizing in the map (1.15), rolling shutter correction (1.16), oblique and
    multi-camera rigs, large data with CUDA SGM and COPC, glTF and 3D Tiles,
    and orthomosaic seamline editing.
 

@@ -25,12 +25,8 @@ int64_t ortho_update(const OrthoGrid& g, const double* brown, const double* R, c
       const float zf = g.dsm[k];
       if (!std::isfinite(zf)) continue;
       const double X = g.x_left + (c + 0.5) * g.res, Z = zf;
-      const double xc = R[0] * X + R[1] * Y + R[2] * Z + t[0];
-      const double yc = R[3] * X + R[4] * Y + R[5] * Z + t[1];
-      const double zc = R[6] * X + R[7] * Y + R[8] * Z + t[2];
-      if (zc <= 0) continue;
-      double u, v;
-      cam.project(xc / zc, yc / zc, u, v);
+      double u, v, zc;
+      if (!project_world(cam, R, t, im.shutter, X, Y, Z, u, v, zc)) continue;
       u -= 0.5;  // pixel-center indexing
       v -= 0.5;
       if (!(u >= mu && u <= umax && v >= mv && v <= vmax)) continue;
@@ -81,18 +77,12 @@ struct Projected {
   double u, v, z;
 };
 
-inline bool project_cell(const OrthoGrid& g, const Brown& cam, const double* R, const double* t, int64_t r,
-                         int64_t c, Projected& out) {
+inline bool project_cell(const OrthoGrid& g, const Brown& cam, const double* R, const double* t,
+                         const RollingShutter& rs, int64_t r, int64_t c, Projected& out) {
   const float zf = g.dsm[r * g.ncols + c];
   if (!std::isfinite(zf)) return false;
   const double X = g.x_left + (c + 0.5) * g.res, Y = g.y_top - (r + 0.5) * g.res, Z = zf;
-  const double xc = R[0] * X + R[1] * Y + R[2] * Z + t[0];
-  const double yc = R[3] * X + R[4] * Y + R[5] * Z + t[1];
-  const double zc = R[6] * X + R[7] * Y + R[8] * Z + t[2];
-  if (zc <= 0) return false;
-  cam.project(xc / zc, yc / zc, out.u, out.v);
-  out.z = zc;
-  return true;
+  return project_world(cam, R, t, rs, X, Y, Z, out.u, out.v, out.z);
 }
 
 }  // namespace
@@ -117,7 +107,7 @@ int64_t ortho_accumulate(const OrthoGrid& g, const double* brown, const double* 
     for (int64_t r = 0; r < g.nrows; ++r) {
       Projected q;
       for (int64_t c = 0; c < g.ncols; ++c) {
-        if (!project_cell(g, cam, R, t, r, c, q)) continue;
+        if (!project_cell(g, cam, R, t, im.shutter, r, c, q)) continue;
         if (!(q.u >= 0 && q.u < w && q.v >= 0 && q.v < h)) continue;
         const int64_t bu = (int64_t)(q.u / bs), bv = (int64_t)(q.v / bs);
         atomic_min_float(depth[bv * bw + bu], (float)q.z);
@@ -131,7 +121,7 @@ int64_t ortho_accumulate(const OrthoGrid& g, const double* brown, const double* 
   for (int64_t r = 0; r < g.nrows; ++r) {
     Projected q;
     for (int64_t c = 0; c < g.ncols; ++c) {
-      if (!project_cell(g, cam, R, t, r, c, q)) continue;
+      if (!project_cell(g, cam, R, t, im.shutter, r, c, q)) continue;
       if (!(q.u >= mu && q.u <= w - mu && q.v >= mv && q.v <= h - mv)) continue;
       if (p.visibility) {
         const int64_t bu = std::min<int64_t>((int64_t)(q.u / bs), bw - 1);

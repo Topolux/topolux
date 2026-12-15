@@ -122,6 +122,8 @@ def build_imageset(metas: list[ImageMeta], root: Path) -> ImageSet:
         meta = {"make": m.make, "model": m.model, "focal_source": src, "alt_ref": m.alt_ref}
         if m.rtk_flag is not None:
             meta["rtk_flag"] = m.rtk_flag
+        if m.speed is not None:
+            meta["speed_enu"] = list(m.speed)
         iset.images[i] = ImageRecord(i, rel, rel, cid, m.width, m.height, m.timestamp, prior, m.gimbal, meta)
     return iset
 
@@ -168,7 +170,7 @@ def attach_positions(iset: ImageSet, data, crs: str, time_offset_s: float = 0.0,
 @STAGES.register("import")
 class ImportStage(BaseStage):
     name = "import"
-    version = "1"
+    version = "2"
     provides = ("images",)
     optional_requires = ("gnss_positions", "frames")
     config_sections = ("project", "positions", "multispectral", "thermal")

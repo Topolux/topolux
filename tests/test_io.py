@@ -13,7 +13,8 @@ XMP = b"""<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description
  drone-dji:AbsoluteAltitude="+150.25" drone-dji:GimbalYawDegree="-12.5" drone-dji:GimbalPitchDegree="-90.0"
  drone-dji:GimbalRollDegree="+0.00" drone-dji:RtkFlag="50" drone-dji:RtkStdLon="0.012"
  drone-dji:RtkStdLat="0.011" drone-dji:RtkStdHgt="0.020" drone-dji:CalibratedFocalLength="3666.67"
- drone-dji:CalibratedOpticalCenterX="2736.0" drone-dji:CalibratedOpticalCenterY="1824.0"/></rdf:RDF></x:xmpmeta>"""
+ drone-dji:CalibratedOpticalCenterX="2736.0" drone-dji:CalibratedOpticalCenterY="1824.0"
+ drone-dji:FlightXSpeed="+8.20" drone-dji:FlightYSpeed="-1.50" drone-dji:FlightZSpeed="+0.30"/></rdf:RDF></x:xmpmeta>"""
 
 
 def _jpeg(path, xmp=None):
@@ -42,6 +43,7 @@ def test_exif_dji_xmp(tmp_path):
     assert m.gimbal == (-12.5, -90.0, 0.0) and m.rtk_flag == 50
     assert m.focal_px == pytest.approx(3666.67) and m.principal_point == (2736.0, 1824.0)
     assert prior_sigma(m) == (0.012, 0.011, 0.02)
+    assert m.speed == (-1.5, 8.2, -0.3)  # east, north, up from DJI's north, east, down
 
 
 def test_positions_table_and_trajectory(tmp_path):

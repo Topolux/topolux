@@ -19,7 +19,8 @@ def settings_from_config(cfg) -> AdjustSettings:
     pos = cfg.positions
     return AdjustSettings(tuple(a.refine_intrinsics), a.use_positions, a.observation_sigma_px, a.gcp_sigma_px,
                           a.outlier_px, a.position_outlier_sigma, a.rounds, opts, tuple(pos.lever_arm),
-                          pos.estimate_lever_arm, pos.estimate_time_offset, pos.time_offset_s, a.precision)
+                          pos.estimate_lever_arm, pos.estimate_time_offset, pos.time_offset_s, a.precision,
+                          a.rolling_shutter, a.readout_ms)
 
 
 @STAGES.register("adjust")
@@ -31,7 +32,7 @@ class AdjustStage(BaseStage):
     """
 
     name = "adjust"
-    version = "3"
+    version = "4"
     requires = ("georef", "accuracy")
     optional_requires = ("control", "targets")
     provides = ("oriented", "accuracy_final")
@@ -78,5 +79,8 @@ class AdjustStage(BaseStage):
             **{k: report[k] for k in ("camera_positions", "gcp_stats", "cp_stats", "check_stats", "offsets")
                if k in report},
         }
+        rs = report.get("rolling_shutter") or {}
+        if rs.get("enabled"):
+            ctx.metrics[self.name]["rolling_shutter"] = {k: rs[k] for k in ("images", "speed_m_s", "effect") if k in rs}
         log.info("bundle adjustment done: reprojection RMS %.3f px", report["reprojection_px"].get("rms", 0.0))
         return {"oriented": model, "accuracy_final": acc}

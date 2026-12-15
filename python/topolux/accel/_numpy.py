@@ -96,9 +96,37 @@ def _distort(x, y, b):
     return x * radial + 2 * p1 * xy + p2 * (r2 + 2 * x * x), y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * xy
 
 
+def _project_cells(P, brown, R, t, motion=None, readout=0.0, height=0):
+    """Pixels (COLMAP convention), depth and the in-front mask of world points (rolling shutter aware).
+
+    Mirrors ``project_world`` in cpp/common/rolling.hpp: the row time of a
+    point is found by three fixed-point steps from the middle row.
+    """
+    x0 = np.asarray(P, float) @ np.asarray(R, float).T + np.asarray(t, float)
+    on = motion is not None and readout > 0 and height > 0 and np.any(np.asarray(motion) != 0)
+    m = np.asarray(motion, float).reshape(6) if on else None
+    s = np.zeros(len(x0))
+    front = np.ones(len(x0), bool)
+    for it in range(4 if on else 1):
+        if on:
+            z = x0 - s[:, None] * m[3:]
+            pc = z + np.cross(s[:, None] * m[:3], z)
+        else:
+            pc = x0
+        z = pc[:, 2]
+        front &= z > 0
+        zs = np.where(z > 0, z, 1.0)
+        xd, yd = _distort(pc[:, 0] / zs, pc[:, 1] / zs, brown)
+        u = brown[0] * xd + brown[2]
+        v = brown[1] * yd + brown[3]
+        if on and it < 3:
+            s = readout * (np.where(np.isfinite(v), v, 0.5 * height) / height - 0.5)
+    return u, v, z, front
+
+
 def ortho_update(dsm: np.ndarray, x_left: float, y_top: float, res: float, brown: np.ndarray,
                  R: np.ndarray, t: np.ndarray, image: np.ndarray, best: np.ndarray, out: np.ndarray,
-                 edge_margin: float = 0.05) -> int:
+                 edge_margin: float = 0.05, motion=None, readout: float = 0.0) -> int:
     """Colour DSM cells from one image where it sees them better than before.
 
     The score of a cell is its normalized distance from the image center
@@ -114,14 +142,9 @@ def ortho_update(dsm: np.ndarray, x_left: float, y_top: float, res: float, brown
     Z = dsm.astype(np.float64)
     valid = np.isfinite(Z)
     P = np.stack([X[valid], Y[valid], Z[valid]], axis=1)
-    pc = P @ R.T + t
-    z = pc[:, 2]
-    front = z > 0
-    xn = np.where(front, pc[:, 0] / np.where(front, z, 1), 0)
-    yn = np.where(front, pc[:, 1] / np.where(front, z, 1), 0)
-    xd, yd = _distort(xn, yn, brown)
-    u = brown[0] * xd + brown[2] - 0.5  # to pixel-center indexing
-    v = brown[1] * yd + brown[3] - 0.5
+    u, v, _, front = _project_cells(P, brown, R, t, motion, readout, h)
+    u = np.where(front, u, 0) - 0.5  # to pixel-center indexing
+    v = np.where(front, v, 0) - 0.5
     mu, mv = edge_margin * w, edge_margin * h
     inside = front & (u >= max(mu, 0)) & (u <= min(w - 1 - mu, w - 1))
     inside &= (v >= max(mv, 0)) & (v <= min(h - 1 - mv, h - 1))
@@ -153,7 +176,8 @@ def ortho_update(dsm: np.ndarray, x_left: float, y_top: float, res: float, brown
 
 
 def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, acc, edge_margin=0.02,
-                     blend=0.05, visibility=True, buffer_scale=1.0, occlusion_tol=1.0) -> int:
+                     blend=0.05, visibility=True, buffer_scale=1.0, occlusion_tol=1.0, motion=None,
+                     readout=0.0) -> int:
     """True-orthophoto accumulation of one image (see the C++ kernel for the model).
 
     ``best``, ``wsum`` and ``acc`` change in place.
@@ -163,13 +187,7 @@ def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, ac
     ch = image.shape[2]
     vr, vc = np.nonzero(np.isfinite(dsm))
     P = np.stack([x_left + (vc + 0.5) * res, y_top - (vr + 0.5) * res, dsm[vr, vc].astype(np.float64)], axis=1)
-    pc = P @ np.asarray(R).T + t
-    z = pc[:, 2]
-    front = z > 0
-    zs = np.where(front, z, 1.0)
-    xd, yd = _distort(pc[:, 0] / zs, pc[:, 1] / zs, brown)
-    u = brown[0] * xd + brown[2]
-    v = brown[1] * yd + brown[3]
+    u, v, z, front = _project_cells(P, brown, R, t, motion, readout, h)
     keep = front
     if visibility:
         bs = max(1.0, float(buffer_scale))

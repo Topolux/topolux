@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from topolux.core.model import ControlObservation, Frame, Reconstruction
+from topolux.core.rolling_shutter import pose_view
 from topolux.georef.helmert import Similarity, umeyama
 from topolux.georef.triangulate import triangulate
 
@@ -43,7 +44,8 @@ def triangulate_points(recon: Reconstruction, obs: list[ControlObservation]) -> 
             seen.setdefault(iid, uv)
         if len(seen) < 2:
             continue
-        views = [(recon.cameras[recon.images[i].camera_id].brown, recon.poses[i].R, recon.poses[i].t) for i in seen]
+        cams = [recon.cameras[recon.images[i].camera_id] for i in seen]
+        views = [(c.brown, *pose_view(recon.poses[i], c, uv)) for c, (i, uv) in zip(cams, seen.items())]
         try:
             X, errs = triangulate(views, list(seen.values()))
         except np.linalg.LinAlgError:

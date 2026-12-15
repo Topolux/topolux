@@ -15,6 +15,7 @@ import numpy as np
 
 from topolux.ba.offsets import fit_offsets, prior_velocities
 from topolux.ba.problem import INTRINSIC_NAMES, BundleOptions, BundleProblem, solve
+from topolux.core import rolling_shutter
 from topolux.core.camera import CAMERA_MODELS, from_brown
 from topolux.core.events import report_progress
 from topolux.core.model import Camera, ControlSet, Observations, Pose, Reconstruction
@@ -67,6 +68,9 @@ class AdjustSettings:
     estimate_time_offset: bool = False
     time_offset_s: float = 0.0  # timing offset already applied to the positions (for the report)
     precision: bool = True  # standard deviations of intrinsics and poses for the report
+    # rolling shutter correction: "auto" (cameras known to read out row by row), True or False
+    rolling_shutter: bool | str = "auto"
+    readout_ms: float | None = None  # sensor readout time; overrides the camera table
 
 
 @dataclass
@@ -87,6 +91,8 @@ class _Layout:
     center_prior: np.ndarray  # camera position priors for the report, also when not constrained
     center_sigma: np.ndarray
     velocity: np.ndarray | None = None  # ground speed per camera from the positions (m/s)
+    readout: np.ndarray | None = None  # rolling shutter readout per pose (s); 0 = not corrected
+    shutter: dict = field(default_factory=dict)  # rolling shutter summary for the report
 
 
 def _upgrade_model(cam: Camera, brown: np.ndarray) -> Camera:
@@ -249,6 +255,7 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
     if not s.use_positions:  # reported against, not constrained
         center_prior = np.full_like(center_prior, np.nan)
         center_sigma = np.full_like(center_sigma, np.nan)
+    rs = _rolling_shutter(recon, ids, cam_ids, pose_cam, R, times, velocity, obs_pose, obs_uv, s)
 
     intr_free = np.repeat(intrinsic_mask(s.refine_intrinsics)[None], len(cam_ids), axis=0)
     pose_free = np.ones((len(ids), 6), np.uint8)
@@ -261,17 +268,110 @@ def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSe
     prob = BundleProblem(R, t, intr, pose_cam, X, obs_pose, obs_point, obs_uv, obs_sigma,
                          pose_free=pose_free, intr_free=intr_free, center_prior=center_prior,
                          center_sigma=center_sigma, point_prior=point_prior, point_sigma=point_sigma,
-                         lever_arm=np.asarray(s.lever_arm, float))
+                         lever_arm=np.asarray(s.lever_arm, float), **rs.pop("problem"))
     layout = _Layout(ids, cam_ids, point_rows, obs_img, obs_key, gcp_names, gcp_first, report_prior, report_sigma,
-                     velocity)
+                     velocity, rs.pop("readout"), rs)
     return prob, layout
 
 
+MOTION_SIGMA = (0.03, 0.03, 0.03, 1.0, 1.0, 1.0)  # rad/s, m/s: prior on the motion during the readout
+
+
+def _rolling_shutter(recon, ids, cam_ids, pose_cam, R, times, velocity, obs_pose, obs_uv, s: AdjustSettings) -> dict:
+    """Readout time of each pose and the motion parameters of the rolling shutter model.
+
+    The velocity prior is the flight velocity recorded with the photo (DJI
+    XMP), else the one from the photo times and the GNSS positions, else from
+    the camera centres of the model. A photo
+    without a usable velocity is not corrected: in a nadir block the motion
+    on its own is not separable from the focal length and the flying height.
+    """
+    N = len(ids)
+    cams = []
+    readout_cam = np.zeros(len(cam_ids))
+    for k, cid in enumerate(cam_ids):
+        first = next((recon.images[i] for i in ids if recon.images[i].camera_id == cid), None)
+        meta = first.meta if first is not None else {}
+        make, model = str(meta.get("make", "") or ""), str(meta.get("model", "") or "")
+        if not model:
+            make, model = "", recon.cameras[cid].label
+        r = rolling_shutter.resolve(make, model, s.rolling_shutter, s.readout_ms)
+        readout_cam[k] = r.seconds
+        label = recon.cameras[cid].label or " ".join(x for x in (make, model) if x) or f"camera {cid}"
+        cams.append({"camera": cid, "label": label, "readout_ms": round(r.ms, 3),
+                     "reason": r.reason, "source": r.source})
+    out: dict = {"cameras": cams, "enabled": False}
+    readout = readout_cam[pose_cam] if N else np.zeros(0)
+    problem: dict = {}
+    if np.any(readout > 0):
+        vel = np.full((N, 3), np.nan)
+        source = np.full(N, "", object)
+        if recon.frame.is_georeferenced:  # flight velocity recorded with the photo (DJI XMP), east/north/up
+            for k, i in enumerate(ids):
+                v = recon.images[i].meta.get("speed_enu")
+                if v is not None and len(v) == 3 and np.all(np.isfinite(v)):
+                    vel[k], source[k] = v, "photo"
+        for name, cand in (("positions", velocity), ("model", None)):
+            missing = ~np.isfinite(vel).all(axis=1)
+            if not missing.any():
+                break
+            if cand is None:  # camera centres of the model where no position exists
+                cand = prior_velocities(times, recon.centers(ids))
+            cand = np.asarray(cand, float)
+            fill = missing & np.isfinite(cand).all(axis=1)
+            vel[fill], source[fill] = cand[fill], name
+        usable = np.isfinite(vel).all(axis=1) & (readout > 0)
+        out["images_without_speed"] = int(np.sum((readout > 0) & ~usable))
+        readout = np.where(usable, readout, 0.0)
+        if usable.any():
+            motion = np.zeros((N, 6))
+            motion[usable, 3:] = np.einsum("nij,nj->ni", R[usable], vel[usable])
+            sig = np.array(MOTION_SIGMA, float)
+            if not recon.frame.is_georeferenced:  # model units: scale the velocity sigma with the speed
+                speed = float(np.median(np.linalg.norm(vel[usable], axis=1)))
+                sig[3:] = max(0.1 * speed, 1e-9)
+            heights = np.array([recon.cameras[cam_ids[c]].height for c in pose_cam], float)
+            obs_time = np.zeros(len(obs_pose))
+            on = readout[obs_pose] > 0
+            obs_time[on] = rolling_shutter.row_time(obs_uv[on, 1], heights[obs_pose[on]], readout[obs_pose[on]])
+            problem = dict(obs_time=obs_time, motion=motion, motion_free=np.repeat(usable[:, None], 6, axis=1),
+                           motion_prior=motion.copy(), motion_sigma=np.tile(sig, (N, 1)))
+            out.update(enabled=True, images=int(usable.sum()),
+                       speed_m_s=float(np.median(np.linalg.norm(vel[usable], axis=1))),
+                       speed_from={n: int(np.sum(source[usable] == n)) for n in ("photo", "positions", "model")
+                                   if np.any(source[usable] == n)})
+    out["problem"] = problem
+    out["readout"] = readout
+    return out
+
+
+def _shutter_effect(p: BundleProblem, lay: _Layout) -> dict:
+    """Image shift (px) of the tie points caused by the motion during the readout, per corrected photo.
+
+    The poses hold the middle of the readout; dense matching uses them
+    without the motion, so this is the in-image effect that remains there.
+    """
+    from topolux.ba._numpy import _project
+
+    on = lay.readout[p.obs_pose] > 0
+    if not on.any():
+        return {}
+    i = p.obs_pose[on]
+    cam = p.pose_cam[i]
+    M = int(on.sum())
+    args = (p.R[i], p.t[i], p.intr[cam, :9], p.intr[cam, 9:12], p.X[p.obs_point[on]], np.zeros((M, 3)),
+            np.zeros((M, 3)))
+    a, _ = _project(*args)
+    b, _ = _project(*args, p.motion[i], p.obs_time[on])
+    d = np.linalg.norm(a - b, axis=1)
+    per = np.full(len(p.R), np.nan)
+    np.fmax.at(per, i, d)
+    per = per[np.isfinite(per)]
+    return {"median_px": float(np.median(per)), "max_px": float(np.max(per))} if len(per) else {}
+
+
 def _drop_observations(prob: BundleProblem, keep: np.ndarray) -> BundleProblem:
-    return BundleProblem(prob.R, prob.t, prob.intr, prob.pose_cam, prob.X, prob.obs_pose[keep],
-                         prob.obs_point[keep], prob.obs_uv[keep], prob.obs_sigma[keep], prob.pose_free,
-                         prob.intr_free, prob.point_free, prob.center_prior, prob.center_sigma,
-                         prob.point_prior, prob.point_sigma, prob.lever_arm)
+    return prob.select_observations(keep)
 
 
 def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: AdjustSettings | None = None,
@@ -337,6 +437,13 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
                            if len(out_p.lever_arm) else list(s.lever_arm)}
     if offsets is not None:
         report["offsets"] = offsets
+    shutter = dict(lay.shutter)
+    if shutter.get("enabled"):
+        shutter["effect"] = _shutter_effect(out_p, lay)
+        m = out_p.motion[lay.readout > 0]
+        shutter["speed_fitted_m_s"] = float(np.median(np.linalg.norm(m[:, 3:], axis=1)))
+        shutter["rotation_deg_s"] = float(np.degrees(np.median(np.linalg.norm(m[:, :3], axis=1))))
+    report["rolling_shutter"] = shutter
     if s.precision:
         report_progress(0.95, "parameter precision")
         _add_precision(report, out_p, lay, recon, s, native)
@@ -476,8 +583,10 @@ def _estimate_offsets(prob: BundleProblem, lay: _Layout, s: AdjustSettings, used
 
 def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_off, rounds):
     poses = dict(recon.poses)
+    readout = lay.readout if lay.readout is not None else np.zeros(len(lay.image_ids))
     for k, iid in enumerate(lay.image_ids):
-        poses[iid] = Pose(p.R[k], p.t[k])
+        rolling = readout[k] > 0
+        poses[iid] = Pose(p.R[k], p.t[k], p.motion[k] if rolling else None, readout[k] if rolling else 0.0)
     cameras = dict(recon.cameras)
     intr_report = []
     for k, cid in enumerate(lay.cam_ids):

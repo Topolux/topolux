@@ -70,29 +70,42 @@ def minmax_filter(grid, radius, take_max):
     return _numpy.minmax_filter(grid, radius, take_max)
 
 
-def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin=0.05):
-    """See :func:`topolux.accel._numpy.ortho_update`. ``best`` and ``out`` change in place."""
+def _motion(motion, readout):
+    """Rolling shutter motion for the kernels (None for a global shutter pose)."""
+    if motion is None or not readout or readout <= 0:
+        return None, 0.0
+    return np.ascontiguousarray(motion, dtype=np.float64).reshape(6), float(readout)
+
+
+def ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin=0.05, motion=None, readout=0.0):
+    """See :func:`topolux.accel._numpy.ortho_update`. ``best`` and ``out`` change in place.
+
+    ``motion`` and ``readout`` (s) apply the rolling shutter model of the pose.
+    """
     if image.ndim == 2:
         image = image[:, :, None]
+    motion, readout = _motion(motion, readout)
     if _use_native:
         return _core.ortho_update(
             np.ascontiguousarray(dsm, dtype=np.float32), float(x_left), float(y_top), float(res),
             np.ascontiguousarray(brown, dtype=np.float64), np.ascontiguousarray(R, dtype=np.float64),
             np.ascontiguousarray(t, dtype=np.float64), np.ascontiguousarray(image, dtype=np.uint8),
-            best, out, float(edge_margin),
+            best, out, float(edge_margin), motion, readout,
         )
-    return _numpy.ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin)
+    return _numpy.ortho_update(dsm, x_left, y_top, res, brown, R, t, image, best, out, edge_margin, motion, readout)
 
 
 def ortho_accumulate(dsm, x_left, y_top, res, brown, R, t, image, best, wsum, acc, edge_margin=0.02, blend=0.05,
-                     visibility=True, buffer_scale=1.0, occlusion_tol=1.0):
+                     visibility=True, buffer_scale=1.0, occlusion_tol=1.0, motion=None, readout=0.0):
     """True-orthophoto accumulation; ``best``, ``wsum`` and ``acc`` change in place.
 
     ``image`` is uint8, or float32 where NaN marks pixels not to use.
+    ``motion`` and ``readout`` (s) apply the rolling shutter model of the pose.
     """
     if image.ndim == 2:
         image = image[:, :, None]
-    args = (float(edge_margin), float(blend), bool(visibility), float(buffer_scale), float(occlusion_tol))
+    args = (float(edge_margin), float(blend), bool(visibility), float(buffer_scale), float(occlusion_tol),
+            *_motion(motion, readout))
     if _use_native:
         floating = image.dtype.kind == "f"
         fn = _core.ortho_accumulate_f32 if floating else _core.ortho_accumulate
