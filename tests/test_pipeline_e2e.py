@@ -108,6 +108,18 @@ def test_report_and_cache(survey):
     assert {r["name"] for r in rows if r["role"] == "cp"} == set(scene.cp) | {"RMSE"}
     assert {r["name"] for r in rows if r["role"] == "gcp"} == set(scene.gcp) | {"RMSE"}
     assert all(float(r["dxy"]) < 0.1 for r in rows)
+    # Pix4D-style quality content: overlap, photo counts, residuals, parameter precision, PDF
+    rep = json.loads((ctx.artifacts["report"].parent / "report.json").read_text())
+    assert rep["overlap"]["method"] == "visibility" and rep["overlap"]["median"] >= 2
+    assert (ctx.artifacts["report"].parent / "overlap.png").is_file()
+    assert len(rep["photos"]["rows"]) == len(scene.names) and rep["photos"]["summary"]["tie_points_median"] > 0
+    assert sum(rep["residuals"]["histogram"]["counts"]) > 0 and rep["residuals"]["cameras"]
+    assert rep["precision"]["sigma0"] > 0 and rep["precision"]["positions"]["n"] == len(scene.names)
+    assert rep["georef"]["intrinsics"][0]["sigma"]["fx"] > 0
+    for title in ("Reprojection errors", "Photos", "Camera calibration"):
+        assert title in html
+    pdf = ctx.artifacts["report"].parent / "report.pdf"
+    assert pdf.read_bytes()[:4] == b"%PDF" and 'href="report.pdf"' in html
     st = {r["stage"]: r for r in project.status()}
     assert all(st[s]["done"] for s in ("import", "control", "sfm", "georef", "dense", "dsm", "ortho", "report"))
     # second run is fully cached

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime as _dt
 import json
+import logging
 import platform
 from pathlib import Path
 
@@ -12,7 +13,9 @@ import numpy as np
 
 from topolux import __version__, accel
 from topolux.core.model import Reconstruction
-from topolux.report.svg import top_view_svg
+from topolux.report import charts, quality
+
+log = logging.getLogger(__name__)
 
 TEMPLATE_NAME = "report.html.j2"
 
@@ -30,8 +33,13 @@ def _png_data_uri(path: Path) -> str | None:
     return "data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode()
 
 
-def collect(ctx) -> dict:
-    """Everything the report shows, as plain JSON-ready data."""
+def collect(ctx, out_dir: Path | None = None) -> dict:
+    """Everything the report shows.
+
+    Plain JSON-ready data, plus ``figures`` (vector drawings for the HTML and
+    the PDF) and ``rasters`` (PNG files of the maps); pictures written on the
+    way (the overlap map) go to ``out_dir``.
+    """
     cfg = ctx.config
     manifest = _load_json(ctx.workdir / "manifest.json")
     acc = _load_json(ctx.artifact("accuracy_final"))
@@ -87,19 +95,96 @@ def collect(ctx) -> dict:
     off = np.asarray(recon.frame.offset)
     ids = recon.registered_ids
     centers = recon.centers(ids) + off if ids else np.zeros((0, 3))
-    unreg = [im.prior for i, im in recon.images.items() if i not in recon.poses and im.prior is not None]
     pts = recon.points + off if len(recon.points) else np.zeros((0, 3))
     ctrl = [(r["name"], r["x"], r["y"], "gcp") for r in acc.get("gcp_residuals", [])]
     ctrl += [(r["name"], r["x"], r["y"], "cp") for r in acc.get("cp_residuals", [])]
-    data["top_view_svg"] = top_view_svg(centers, pts, ctrl, len(unreg))
+    figures: dict = {"top_view": charts.top_view(centers, pts, ctrl)}
+    rasters: dict = {}
+    data["top_view_svg"] = figures["top_view"].svg("topview") if figures["top_view"] else ""
     for key, art, name in (("ortho_preview", "ortho", "orthomosaic_preview.png"),
                            ("dsm_preview", "dsm", "dsm_preview.png"),
                            ("dtm_preview", "dtm", "dtm_preview.png")):
         p = Path(ctx.artifacts[art]).parent / name if art in ctx.artifacts else None
         data[key] = _png_data_uri(p) if p else None
+        if data[key]:
+            rasters[key] = p
     data["photo_check"] = _photo_check(ctx)
+    if data["photo_check"] and ctx.artifacts.get("check_coverage"):
+        rasters["coverage"] = Path(ctx.artifacts["check_coverage"])
+    _quality(ctx, recon, acc, data, figures, rasters, out_dir)
     data["outputs"] = {k: str(v) for k, v in ctx.artifacts.items()}
+    data["figures"] = figures
+    data["rasters"] = rasters
     return data
+
+
+def _quality(ctx, recon: Reconstruction, acc: dict, data: dict, figures: dict, rasters: dict, out_dir) -> None:
+    """Overlap, photo statistics, residuals, calibration precision and control residual vectors."""
+    cfg = ctx.config
+    # photos: keypoints and matches from the COLMAP database of the SfM stage, tie points from the model
+    db = Path(ctx.artifact("sparse")).parent / "work" / "database.db" if "sparse" in ctx.artifacts else None
+    rows = quality.photo_stats(recon, db)
+    data["photos"] = {"summary": quality.photo_summary(rows), "rows": rows}
+    # reprojection residuals of the final model
+    res = quality.residual_report(recon)
+    data["residuals"] = res
+    if res:
+        figures["histogram"] = charts.histogram(res["histogram"])
+        for g in res["cameras"]:
+            figures[f"field_{g['camera']}"] = charts.residual_field(g)
+    # overlap
+    data["overlap"] = None
+    try:
+        data["overlap"] = _overlap(ctx, recon, cfg.report.overlap_cell_m, out_dir, rasters)
+    except (OSError, ValueError) as e:
+        log.warning("no overlap map: %s", e)
+    # control residual vectors
+    ctrl = [dict(r, role="gcp") for r in acc.get("gcp_residuals", [])]
+    ctrl += [dict(r, role="cp") for r in acc.get("cp_residuals", [])]
+    figures["control"] = charts.control_vectors(ctrl) if ctrl else None
+    # calibration precision
+    prec = acc.get("precision") or {}
+    data["precision"] = {k: v for k, v in prec.items() if k != "cameras"} if prec else {}
+    data["precision_cameras"] = prec.get("cameras", [])
+    for c in acc.get("intrinsics", []):
+        # the radial terms and the principal point with the decentring terms are always coupled; a
+        # focal length tied to another parameter is what moves heights, so only that is a warning
+        focal = [(a, b, r) for a, b, r in c.get("high_correlation", [])
+                 if {a, b} & {"fx", "fy"} and {a, b} != {"fx", "fy"}]
+        if focal:
+            pairs = ", ".join(f"{a}/{b} ({r:+.2f})" for a, b, r in focal)
+            data["warnings"].append(f"Camera {c.get('label') or c.get('camera')}: the focal length is strongly "
+                                    f"correlated with other calibration parameters, {pairs}. Heights may carry a "
+                                    "scale error; oblique photos, a second flight height or GCPs at different "
+                                    "heights separate them.")
+    ov = data["overlap"]
+    if ov and ov.get("method") == "visibility" and ov.get("good_fraction") is not None and ov["good_fraction"] < 0.5:
+        data["warnings"].append(f"Only {ov['good_fraction'] * 100:.0f} % of the surface is seen by "
+                                f"{quality.GOOD_OVERLAP} or more photos; results may be less reliable there.")
+
+
+def _overlap(ctx, recon: Reconstruction, cell: float, out_dir, rasters: dict) -> dict | None:
+    if "dsm_grid" in ctx.artifacts:
+        from topolux.raster import tiles
+
+        dsm, spec = tiles.open_grid(ctx.artifact("dsm_grid"))
+        count, ospec = quality.overlap_counts(recon, dsm, spec, cell)
+        method = "visibility"
+    else:
+        got = quality.track_counts(recon, cell)
+        if got is None:
+            return None
+        count, ospec = got
+        method = "tie_points"
+    out = {"method": method, "cell_m": float(ospec.res), "rows": int(ospec.nrows), "cols": int(ospec.ncols),
+           **quality.overlap_stats(count)}
+    if out_dir is not None:
+        png = quality.write_png(quality.count_rgba(count), Path(out_dir) / "overlap.png")
+        np.save(Path(out_dir) / "overlap.npy", count)
+        ospec.save(Path(out_dir) / "overlap.json")
+        rasters["overlap"] = png
+        out["png"] = _png_data_uri(png)
+    return out
 
 
 def _photo_check(ctx, max_rows: int = 30) -> dict | None:
@@ -122,7 +207,8 @@ def render_html(data: dict) -> str:
 
     env = Environment(loader=PackageLoader("topolux.report", "templates"), autoescape=select_autoescape())
     env.filters["num"] = _num
-    return env.get_template(TEMPLATE_NAME).render(**data)
+    svgs = {k: v.svg() for k, v in data.get("figures", {}).items() if v is not None}
+    return env.get_template(TEMPLATE_NAME).render(**data, svgs=svgs)
 
 
 def _num(v, digits: int = 3) -> str:
@@ -139,16 +225,34 @@ def _num(v, digits: int = 3) -> str:
 def write_report(ctx, out_dir: Path) -> Path:
     from topolux.georef.accuracy import write_accuracy_csv
 
-    data = collect(ctx)
     out_dir = Path(out_dir)
+    data = collect(ctx, out_dir)
+    data["pdf_name"] = "report.pdf" if ctx.config.report.pdf else None
     data["accuracy_csv"] = None
     if data["georef"].get("gcp_residuals") or data["georef"].get("cp_residuals"):
         write_accuracy_csv(out_dir / "accuracy.csv", data["georef"])
         data["accuracy_csv"] = "accuracy.csv"
-    plain = {k: v for k, v in data.items() if k not in ("top_view_svg", "ortho_preview", "dsm_preview", "dtm_preview")}
-    if plain.get("photo_check"):
-        plain["photo_check"] = {k: v for k, v in plain["photo_check"].items() if k != "coverage"}
-    (out_dir / "report.json").write_text(json.dumps(plain, indent=1, default=str))
+    (out_dir / "report.json").write_text(json.dumps(plain_data(data), indent=1, default=str))
     html = out_dir / "report.html"
     html.write_text(render_html(data), encoding="utf-8")
+    pdf = out_dir / "report.pdf"
+    pdf.unlink(missing_ok=True)
+    if ctx.config.report.pdf:
+        from topolux.report.pdf import write_pdf
+
+        try:
+            write_pdf(data, pdf)
+        except ImportError as e:  # reportlab is a dependency; a broken install still gets the HTML
+            log.warning("no PDF report: %s", e)
     return html
+
+
+def plain_data(data: dict) -> dict:
+    """``report.json``: the data without drawings and embedded pictures."""
+    skip = ("top_view_svg", "ortho_preview", "dsm_preview", "dtm_preview", "figures", "rasters")
+    plain = {k: v for k, v in data.items() if k not in skip}
+    if plain.get("photo_check"):
+        plain["photo_check"] = {k: v for k, v in plain["photo_check"].items() if k != "coverage"}
+    if plain.get("overlap"):
+        plain["overlap"] = {k: v for k, v in plain["overlap"].items() if k != "png"}
+    return plain

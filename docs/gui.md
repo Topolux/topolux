@@ -161,7 +161,7 @@ Photos aligned, reprojection error, control and check point errors, ground
 sample distance and area, the warnings of the run, the error of each point,
 the key frames taken from each video (a strip of thumbnails and their
 folder) and every output file (double-click opens it). **Open full report** opens
-the HTML report.
+the HTML report and **Open PDF report** the same report as a PDF.
 
 ## COLMAP
 

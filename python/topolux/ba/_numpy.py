@@ -185,9 +185,39 @@ class _Solver:
         return L
 
     def solve_step(self, L, lam):
+        red = self.reduced(L, lam)
+        if red is None:
+            return None
+        S, rhs, Vi = red
         p = self.p
         free_pt = p.point_free.astype(bool)
-        Vd = L.V + lam * np.einsum("pi,ij->pij", L.Dx, np.eye(3))
+        d = L.diag
+        on = d > 0
+        try:
+            Lc = np.linalg.cholesky(S)
+        except np.linalg.LinAlgError:
+            return None
+        dc = np.linalg.solve(Lc.T, np.linalg.solve(Lc, rhs))
+        # back substitution
+        rx = -L.gx.copy()
+        np.add.at(rx, p.obs_point, -np.einsum("mij,mi->mj", L.W, dc[self.cols]))
+        dx = np.einsum("pij,pj->pi", Vi, rx)
+        dx[~free_pt] = 0
+        Dc = np.where(on, np.clip(d, _MIN_DIAG, _MAX_DIAG), 0.0)
+        pred = 0.5 * (np.sum(-L.gc * dc * on) + lam * np.sum(Dc * dc * dc)
+                      + np.sum(-L.gx * dx) + lam * np.sum(L.Dx * dx * dx))
+        return dc, dx, pred
+
+    def reduced(self, L, lam, ridge: float = 0.0):
+        """Reduced camera system (points eliminated) with damping ``lam``: S, right-hand side, V^-1.
+
+        ``ridge`` (relative to the mean diagonal of each point block) makes the
+        elimination work for points seen by too few rays.
+        """
+        p = self.p
+        tr = np.trace(L.V, axis1=1, axis2=2) / 3.0
+        free_pt = p.point_free.astype(bool) & ((lam > 0) | (tr > 0))
+        Vd = L.V + np.einsum("pi,ij->pij", lam * L.Dx + ridge * tr[:, None], np.eye(3))
         Vd[~free_pt] = np.eye(3)
         try:
             Vi = np.linalg.inv(Vd)
@@ -218,20 +248,7 @@ class _Solver:
         S[:, off] = 0
         S[off, off] = 1.0
         rhs[off] = 0.0
-        try:
-            Lc = np.linalg.cholesky(S)
-        except np.linalg.LinAlgError:
-            return None
-        dc = np.linalg.solve(Lc.T, np.linalg.solve(Lc, rhs))
-        # back substitution
-        rx = -L.gx.copy()
-        np.add.at(rx, p.obs_point, -np.einsum("mij,mi->mj", L.W, dc[self.cols]))
-        dx = np.einsum("pij,pj->pi", Vi, rx)
-        dx[~free_pt] = 0
-        Dc = np.where(on, np.clip(d, _MIN_DIAG, _MAX_DIAG), 0.0)
-        pred = 0.5 * (np.sum(-L.gc * dc * on) + lam * np.sum(Dc * dc * dc)
-                      + np.sum(-L.gx * dx) + lam * np.sum(L.Dx * dx * dx))
-        return dc, dx, pred
+        return S, rhs, Vi
 
     def apply(self, dc, dx):
         p = self.p
@@ -311,6 +328,27 @@ def reprojection_errors(p: BundleProblem) -> np.ndarray:
     e = np.linalg.norm(uv - p.obs_uv, axis=1)
     e[~ok] = np.nan
     return e
+
+
+def covariance_columns(p: BundleProblem, o: BundleOptions, cols: np.ndarray) -> dict:
+    """Columns of the inverse reduced camera system at the current parameters (see the compiled twin)."""
+    sv = _Solver(p, o)
+    L = sv.linearize()
+    S, _, _ = sv.reduced(L, 0.0, ridge=1e-10)
+    free = L.diag > 0
+    rhs = np.zeros((sv.n_red, len(cols)))
+    rhs[np.asarray(cols, int), np.arange(len(cols))] = 1.0
+    solver = "dense_cholesky"
+    try:
+        Lc = np.linalg.cholesky(S)
+        X = np.linalg.solve(Lc.T, np.linalg.solve(Lc, rhs))
+    except np.linalg.LinAlgError:  # nearly singular: pseudo-inverse in the Jacobi-scaled frame
+        d = np.where(np.diag(S) > 0, 1.0 / np.sqrt(np.abs(np.diag(S))), 0.0)
+        X = d[:, None] * (np.linalg.pinv(S * d[:, None] * d[None, :], rcond=1e-12, hermitian=True) @ (d[:, None] * rhs))
+        solver = "dense_pseudo_inverse"
+    valid = int(np.sum(np.isfinite(reprojection_errors(p))))
+    return {"columns": X.T.copy(), "free": free.astype(np.uint8), "cost": sv.cost(p.R, p.t, p.intr, p.X),
+            "valid_obs": valid, "linear_iterations": 0, "solver": solver, "ok": True}
 
 
 def bundle_adjust(p: BundleProblem, o: BundleOptions):

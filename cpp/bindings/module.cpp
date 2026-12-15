@@ -96,7 +96,7 @@ static void check_rows(const A& a, size_t rows, const char* name) {
   if (a.shape(0) != rows) throw std::invalid_argument(std::string("bundle_adjust: wrong length of ") + name);
 }
 
-static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<double, nb::shape<-1, 3>> t,
+static topolux::BaProblem make_problem(CArray<double, nb::shape<-1, 3, 3>> R, CArray<double, nb::shape<-1, 3>> t,
                                  CArray<double, nb::shape<-1, 12>> intr, CArray<const int32_t, nb::ndim<1>> pose_cam,
                                  CArray<const uint8_t, nb::shape<-1, 6>> pose_free,
                                  CArray<const uint8_t, nb::shape<-1, 9>> intr_free, CArray<double, nb::shape<-1, 3>> X,
@@ -107,9 +107,7 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
                                  CArray<const double, nb::shape<-1, 3>> center_sigma,
                                  CArray<const double, nb::shape<-1, 3>> lever_arm,
                                  CArray<const double, nb::shape<-1, 3>> point_prior,
-                                 CArray<const double, nb::shape<-1, 3>> point_sigma, int max_iterations, double huber,
-                                 double function_tolerance, double parameter_tolerance, int dense_max_dim,
-                                 int pcg_max_iterations, double pcg_tolerance) {
+                                 CArray<const double, nb::shape<-1, 3>> point_sigma) {
   topolux::BaProblem p;
   p.n_poses = (int64_t)R.shape(0);
   p.n_cams = (int64_t)intr.shape(0);
@@ -154,6 +152,26 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
   p.lever_arm = lever_arm.data();
   p.point_prior = point_prior.data();
   p.point_sigma = point_sigma.data();
+  return p;
+}
+
+static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<double, nb::shape<-1, 3>> t,
+                                 CArray<double, nb::shape<-1, 12>> intr, CArray<const int32_t, nb::ndim<1>> pose_cam,
+                                 CArray<const uint8_t, nb::shape<-1, 6>> pose_free,
+                                 CArray<const uint8_t, nb::shape<-1, 9>> intr_free, CArray<double, nb::shape<-1, 3>> X,
+                                 CArray<const uint8_t, nb::ndim<1>> point_free,
+                                 CArray<const int32_t, nb::ndim<1>> obs_pose, CArray<const int32_t, nb::ndim<1>> obs_point,
+                                 CArray<const double, nb::shape<-1, 2>> obs_uv, CArray<const double, nb::ndim<1>> obs_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> center_prior,
+                                 CArray<const double, nb::shape<-1, 3>> center_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> lever_arm,
+                                 CArray<const double, nb::shape<-1, 3>> point_prior,
+                                 CArray<const double, nb::shape<-1, 3>> point_sigma, int max_iterations, double huber,
+                                 double function_tolerance, double parameter_tolerance, int dense_max_dim,
+                                 int pcg_max_iterations, double pcg_tolerance) {
+  topolux::BaProblem p = make_problem(R, t, intr, pose_cam, pose_free, intr_free, X, point_free, obs_pose, obs_point,
+                                      obs_uv, obs_sigma, center_prior, center_sigma, lever_arm, point_prior,
+                                      point_sigma);
   topolux::BaOptions o;
   o.max_iterations = max_iterations;
   o.huber = huber;
@@ -195,6 +213,53 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
   }
   d["trace"] = trace;
   d["reprojection_errors"] = nb::ndarray<nb::numpy, double, nb::ndim<1>>(err, 1, shape, owner);
+  return d;
+}
+
+static nb::dict py_bundle_covariance(CArray<double, nb::shape<-1, 3, 3>> R, CArray<double, nb::shape<-1, 3>> t,
+                                 CArray<double, nb::shape<-1, 12>> intr, CArray<const int32_t, nb::ndim<1>> pose_cam,
+                                 CArray<const uint8_t, nb::shape<-1, 6>> pose_free,
+                                 CArray<const uint8_t, nb::shape<-1, 9>> intr_free, CArray<double, nb::shape<-1, 3>> X,
+                                 CArray<const uint8_t, nb::ndim<1>> point_free,
+                                 CArray<const int32_t, nb::ndim<1>> obs_pose, CArray<const int32_t, nb::ndim<1>> obs_point,
+                                 CArray<const double, nb::shape<-1, 2>> obs_uv, CArray<const double, nb::ndim<1>> obs_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> center_prior,
+                                 CArray<const double, nb::shape<-1, 3>> center_sigma,
+                                 CArray<const double, nb::shape<-1, 3>> lever_arm,
+                                 CArray<const double, nb::shape<-1, 3>> point_prior,
+                                 CArray<const double, nb::shape<-1, 3>> point_sigma, CArray<const int64_t, nb::ndim<1>> cols, double huber,
+                                     int dense_max_dim, int pcg_max_iterations, double pcg_tolerance) {
+  topolux::BaProblem p = make_problem(R, t, intr, pose_cam, pose_free, intr_free, X, point_free, obs_pose, obs_point,
+                                      obs_uv, obs_sigma, center_prior, center_sigma, lever_arm, point_prior,
+                                      point_sigma);
+  topolux::BaOptions o;
+  o.huber = huber;
+  o.dense_max_dim = dense_max_dim;
+  o.pcg_max_iterations = pcg_max_iterations;
+  o.pcg_tolerance = pcg_tolerance;
+  std::vector<int64_t> c(cols.data(), cols.data() + cols.shape(0));
+  topolux::BaCovariance r;
+  {
+    nb::gil_scoped_release release;
+    r = topolux::bundle_covariance(p, o, c);
+  }
+  const size_t n = r.free.size(), k = c.size();
+  double* cv = new double[k * n > 0 ? k * n : 1];
+  std::copy(r.columns.begin(), r.columns.end(), cv);
+  nb::capsule own_c(cv, [](void* q) noexcept { delete[] static_cast<double*>(q); });
+  uint8_t* fr = new uint8_t[n > 0 ? n : 1];
+  std::copy(r.free.begin(), r.free.end(), fr);
+  nb::capsule own_f(fr, [](void* q) noexcept { delete[] static_cast<uint8_t*>(q); });
+  size_t shape_c[2] = {k, n};
+  size_t shape_f[1] = {n};
+  nb::dict d;
+  d["columns"] = nb::ndarray<nb::numpy, double, nb::ndim<2>>(cv, 2, shape_c, own_c);
+  d["free"] = nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>>(fr, 1, shape_f, own_f);
+  d["cost"] = r.cost;
+  d["valid_obs"] = r.valid_obs;
+  d["linear_iterations"] = r.linear_iterations;
+  d["solver"] = r.solver;
+  d["ok"] = r.ok;
   return d;
 }
 
@@ -396,6 +461,10 @@ NB_MODULE(_core, m) {
         "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
         "function_tolerance"_a = 1e-7, "parameter_tolerance"_a = 1e-9, "dense_max_dim"_a = 1500,
         "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6);
+  m.def("bundle_covariance", &py_bundle_covariance, "R"_a, "t"_a, "intr"_a, "pose_cam"_a, "pose_free"_a,
+        "intr_free"_a, "X"_a, "point_free"_a, "obs_pose"_a, "obs_point"_a, "obs_uv"_a, "obs_sigma"_a,
+        "center_prior"_a, "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "cols"_a,
+        "huber"_a = 2.0, "dense_max_dim"_a = 1500, "pcg_max_iterations"_a = 1000, "pcg_tolerance"_a = 1e-10);
   m.def("ortho_accumulate", &ortho_accumulate_impl<uint8_t>, "dsm"_a, "x_left"_a, "y_top"_a, "res"_a, "brown"_a, "R"_a, "t"_a,
         "image"_a, "best"_a, "wsum"_a, "acc"_a, "edge_margin"_a = 0.02, "blend"_a = 0.05, "visibility"_a = true,
         "buffer_scale"_a = 1.0, "occlusion_tol"_a = 1.0);

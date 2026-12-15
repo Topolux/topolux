@@ -19,7 +19,7 @@ def settings_from_config(cfg) -> AdjustSettings:
     pos = cfg.positions
     return AdjustSettings(tuple(a.refine_intrinsics), a.use_positions, a.observation_sigma_px, a.gcp_sigma_px,
                           a.outlier_px, a.position_outlier_sigma, a.rounds, opts, tuple(pos.lever_arm),
-                          pos.estimate_lever_arm, pos.estimate_time_offset, pos.time_offset_s)
+                          pos.estimate_lever_arm, pos.estimate_time_offset, pos.time_offset_s, a.precision)
 
 
 @STAGES.register("adjust")
@@ -31,7 +31,7 @@ class AdjustStage(BaseStage):
     """
 
     name = "adjust"
-    version = "2"
+    version = "3"
     requires = ("georef", "accuracy")
     optional_requires = ("control", "targets")
     provides = ("oriented", "accuracy_final")

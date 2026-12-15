@@ -143,6 +143,7 @@ are weighted by their sigmas; check points are never used.
 | `rounds` | 2 | Adjustment rounds with outlier removal. |
 | `max_iterations` | 50 | Levenberg-Marquardt iterations per round. |
 | `dense_max_dim` | 1500 | Up to this many camera parameters use dense Cholesky, more use PCG. |
+| `precision` | `true` | Standard deviations and correlations of the camera calibration and of the camera positions, from the inverse normal matrix. All cameras in blocks solved densely, 24 sampled cameras in larger ones. |
 
 ## `[dense]`
 
@@ -260,6 +261,10 @@ Photo check before processing; see [photo check](check.md). It only warns.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | |
+| `pdf` | `true` | Also write `report/report.pdf` with the same content. |
+| `overlap_cell_m` | 0.0 | Cell size of the overlap map in metres; 0 picks about 200 cells across the area, never finer than the DSM. |
+
+See [quality report](report.md) for what the report holds.
 
 ## `[compute]`
 

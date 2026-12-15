@@ -193,6 +193,12 @@ def test_report_page(qapp, tmp_path):
     (tmp_path / "report" / "report.json").write_text(json.dumps(rep))
     page = ReportPage()
     page.set_results({"dsm": tmp_path / "dsm.tif", "report": tmp_path / "report" / "report.html"}, tmp_path)
+    assert page.pdf_btn.isHidden()
+    (tmp_path / "report" / "report.pdf").write_bytes(b"%PDF-1.4\n")
+    page.set_results({"dsm": tmp_path / "dsm.tif", "report": tmp_path / "report" / "report.html"}, tmp_path)
+    assert not page.pdf_btn.isHidden() and page.pdf_path.name == "report.pdf"
+    names = [page.outputs.item(i).toolTip() for i in range(page.outputs.count())]
+    assert any(n.endswith("report.pdf") for n in names)
     assert page.cards["aligned"].value.text() == "9 / 10"
     assert "1 photos could not be aligned" in page.cards["aligned"].detail.text()
     assert page.cp_table.rowCount() == 2

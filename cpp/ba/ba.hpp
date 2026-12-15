@@ -76,6 +76,24 @@ struct BaSummary {
 
 BaSummary bundle_adjust(BaProblem& p, const BaOptions& opt);
 
+// Columns of the inverse of the reduced camera system (Gauss-Newton normal
+// matrix with the points eliminated, no damping) at the current parameters.
+// Scaled by the variance factor they are the covariance of the pose and
+// intrinsic parameters. ``cols`` are indices into the reduced vector
+// (6 per pose, then 9 per camera). Dimensions that are fixed or unobserved
+// have free = 0 and carry no meaning.
+struct BaCovariance {
+  std::vector<double> columns;  // cols.size() * reduced_dim, one column after another
+  std::vector<uint8_t> free;    // reduced_dim
+  double cost = 0;              // robust cost at the current parameters
+  int64_t valid_obs = 0;        // observations in front of the camera
+  int64_t linear_iterations = 0;
+  std::string solver;
+  bool ok = true;
+};
+
+BaCovariance bundle_covariance(BaProblem& p, const BaOptions& opt, const std::vector<int64_t>& cols);
+
 // Reprojection errors (pixels, unweighted) at the current parameters; NaN
 // for observations behind the camera.
 void reprojection_errors(const BaProblem& p, double* out);
