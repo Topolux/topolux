@@ -24,14 +24,14 @@ class SfmStage(BaseStage):
     config_sections = ("sfm",)
 
     def input_signature(self, cfg):
-        sig = []
-        if cfg.sfm.from_model is not None:
-            d = cfg.resolve(cfg.sfm.from_model)
-            sig.append(file_signature(d / "reconstruction.json", d / "arrays.npz"))
+        masks = None
         if cfg.project.masks is not None:
             root = cfg.resolve(cfg.project.masks)
-            sig.append([str(root), file_signature(*sorted(root.rglob("*.png"))) if root.is_dir() else None])
-        return sig or None
+            masks = [str(root), file_signature(*sorted(root.rglob("*.png"))) if root.is_dir() else None]
+        if cfg.sfm.from_model is None:
+            return masks  # as before the setting existed, so earlier alignments stay up to date
+        d = cfg.resolve(cfg.sfm.from_model)
+        return [file_signature(d / "reconstruction.json", d / "arrays.npz"), masks]
 
     def check(self, cfg) -> list[str]:
         if cfg.sfm.from_model is None:
