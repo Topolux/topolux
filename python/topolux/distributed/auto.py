@@ -7,17 +7,17 @@ memory budget (``[compute] max_memory_gb``, 75 % of the RAM by default),
 the run splits the block into overlapping submodels that each fit, runs
 them one after another and merges their products.
 
-When the alignment of the whole block fits in the budget (the dense cloud is
-what usually needs the memory), the whole block is aligned, georeferenced and
-adjusted first, in one piece and on all control and check points together
-(``orient``); the submodels take their orientation from it and start at the
-dense cloud. After the merge, one quality report of the project is written
-in the usual place (``report``). A block too large even for one alignment is
-aligned and georeferenced part by part, each part on the control points in
-its photos, and every part keeps its own report.
+The whole block is aligned, georeferenced and adjusted first, as one block and
+on all control and check points together (``orient``); the submodels take
+their orientation from it and start at the dense cloud. The dense cloud is
+what usually needs the memory; when even the alignment of the whole block
+does not fit, the SfM step aligns it in overlapping parts and joins them into
+one model before the georeferencing (:mod:`topolux.sfm.parts`), so the
+adjustment and the accuracy still cover the whole block. After the merge, one
+quality report of the project is written in the usual place (``report``).
 
 The progress shows the steps ``orient``, ``split``, ``submodels``, ``merge``
-and ``report`` (the first and the last only when the whole block is oriented).
+and ``report``.
 
 A block that fits runs as before, in one piece: splitting never replaces a
 block that could be processed whole.
@@ -52,8 +52,10 @@ class PartPlan:
     budget: int  # bytes
     per_part: int  # photos per submodel; 0 = run in one piece
     reason: str
-    alignment: int = 0  # bytes, alignment and adjustment of the whole block
-    orient_whole: bool = False  # the whole block is aligned and adjusted in one piece before the split
+    alignment: int = 0  # bytes, alignment of the whole block at once
+    # the whole block is aligned (at once, or in parts joined into one model) and adjusted as one block
+    # before the split; always so since the alignment itself is done in parts when it does not fit
+    orient_whole: bool = False
 
     def to_dict(self) -> dict:
         gb = memory.GB
@@ -81,12 +83,12 @@ def _image_size(paths) -> tuple[int, int]:
 
 
 def plan(cfg) -> PartPlan:
-    """Decide whether the project runs in one piece or in parts, how many photos go in each part, and
-    whether the whole block is oriented in one piece first."""
+    """Decide whether the project runs in one piece or in parts and how many photos go in each part."""
     out = _plan(cfg)
     if out.per_part:
-        out.alignment = memory.alignment_peak(out.images, out.width, out.height, cfg.sfm.max_num_features)
-        out.orient_whole = out.alignment <= out.budget
+        out.alignment = memory.alignment_peak(out.images, out.width, out.height, cfg.sfm.max_num_features,
+                                              cfg.sfm.max_image_size)
+        out.orient_whole = True
     return out
 
 
@@ -152,7 +154,7 @@ def _emit(sink, kind: str, stage: str | None = None, fraction: float | None = No
 
 
 def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force=()):
-    """Orient the whole block when it fits, split, run every submodel, merge and write the project report;
+    """Orient the whole block, split, run every submodel, merge and write the project report;
     returns a :class:`~topolux.core.pipeline.Context` whose artifacts are the merged products."""
     import time
 
@@ -168,7 +170,7 @@ def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force
     _emit(on_event, "run_start", None, 0.0, "", stages=list(steps), parts=part_plan.to_dict())
     timings: dict[str, float] = {}
     step = None
-    whole = None  # context of the whole block, oriented in one piece
+    whole = None  # context of the whole block, oriented as one block
     report = None
 
     def span(name: str) -> tuple[float, float]:
@@ -185,22 +187,22 @@ def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force
               seconds=timings[name], **data)
 
     try:
-        oriented = None
-        if part_plan.orient_whole:
-            step = "orient"
-            t0 = begin(step)
+        step = "orient"
+        t0 = begin(step)
+        per = cfg.sfm.images_per_part
+        if (per and part_plan.images > per) or (not per and part_plan.alignment > part_plan.budget):
+            log.info("the whole block of %d photos is aligned in overlapping parts joined into one model "
+                     "(at once it would need about %.1f GB, %.1f GB allowed), then georeferenced and adjusted "
+                     "as one block; the parts start at the dense cloud", part_plan.images,
+                     part_plan.alignment / memory.GB, part_plan.budget / memory.GB)
+        else:
             log.info("the whole block of %d photos is aligned, georeferenced and adjusted in one piece "
                      "(about %.1f GB); the parts start at the dense cloud",
                      part_plan.images, part_plan.alignment / memory.GB)
-            whole = project.pipeline.run(until="adjust", force=force, on_event=_Relay(on_event, step, *span(step)),
-                                         cancel=cancel)
-            oriented = whole.artifacts.get("oriented")
-            finish(step, t0)
-        else:
-            log.warning("the alignment of the whole block needs about %.1f GB, more than the %.1f GB allowed: "
-                        "every part is aligned and georeferenced on its own, on the control points in its "
-                        "photos, and keeps its own report", part_plan.alignment / memory.GB,
-                        part_plan.budget / memory.GB)
+        whole = project.pipeline.run(until="adjust", force=force, on_event=_Relay(on_event, step, *span(step)),
+                                     cancel=cancel)
+        oriented = whole.artifacts.get("oriented")
+        finish(step, t0)
 
         step = "split"
         t0 = begin(step)
@@ -231,12 +233,11 @@ def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force
         metrics = merge(split_dir, threads=max(1, cfg.compute.threads or 4), config=cfg)
         finish(step, t0)
 
-        if whole is not None:
-            step = "report"
-            t0 = begin(step)
-            if cfg.report.enabled:
-                report = _project_report(whole, metrics, part_plan, len(dirs))
-            finish(step, t0)
+        step = "report"
+        t0 = begin(step)
+        if cfg.report.enabled:
+            report = _project_report(whole, metrics, part_plan, len(dirs))
+        finish(step, t0)
     except Cancelled as exc:
         _emit(on_event, "cancelled", step, None, "run cancelled")
         exc.stage = step  # type: ignore[attr-defined]
@@ -245,9 +246,8 @@ def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force
         _emit(on_event, "stage_error", step, None, str(exc), error=type(exc).__name__)
         raise
     merged = split_dir.parent / "merged"
-    if whole is not None:
-        ctx.artifacts.update(whole.artifacts)
-        ctx.metrics.update(whole.metrics)
+    ctx.artifacts.update(whole.artifacts)
+    ctx.metrics.update(whole.metrics)
     ctx.artifacts.update(_merged_artifacts(metrics))
     if report is not None:
         ctx.artifacts["report"] = report

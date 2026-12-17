@@ -265,6 +265,11 @@ class SfmSection(_Section):
     single_camera: bool = False  # force one camera for all images
     max_image_size: int = 3200
     max_num_features: int = 8192
+    # photos aligned at once when the alignment of the whole block needs more memory than
+    # [compute] max_memory_gb allows: the block is aligned in overlapping parts that are joined into
+    # one model by the photos they share, and georeferenced and adjusted as one block; 0 = from the
+    # memory ([compute] split = "off" always aligns the whole block at once)
+    images_per_part: int = 0
     # "auto": spatial for images with positions, exhaustive for small sets, image retrieval for large
     # ones, sequential within video folders; "retrieval": each image with its most similar images
     pairing: Literal["auto", "spatial", "exhaustive", "sequential", "retrieval"] = "spatial"
@@ -275,6 +280,13 @@ class SfmSection(_Section):
     loop_closure: bool = True  # sequential: also match frames that look alike (revisits)
     use_gpu: Literal["auto", "yes", "no"] = "auto"
     extra_args: dict[str, dict[str, Any]] = Field(default_factory=dict)  # per COLMAP command
+
+    @field_validator("images_per_part")
+    @classmethod
+    def _part_size(cls, v: int) -> int:
+        if v < 0 or 0 < v < 3:
+            raise ValueError("images_per_part must be 0 (from the memory) or at least 3")
+        return v
 
 
 class GeorefSection(_Section):
@@ -672,7 +684,7 @@ class Config(_Section):
 QUIET_DEFAULTS: dict[str, dict[str, Any]] = {
     "project": {"extra_images": [], "skip_copies": True},
     "control": {"pause": "auto", "columns": None},
-    "sfm": {"from_model": None, "oriented": False},
+    "sfm": {"from_model": None, "oriented": False, "images_per_part": 0},
     "dsm": {"area": "photos"},
 }
 

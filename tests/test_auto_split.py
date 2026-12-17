@@ -159,30 +159,42 @@ def test_run_in_parts(survey, caplog):
     assert json.loads((project.config.workdir / "manifest.json").read_text())["stages"]["sfm"] == whole_sfm
 
 
-def test_parts_georeference_themselves_when_the_whole_block_does_not_fit(survey, monkeypatch, caplog):
-    """A block too large for one alignment: every part is oriented on its own, with its own report."""
+def test_whole_block_adjusted_once_when_its_alignment_does_not_fit(survey, caplog):
+    """A block too large even for one alignment: aligned in parts joined into one model, then georeferenced
+    and adjusted as one block on all control and check points, with one project report."""
+    import json
     import logging
 
     import topolux
+    from test_parts_alignment import use_parts_engine
     from topolux.core.config import load_config
 
     root, scene = survey
     _in_parts(root)
-    monkeypatch.setattr(memory, "alignment_peak", lambda *a, **k: 10**15)
+    use_parts_engine(root, images_per_part=8)
     project = topolux.Project(root)
     events = []
     with caplog.at_level(logging.INFO, logger="topolux"):
-        project.run(on_event=events.append)
-    assert events[0].data["stages"] == ["split", "submodels", "merge"]
-    assert not events[0].data["parts"]["orient_whole"]
-    assert "every part is aligned and georeferenced on its own" in caplog.text
-    assert not (project.config.workdir / "report").exists()
-    assert "report" not in project.outputs()
-    for d in sorted((project.config.workdir / "submodels").glob("sm_*")):
+        ctx = project.run(on_event=events.append)
+    steps = ["orient", "split", "submodels", "merge", "report"]
+    assert events[0].data["stages"] == steps and events[0].data["parts"]["orient_whole"]
+    assert "aligned in overlapping parts joined into one model" in caplog.text
+    sfm = ctx.metrics["sfm"]
+    assert sfm["parts"] > 1 and sfm["parts_joined"] == sfm["parts"] and sfm["registered"] == len(scene.names)
+    work = project.config.workdir
+    joined = json.loads((work / "sfm" / "work" / "parts.json").read_text())["parts"]
+    assert all(p["joined"] for p in joined) and all(p["shared_photos"] >= 3 for p in joined[1:])
+    # every control and check point in one adjustment, and in the one report of the project
+    acc = json.loads((work / "adjust" / "accuracy.json").read_text())
+    assert [r["name"] for r in acc["gcp_residuals"]] == ["G1", "G2", "G3", "G4"]
+    assert [r["name"] for r in acc["cp_residuals"]] == ["C1", "C2"]
+    assert acc["gcp_stats"]["rmse_xyz"] < 0.01 and acc["cp_stats"]["rmse_xyz"] < 0.01
+    data = json.loads((work / "report" / "report.json").read_text())
+    assert data["georef"]["cp_residuals"] == acc["cp_residuals"]
+    for d in sorted((work / "submodels").glob("sm_*")):
         cfg = load_config(d / "topolux.toml")
-        assert not cfg.sfm.oriented and cfg.control.file is not None
-        assert (d / "out" / "report" / "report.html").exists()
-    assert [s["stage"] for s in project.status()] == ["split", "submodels", "merge"]
+        assert cfg.sfm.oriented and cfg.control.file is None
+        assert not (d / "out" / "report").exists()
 
 
 def test_run_in_parts_can_be_cancelled(survey):
@@ -222,7 +234,7 @@ def test_marking_pause_then_parts_reuse_the_alignment(survey, caplog):
     with caplog.at_level(logging.INFO, logger="topolux"):
         ctx = topolux.Project(root).run()
     assert "paused" in ctx.metrics
-    assert "aligned in one piece so the control points can be marked" in caplog.text
+    assert "aligned as one model so the control points can be marked" in caplog.text
     assert "run in parts of about 6 photos" in caplog.text
     assert (root / "out" / "sfm" / "model").exists() and not (root / "out" / "submodels").exists()
     toml.write_text(text + "images_per_submodel = 6\n")  # the points are marked now
