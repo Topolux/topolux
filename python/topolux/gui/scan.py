@@ -283,12 +283,14 @@ def _candidates(lat: float, lon: float) -> list[str]:
     return seen
 
 
-def guess_control_crs(points, gps: list[tuple[float, float]], max_distance: float = 300.0) -> str | None:
+def guess_control_crs(points, gps: list[tuple[float, float]], max_distance: float = 300.0,
+                      prefer: list[str] | tuple = ()) -> str | None:
     """The coordinate system of control points ``points`` (N x 3, or x/y pairs), found by checking
     which system puts them under the photos; ``None`` when no common system fits.
 
     Projected systems are tried by transforming the photo positions and taking the median
-    distance from each point to its nearest photo.
+    distance from each point to its nearest photo. A system in ``prefer`` (for example one
+    named in the file name) is taken when it fits, even where a related system fits as well.
     """
     import numpy as np
 
@@ -298,6 +300,9 @@ def guess_control_crs(points, gps: list[tuple[float, float]], max_distance: floa
     pts = pts.reshape(len(pts), -1)[:, :2]
     g = np.asarray(gps, float)
     lat0, lon0 = float(g[:, 0].mean()), float(g[:, 1].mean())
+    geo = [c for c in prefer if _is_geographic(c)]
+    if np.all(np.abs(pts[:, 0]) <= 90) and np.all(np.abs(pts[:, 1]) <= 180) and geo:
+        return geo[0]
     if np.all(np.abs(pts[:, 0]) <= 90) and np.all(np.abs(pts[:, 1]) <= 180):
         d = np.hypot((pts[:, 0] - lat0) * 111_320, (pts[:, 1] - lon0) * 111_320 * math.cos(math.radians(lat0)))
         if np.median(d) < 5 * max_distance:
@@ -310,6 +315,14 @@ def guess_control_crs(points, gps: list[tuple[float, float]], max_distance: floa
         return None
     llh = np.column_stack([g, np.zeros(len(g))])
     best, best_d = None, max_distance
+    for code in [c for c in prefer if _is_geographic(c) is False]:
+        try:
+            xy = transform(llh, "EPSG:4979", code)[:, :2]
+        except Exception:  # noqa: BLE001 - pyproj missing or an unknown code
+            continue
+        d = np.sqrt(((pts[:, None, :] - xy[None, :, :]) ** 2).sum(-1)).min(1)
+        if float(np.median(d)) < max_distance:
+            return code
     for code in _candidates(lat0, lon0):
         try:
             xy = transform(llh, "EPSG:4979", code)[:, :2]
@@ -324,12 +337,22 @@ def guess_control_crs(points, gps: list[tuple[float, float]], max_distance: floa
 
 def control_crs(points_file: Path, gps: list[tuple[float, float]], columns=None) -> str | None:
     try:
-        from topolux.io.control import read_points_csv
+        from topolux.io.control import crs_from_name, read_points_csv
 
         pts = read_points_csv(points_file, columns)
     except Exception:  # noqa: BLE001
         return None
-    return guess_control_crs([p.xyz for p in pts.values()], gps)
+    named = crs_from_name(points_file)
+    return guess_control_crs([p.xyz for p in pts.values()], gps, prefer=[named] if named else ())
+
+
+def _is_geographic(code: str) -> bool | None:
+    try:
+        from pyproj import CRS
+
+        return bool(CRS.from_user_input(code).is_geographic)
+    except Exception:  # noqa: BLE001 - pyproj missing or an unknown code
+        return None
 
 
 def crs_name(code: str | None) -> str | None:

@@ -119,8 +119,9 @@ points are measured in the photos.
    `Label`, `Easting`, `Northing`, `Elevation`); when Topolux cannot tell
    them apart, it shows the first rows of the file and asks which column
    holds the name and each coordinate (**Choose columns…**). Topolux
-   guesses the coordinate system of the file from the photo positions and
-   asks you to confirm it. **New control point…**
+   guesses the coordinate system of the file from the photo positions, or
+   takes the EPSG code in the file name (`points_EPSG32635.csv`) when the
+   points fit it, and asks you to confirm it. **New control point…**
    types in one point by hand instead: name, role, X, Y, Z and the accuracy
    of each coordinate (0.02, 0.02 and 0.03 m unless you change them).
 2. Pick a point in the table. The photo list shows the photos it is marked
@@ -148,6 +149,16 @@ points are measured in the photos.
    in red with a warning, and the point's photo count in the table turns
    red. With two marks that disagree, the one inside the circle of the
    prediction is usually the right one; a third mark settles it.
+   Once four or more points are marked, each point is also checked against
+   the others: a point whose marks sit on another target, or under another
+   point's name, is shown in red in the table with how far the others place
+   it, and the line under the table names it. The errors in the table come
+   from a fit to all marked control points, so one such point spreads its
+   error over every point (often growing across the block); fix its marks or
+   set it to **Check** before reading the errors. The same line says how far
+   the model's ground lies above or below the surveyed heights before any
+   mark (photo heights above sea level or from a barometer give such an
+   offset); the predicted places already allow for it.
 5. Set the **Role** of each point: **Control** points fix the model,
    **Check** points are left out of the adjustment and measure its accuracy.
 6. **New tie point** adds a manual tie point (MTP1, MTP2, ...): a point

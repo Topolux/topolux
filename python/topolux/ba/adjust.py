@@ -22,6 +22,7 @@ from topolux.core.events import report_progress
 from topolux.core.model import Camera, ControlSet, Observations, Pose, Reconstruction
 from topolux.georef import crs as crsmod
 from topolux.georef.accuracy import residual_stats, summary
+from topolux.georef.solve import check_control, log_control_check
 from topolux.georef.triangulate import triangulate_control
 
 log = logging.getLogger(__name__)
@@ -763,8 +764,16 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
                              **dict(zip("xyz", map(float, ctrl[name] + off)))})
         rep["gcp_residuals"] = gcp_rows
         rep["gcp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in gcp_rows]))
+        rays = triangulate_control(out, control)
+        free = [n for n in lay.gcp_names if n in rays]
+        if len(free) >= 4:
+            # the adjustment pulls every GCP onto its coordinates; the marks alone show which one disagrees
+            rep["gcp_check"] = check_control(free, np.array([rays[n][0] for n in free]),
+                                             np.array([ctrl[n] for n in free]),
+                                             np.array([control.points[n].sigma for n in free]))
+            log_control_check(rep["gcp_check"])
         cp_rows = []
-        for name, (Xc, ec, nv) in triangulate_control(out, control).items():
+        for name, (Xc, ec, nv) in rays.items():
             if control.points[name].role != "cp":
                 continue
             d = Xc - ctrl[name]

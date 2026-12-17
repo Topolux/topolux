@@ -494,6 +494,7 @@ class ControlPage(QWidget):
         self._filling = False
         self._image_cache: tuple[str, QImage] | None = None
         self._checks = None
+        self._check: dict = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 18)
         lay.setSpacing(12)
@@ -745,8 +746,11 @@ class ControlPage(QWidget):
         t = self.table
         keep = self.point
         t.setRowCount(0)
+        self._check = {}
         if s is not None:
             res = self._residuals()
+            chk = self._check = s.check_points() if s.recon is not None else {}
+            suspects = set(chk.get("suspects") or ())
             names = sorted(s.points, key=lambda n: (ROLE_ORDER.get(s.points[n].role, 3), n))
             t.setRowCount(len(names))
             c = theme.colors()
@@ -762,6 +766,10 @@ class ControlPage(QWidget):
                     f = it.font()
                     f.setItalic(True)
                     it.setFont(f)
+                if n in suspects:
+                    it.setIcon(icons.icon("alert", c.danger, 16))
+                    it.setForeground(QColor(c.danger))
+                    it.setToolTip(self._suspect_text(n))
                 t.setItem(i, C_NAME, it)
                 for j, v in zip((C_X, C_Y, C_Z), p.xyz):
                     xi = QTableWidgetItem(f"{v:.3f}" if p.surveyed else "–")
@@ -803,7 +811,10 @@ class ControlPage(QWidget):
                     v = QTableWidgetItem(_m(r[key]) if r else "–")
                     v.setFlags(v.flags() & ~Qt.ItemIsEditable)
                     v.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                    if r:
+                    if n in suspects:
+                        v.setForeground(QColor(c.danger))
+                        v.setToolTip(self._suspect_text(n))
+                    elif r:
                         v.setToolTip(tr("After the last run"))
                     t.setItem(i, j, v)
             t.resizeRowsToContents()
@@ -835,9 +846,28 @@ class ControlPage(QWidget):
             if st.get("n"):
                 parts.append(tr("{t}: RMSE XY {xy}, Z {z} ({n} points)", t=title, xy=_m(st["rmse_xy"]),
                                 z=_m(st["rmse_z"]), n=st["n"]))
-        self.rmse.setText(tr("Last run") + " · " + "  ·  ".join(parts) if parts else
-                          tr("The errors show here after processing."))
+        text = (tr("Last run") + " · " + "  ·  ".join(parts) if parts else
+                tr("The errors show here after processing."))
+        chk = getattr(self, "_check", None) or {}
+        off = s.height_offset() if s.recon is not None and s.recon.frame.is_georeferenced else None
+        if off is not None and abs(off[0]) >= 1.0 and off[2] >= 2:
+            text += "\n" + (tr("Before any mark, the model's ground is {d} higher than the surveyed heights; the "
+                                "predicted places allow for this.", d=_m(off[0])) if off[0] > 0 else
+                             tr("Before any mark, the model's ground is {d} lower than the surveyed heights; the "
+                                "predicted places allow for this.", d=_m(-off[0])))
+        if chk.get("suspects"):
+            text += "\n" + tr("Some points do not fit the others: {p}. Until their marks are right, the errors "
+                               "above are spread over all points.", p=", ".join(chk["suspects"]))
+        elif chk.get("agree") is False:
+            text += "\n" + tr("The marked points do not agree with each other. Check that each point is marked on "
+                               "its own target, in every photo.")
+        self.rmse.setText(text)
         self.export_btn.setEnabled(bool(parts))
+
+    def _suspect_text(self, name: str) -> str:
+        e = ((getattr(self, "_check", None) or {}).get("errors") or {}).get(name)
+        return tr("This point does not fit the other marked points: they place it {d} away. Its marks may be on "
+                  "another target or under another point's name.", d=_m(e) if e is not None else "?")
 
     def select_point(self, name: str):
         for i in range(self.table.rowCount()):

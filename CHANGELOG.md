@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.23.2
+
+Control points that do not fit and a clearer georeferencing log.
+
+- **Points that do not fit:** with four or more control points marked in
+  two or more photos, every three points are fitted on their own and the
+  largest set that agrees is kept; each point is then checked against the
+  others. A point marked on another target, or under another point's name,
+  is named: in red in the control points table with how far the others
+  place it, in the line under the table, in the log, and as `gcp_check` in
+  the georeferencing and adjustment reports. Without such a check, a
+  7-parameter fit spreads the error of one wrong point over all points.
+- **Predictions:** the transform that places the surveyed points in the
+  model after three or more marked points leaves out a point that does not
+  fit the others.
+- **Height offset before marking:** the line under the table says how far
+  the model's ground lies above or below the surveyed heights when the model
+  is placed with the photo GPS alone. The georeferencing report holds the
+  value at each control point (`control_ground`): one value for all points
+  is a height offset of the photo positions, values that change across the
+  block a tilt or a bend.
+- **Georeferencing log:** what placed the model (photo positions, control
+  points or both), the number of photo positions used, their RMS and largest
+  error in XY and Z, the scale, the error of each control and check point
+  with its photo count and pixel error, and the ground height offset. The
+  control step logs the number of points by role and the marks; a run with
+  fewer than three marked control points says so.
+- **Coordinate system from the file name:** an EPSG code in the name of the
+  control points file (`EPSG4326`, `epsg_32635`, `EPSG:5254`) is offered
+  first when the points fit it, and the log warns when the file is read in
+  another system.
+
 ## 1.23.1
 
 Control point files, runs that stop late and marking the control points.

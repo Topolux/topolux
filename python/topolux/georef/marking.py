@@ -41,6 +41,31 @@ GPS_SIGMA = 5.0  # m, horizontal accuracy of photo positions when the model stor
 MIN_RADIUS_PX = 6.0  # smallest expected area drawn around a prediction
 
 
+def ground_height(P: np.ndarray, xy) -> float | None:
+    """Height of the ground at ``xy`` from points ``P`` (N x 3) around it, or ``None`` with too few.
+
+    A plane through the nearest points, fitted again without those above it
+    (cars, plants, walls); the search grows from 1 to 8 m until 12 points are found.
+    """
+    xy = np.asarray(xy, float)
+    d2 = np.sum((P[:, :2] - xy[:2]) ** 2, axis=1)
+    for r in (1.0, 2.0, 4.0, 8.0):
+        near = P[d2 <= r * r]
+        if len(near) >= 12:
+            keep = np.ones(len(near), bool)
+            for _ in range(3):
+                A = np.c_[near[keep, :2] - xy[:2], np.ones(keep.sum())]
+                coef = np.linalg.lstsq(A, near[keep, 2], rcond=None)[0]
+                res = near[:, 2] - (np.c_[near[:, :2] - xy[:2], np.ones(len(near))] @ coef)
+                tol = max(3.0 * 1.4826 * float(np.median(np.abs(res[keep]))), 0.05)
+                new = res < tol
+                if new.sum() < 6 or (new == keep).all():
+                    break
+                keep = new
+            return float(coef[2])
+    return None
+
+
 @dataclass
 class Suggestion:
     image: str
@@ -355,6 +380,28 @@ class MarkingSession:
         X, errs = triangulate(views, uvs)
         return X, errs, names
 
+    def check_points(self) -> dict:
+        """Which of the surveyed points marked in two or more photos agree with each other.
+
+        See :func:`topolux.georef.solve.check_control`; needs four such points.
+        """
+        from topolux.georef.solve import check_control
+
+        names, model, surveyed, sigma = [], [], [], []
+        if self.recon is None:
+            return {"n": 0}
+        for name, p in self.points.items():
+            Y = self._model_xyz(name)
+            t = self.triangulated(name) if Y is not None else None
+            if t is not None:
+                names.append(name)
+                model.append(t[0])
+                surveyed.append(Y)
+                sigma.append(p.sigma)
+        if len(names) < 4:
+            return {"n": len(names)}
+        return check_control(names, np.asarray(model), np.asarray(surveyed), np.asarray(sigma))
+
     def mark_errors(self, point: str) -> dict[str, float]:
         """Reprojection error (px) of each mark of a point that is marked in two or more aligned photos."""
         t = self.triangulated(point)
@@ -467,25 +514,7 @@ class MarkingSession:
     def _ground_height(self, xy: np.ndarray) -> float | None:
         """Height of the ground of the aligned model at ``xy`` (model frame), from its tie points."""
         P = self._ground_points()
-        if P is None:
-            return None
-        d2 = np.sum((P[:, :2] - xy[:2]) ** 2, axis=1)
-        for r in (1.0, 2.0, 4.0, 8.0):
-            near = P[d2 <= r * r]
-            if len(near) >= 12:
-                # a plane through the nearest points, fitted again without those above it (cars, plants, walls)
-                keep = np.ones(len(near), bool)
-                for _ in range(3):
-                    A = np.c_[near[keep, :2] - xy[:2], np.ones(keep.sum())]
-                    coef = np.linalg.lstsq(A, near[keep, 2], rcond=None)[0]
-                    res = near[:, 2] - (np.c_[near[:, :2] - xy[:2], np.ones(len(near))] @ coef)
-                    tol = max(3.0 * 1.4826 * float(np.median(np.abs(res[keep]))), 0.05)
-                    new = res < tol
-                    if new.sum() < 6 or (new == keep).all():
-                        break
-                    keep = new
-                return float(coef[2])
-        return None
+        return None if P is None else ground_height(P, xy)
 
     def _ground_points(self) -> np.ndarray | None:
         if self.recon is None or len(self.recon.points) < 50:
@@ -533,7 +562,7 @@ class MarkingSession:
         a shift. Without marked points the ground of the model gives the height
         offset, and the horizontal accuracy is that of the photo GPS.
         """
-        src, dst = [], []
+        src, dst, names = [], [], []
         for name in self.points:
             if name == point:
                 continue
@@ -542,6 +571,15 @@ class MarkingSession:
             if t is not None:
                 src.append(Y)
                 dst.append(t[0])
+                names.append(name)
+        if len(src) >= 4:
+            # a point marked on the wrong target would pull every prediction off
+            from topolux.georef.solve import check_control
+
+            bad = set(check_control(names, np.asarray(dst), np.asarray(src)).get("suspects") or ())
+            if bad:
+                src = [y for y, n in zip(src, names) if n not in bad]
+                dst = [x for x, n in zip(dst, names) if n not in bad]
         h_sig, v_sig = self.georef_sigma()
         own = self.points[point].sigma if self.points[point].surveyed else (0.0, 0.0, 0.0)
         own_h, own_v = float(np.hypot(own[0], own[1])), float(own[2])
