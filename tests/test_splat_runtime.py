@@ -252,13 +252,13 @@ def test_training_in_the_runtime_python(tmp_path, monkeypatch):
 def test_job_file_round_trip(tmp_path):
     views, init = _views_and_init(2)
     g = {k: getattr(init, k) for k in gsplat_train.GAUSSIAN_KEYS}
-    gsplat_train.write_job(tmp_path / "job.npz", [v.image for v in views], [v.mask for v in views],
-                           [v.K for v in views], [v.viewmat for v in views], g, {"iterations": 7, "device": "cuda"})
+    n = gsplat_train.write_job(tmp_path / "job.npz", iter(views), g, {"iterations": 7, "device": "cuda"})
+    assert n == 2
     images, masks, Ks, vms, init2, opt = gsplat_train.read_job(tmp_path / "job.npz")
     assert len(images) == 2 and opt == {"iterations": 7, "device": "cuda"}
     np.testing.assert_array_equal(images[1], views[1].image)
     np.testing.assert_allclose(init2["shN"], init.shN)
-    assert gsplat_train.explain(RuntimeError("CUDA out of memory. Tried to allocate")) is not None
+    assert gsplat_train.explain(RuntimeError("CUDA out of memory. Tried to allocate")) == gsplat_train.GPU_OUT_OF_MEMORY
     assert gsplat_train.explain(RuntimeError("other")) is None
 
 

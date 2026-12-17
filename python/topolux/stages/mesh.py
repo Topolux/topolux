@@ -46,11 +46,15 @@ def pick_mesh_backend(name: str, recon: Reconstruction, have_cloud: bool, have_d
 @STAGES.register("mesh")
 class MeshStage(BaseStage):
     name = "mesh"
-    version = "3"
+    version = "4"
     requires = ("oriented",)
     optional_requires = ("dsm_grid", "dense_cloud")
     provides = ("mesh", "mesh_ply")
     config_sections = ("mesh",)
+
+    def input_signature(self, cfg):
+        # the texture follows the orthophoto resolution when mesh.texel_size is 0
+        return {"ortho_resolution": cfg.ortho.resolution} if not cfg.mesh.texel_size else None
 
     def enabled(self, cfg) -> bool:
         # the DSM mesh needs the DSM; Poisson meshes the dense cloud alone (close-range projects)
@@ -83,8 +87,9 @@ class MeshStage(BaseStage):
         texture = None
         if m.texture == "views" and mesh.n_faces:
             ctx.progress(0.2, "texturing")
+            texel = m.texel_size or cfg.ortho.resolution or (spec.res if spec is not None else 0.0)
             texture = texture_mesh(mesh, recon, image_root(cfg), m.texture_scale, m.page_size,
-                                   prefetch=min(ctx.threads, 8))
+                                   prefetch=min(ctx.threads, 8), texel_size=texel)
         obj = out / "mesh.obj"
         write_obj(obj, mesh, texture, offset=off)
         comments = [f"crs {recon.frame.crs}", "offset " + " ".join(map(repr, off))]

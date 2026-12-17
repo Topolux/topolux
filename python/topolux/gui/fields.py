@@ -94,6 +94,9 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
           ("tiles3d", "cloud"): "Point cloud as 3D Tiles", ("tiles3d", "cloud_source"): "Point cloud for the tiles",
           ("tiles3d", "faces_per_tile"): "Faces per tile", ("tiles3d", "page_size"): "Tile texture size (px)",
           ("tiles3d", "jpeg_quality"): "Tile texture JPEG quality",
+          ("mesh", "texel_size"): "Texture pixel size (m, 0 = ortho resolution)",
+          ("splat", "image_scale"): "Training image scale (0 = automatic)",
+          ("splat", "max_gaussians"): "Most Gaussians (0 = from the GPU memory)",
           ("sfm", "colmap"): "COLMAP program", ("crs", "target"): "Target CRS", ("ortho", "true_ortho"): "True ortho"}
 
 

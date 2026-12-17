@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.24.2
+
+Gaussian splats sized to the memory, and mesh textures with far fewer pages.
+
+- **Splat training images from the memory budget:** `[splat] image_scale`
+  now defaults to 0 (automatic), a long side of about 1600 pixels. When the
+  training views would not fit in their share of the memory budget, the
+  scale is lowered first (to a long side of 800 pixels at least) and then
+  fewer images, spread evenly over the block, are used. The log says how
+  many images at which size were chosen and why. A scale or image count set
+  by hand is kept, and lowered only when it does not fit.
+- **Views read once, from disk:** the training views are streamed to the
+  trainer one at a time instead of being held twice in memory, so the
+  warning to lower `image_scale` is gone.
+- **Gaussian limit and retry on the GPU:** splitting and cloning stop at
+  `[splat] max_gaussians` (0 = the number that fits in part of the free GPU
+  memory). When the GPU runs out of memory, training starts again with
+  images and a Gaussian limit 30 % smaller, at most twice, and the step
+  fails with a clear message only after that.
+- **Texture resolution from the ground resolution:** the new `[mesh]
+  texel_size` sets the finest ground size of a texture pixel; 0 (default)
+  takes the orthophoto resolution. Parts of the mesh seen from close or
+  oblique photos are scaled down to it, so they no longer fill pages with
+  detail finer than the rest of the model.
+- **Tighter atlas:** a texture chart whose bounding box is mostly empty
+  (long, winding or holed patches) is cut into compact pieces before
+  packing, so the pages hold texture instead of empty box corners. The log
+  and the metrics give the number of pieces and the atlas size in
+  megapixels.
+- **Faster 3D Tiles textures:** a tile's simplified texture scales only the
+  region of each atlas page that its faces use, not the whole page.
+- **Point limit message:** a point cloud thinned to `max_points` is logged
+  as the setting's limit, not as a memory budget cut.
+
 ## 1.24.1
 
 Fewer photos to look through when marking a point before the alignment.

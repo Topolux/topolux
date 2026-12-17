@@ -26,6 +26,20 @@ class TrainError(RuntimeError):
     pass
 
 
+BYTES_PER_GAUSSIAN_FLOAT = 4 * 4  # value, gradient and two optimizer moments, float32
+CAP_SHARE = 0.4  # share of the free GPU memory the Gaussians may take (the rest renders)
+
+
+def gaussian_cap(torch, dev, sh_degree: int) -> int:
+    """How many Gaussians the free GPU memory holds while training (at least 200 000)."""
+    floats = 3 + 4 + 3 + 1 + 3 * (sh_degree + 1) ** 2
+    try:
+        free = torch.cuda.mem_get_info(dev)[0] if dev.type == "cuda" else 8 * 2**30
+    except Exception:  # noqa: BLE001
+        free = 4 * 2**30
+    return max(int(CAP_SHARE * free / (floats * BYTES_PER_GAUSSIAN_FLOAT * 2)), 200_000)
+
+
 def ssim(torch, x, y, window: int = 11, sigma: float = 1.5):
     """Mean structural similarity of two (1, 3, H, W) images in [0, 1]."""
     g = torch.exp(-((torch.arange(window, device=x.device) - window // 2) ** 2) / (2 * sigma * sigma))
@@ -75,9 +89,12 @@ def train(images, masks, Ks, viewmats, init: dict, opt: dict, progress=None) -> 
     sh_interval = int(opt.get("sh_degree_interval", 1000))
     ssim_weight = float(opt.get("ssim_weight", 0.2))
     densify = bool(opt.get("densify", True))
+    max_gaussians = int(opt.get("max_gaussians", 0) or 0)
     seed = int(opt.get("seed", 0))
     s = float(opt.get("scene_scale", 1.0))
     dev = torch.device(device)
+    if max_gaussians <= 0:
+        max_gaussians = gaussian_cap(torch, dev, sh_degree)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     t = lambda a: torch.tensor(np.asarray(a), dtype=torch.float32, device=dev)  # noqa: E731
@@ -130,6 +147,8 @@ def train(images, masks, Ks, viewmats, init: dict, opt: dict, progress=None) -> 
         loss.backward()
         if densify:
             strategy.step_post_backward(params, optimizers, state, step, info, packed=False)
+            if len(params["means"]) >= max_gaussians:
+                densify = False  # the GPU memory holds no more; the rest of the steps refine these
         for o in optimizers.values():
             o.step()
             o.zero_grad(set_to_none=True)
@@ -145,23 +164,39 @@ def train(images, masks, Ks, viewmats, init: dict, opt: dict, progress=None) -> 
     return out
 
 
+GPU_OUT_OF_MEMORY = "the GPU ran out of memory"
+
+
 def explain(exc: BaseException) -> str | None:
     """A plain message for the usual training failures, else None."""
     text = str(exc)
     if "out of memory" in text.lower():
-        return ("the GPU ran out of memory; lower splat.image_scale, splat.max_points or splat.max_images, "
-                "or close other programs that use the GPU")
+        return GPU_OUT_OF_MEMORY
     return None
 
 
-def write_job(path, images, masks, Ks, viewmats, init: dict, opt: dict) -> None:
-    arrays = {f"image{i}": np.asarray(a, np.uint8) for i, a in enumerate(images)}
-    arrays.update({f"mask{i}": np.asarray(a, bool) for i, a in enumerate(masks)})
-    arrays["K"] = np.asarray(Ks, np.float64).reshape(-1, 3, 3)
-    arrays["viewmat"] = np.asarray(viewmats, np.float64).reshape(-1, 4, 4)
-    arrays.update({f"init_{name}": np.asarray(init[name], np.float64) for name in GAUSSIAN_KEYS})
-    arrays["options"] = np.array(json.dumps(opt))
-    np.savez(path, **arrays)
+def write_job(path, views, init: dict, opt: dict) -> int:
+    """Write the training job: ``views`` (an iterable of objects with ``image``, ``mask``, ``K`` and
+    ``viewmat``) one at a time, so only one view is in memory here; returns the number of views."""
+    import zipfile
+
+    def put(zf, name, arr):
+        with zf.open(name + ".npy", "w", force_zip64=True) as f:
+            np.lib.format.write_array(f, np.asanyarray(arr), allow_pickle=False)
+
+    Ks, vms = [], []
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for i, v in enumerate(views):
+            put(zf, f"image{i}", np.asarray(v.image, np.uint8))
+            put(zf, f"mask{i}", np.asarray(v.mask, bool))
+            Ks.append(v.K)
+            vms.append(v.viewmat)
+        put(zf, "K", np.asarray(Ks, np.float64).reshape(-1, 3, 3))
+        put(zf, "viewmat", np.asarray(vms, np.float64).reshape(-1, 4, 4))
+        for name in GAUSSIAN_KEYS:
+            put(zf, f"init_{name}", np.asarray(init[name], np.float64))
+        put(zf, "options", np.array(json.dumps(opt)))
+    return len(Ks)
 
 
 def read_job(path):

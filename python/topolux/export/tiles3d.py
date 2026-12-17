@@ -248,12 +248,20 @@ def repack_texture(faces: np.ndarray, uv: np.ndarray, page: np.ndarray, pages: P
     for src_page in np.unique(ipage):
         img = pages.get(int(src_page))
         isl = order[ipage[order] == src_page]
-        size = (int(round(img.shape[1] * fx[isl[0]])), int(round(img.shape[0] * fy[isl[0]])))
-        if size != (img.shape[1], img.shape[0]):  # one resize of the page, not one per piece
-            img = np.asarray(Image.fromarray(img).resize(size, Image.Resampling.BOX))
+        # the region of the page that these pieces use, scaled in one step (not one resize per piece,
+        # and not the whole page when the tile needs only a corner of it)
+        cx0, cy0 = int(sx0[isl].min()), int(sy0[isl].min())
+        cx1, cy1 = int((sx0[isl] + nw[isl]).max()), int((sy0[isl] + nh[isl]).max())
+        f_x, f_y = float(fx[isl[0]]), float(fy[isl[0]])
+        if f_x != 1.0 or f_y != 1.0:
+            box = (cx0 / f_x, cy0 / f_y, min(cx1 / f_x, img.shape[1]), min(cy1 / f_y, img.shape[0]))
+            img = np.asarray(Image.fromarray(img).resize((cx1 - cx0, cy1 - cy0), Image.Resampling.BOX, box=box))
+        else:
+            img = img[cy0:cy1, cx0:cx1]
         for i in isl:
             pg, yy, xx = spots[i]
-            canvases[pg][yy:yy + nh[i], xx:xx + nw[i]] = img[sy0[i]:sy0[i] + nh[i], sx0[i]:sx0[i] + nw[i]]
+            ys, xs = sy0[i] - cy0, sx0[i] - cx0
+            canvases[pg][yy:yy + nh[i], xx:xx + nw[i]] = img[ys:ys + nh[i], xs:xs + nw[i]]
         del img
     tp = spots[inv, 0]
     cu = (spots[inv, 2][:, None] + px * fx[inv][:, None] - sx0[inv][:, None]) / used_w[tp][:, None]

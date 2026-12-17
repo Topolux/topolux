@@ -30,8 +30,9 @@ topolux doctor                 # the gsplat line says whether it can run
 When PyTorch and gsplat are already installed in the Python that runs
 Topolux (`pip install "topolux[splat]"`), they are used instead, which is the
 way on macOS and other platforms. `TOPOLUX_NO_DOWNLOAD=1` stops the download.
-If the GPU runs out of memory, lower `image_scale`, `max_points` or
-`max_images`. Other trainers can be added as plugins in the
+The training images are sized to the memory budget by default (see below), and
+a run that fills the GPU memory starts again with smaller images and fewer
+Gaussians, so no setting has to be lowered by hand. Other trainers can be added as plugins in the
 `topolux.splat` entry-point group (see [Plugins](plugins.md)); a trainer
 gets the views and the starting Gaussians and returns trained ones.
 
@@ -40,12 +41,20 @@ gets the views and the starting Gaussians and returns trained ones.
 1. The starting Gaussians sit on the dense cloud (or the sparse points),
    sampled down to `max_points`, each as wide as the local point spacing.
 2. Every registered image is resampled to a pinhole camera with the lens
-   distortion removed, at `image_scale` of its size. Pixels outside the
-   original image are masked out of the loss.
+   distortion removed, at `image_scale` of its size (by default a scale that
+   gives a long side of about 1600 pixels). When the views would not fit in
+   their share of the memory budget, the scale is lowered first (to a long side
+   of 800 pixels at least) and then fewer images, spread evenly over the block,
+   are used. The log names the choice. The views are read from disk one at a
+   time while they are handed to the trainer.
 3. gsplat optimises positions, shapes, opacities and colours with an L1 and
    SSIM loss, splits and clones Gaussians where the error is large and
-   prunes transparent ones (its default strategy). View-dependent colour
-   grows to `sh_degree` spherical harmonics during training.
+   prunes transparent ones (its default strategy). Splitting and cloning stop
+   at `max_gaussians`, by default the number that fits in part of the free GPU
+   memory. View-dependent colour grows to `sh_degree` spherical harmonics
+   during training.
+4. When the GPU runs out of memory, training starts again with images and a
+   Gaussian limit 30 % smaller, at most twice.
 
 ## Keys
 
@@ -55,9 +64,10 @@ gets the views and the starting Gaussians and returns trained ones.
 | `backend` | `"gsplat"` | Trainer plugin. |
 | `iterations` | `7000` | Training steps; one image per step. |
 | `sh_degree` | `3` | View-dependent colour, 0 (none) to 3. |
-| `image_scale` | `0.5` | Training image size. The views are kept in memory, so lower it for large flights. |
-| `max_images` | `0` | Use at most this many images, spread over the flight; 0 = all. |
+| `image_scale` | `0` | Training image size as a scale of the photos; 0 = automatic, a long side of about 1600 pixels. Lowered when the views do not fit the memory budget. |
+| `max_images` | `0` | Use at most this many images, spread over the flight; 0 = all that fit the memory budget. |
 | `max_points` | `1000000` | Starting Gaussians. |
+| `max_gaussians` | `0` | Splitting and cloning stop at this many Gaussians; 0 = from the free GPU memory. |
 | `ssim_weight` | `0.2` | Weight of the SSIM term in the loss. |
 | `densify` | `true` | Split, clone and prune Gaussians during training. |
 | `device` | `"cuda"` | PyTorch device. |

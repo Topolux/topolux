@@ -317,3 +317,33 @@ def test_tiles_command(tmp_path, capsys):
     # without a coordinate system only the GLB file
     assert main(["tiles", "--mesh", str(tmp_path / "m.obj"), "--out", str(tmp_path / "plain"), "-q"]) == 0
     assert (tmp_path / "plain" / "mesh.glb").is_file() and not (tmp_path / "plain" / "mesh").exists()
+
+
+@pytest.mark.parametrize("simplified", [False, True])
+def test_repacked_texture_keeps_colours(tmp_path, simplified):
+    # a smooth colour ramp on two source pages; small separate triangles spread over them
+    yy, xx = np.mgrid[0:600, 0:800]
+    files = []
+    for p in range(2):
+        img = np.stack([xx * 255 // 800, yy * 255 // 600, np.full_like(xx, 80 + 100 * p)], -1).astype(np.uint8)
+        files.append(tmp_path / f"page{p}.png")
+        Image.fromarray(img).save(files[-1])
+    rng = np.random.default_rng(1)
+    n = 60
+    corner = rng.uniform([40, 40], [700, 500], (n, 2))
+    px = np.stack([corner, corner + [30, 0], corner + [0, 30]], 1)
+    page = np.arange(n) % 2
+    uv = np.stack([px[..., 0] / 800, 1 - px[..., 1] / 600], -1)
+    faces = np.arange(3 * n).reshape(n, 3)
+    new_uv, new_page, enc = tiles3d.repack_texture(faces, uv, page, tiles3d.PageSource(files), 1024,
+                                                   simplified, 95)
+    canvases = [np.asarray(Image.open(io.BytesIO(e[0])).convert("RGB")).astype(int) for e in enc]
+    errs = []
+    for f in range(n):
+        c = canvases[new_page[f]]
+        u, v = new_uv[f].mean(0)
+        got = c[int(v * c.shape[0]), int(u * c.shape[1])]
+        sx, sy = px[f].mean(0)
+        want = np.array([sx * 255 // 800, sy * 255 // 600, 80 + 100 * page[f]])
+        errs.append(np.abs(got - want).max())
+    assert np.max(errs) <= 6
