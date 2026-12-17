@@ -12,6 +12,7 @@ Example::
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,8 @@ import numpy as np
 from topolux import accel
 from topolux.core.config import Config, default_config_toml, load_config
 from topolux.core.pipeline import Context, Pipeline
+
+log = logging.getLogger("topolux")
 
 PAUSE_AFTER = "georef"  # a run that waits for the control point marks stops after this stage
 
@@ -76,16 +79,31 @@ class Project:
 
                 raise InputError(problems)
         reason = None
+        whole = not targets and until is None and stages is None
         if pause and targets is None and until is None and stages is None:
             reason = self.pause_reason()
-            if reason:
-                until = PAUSE_AFTER
-        if not targets and until is None and stages is None and c.split == "auto":
+        if whole and c.split == "auto":
             from topolux.distributed.auto import plan, run_in_parts
 
             parts = plan(self.config)
-            if parts.per_part:
+            est, bud = parts.estimate / 2**30, parts.budget / 2**30
+            if reason:
+                # the control points are marked on one alignment of the whole block; the parts reuse it
+                log.info("the whole block of %d photos is aligned in one piece so the control points can be "
+                         "marked; the run stops after the alignment", parts.images)
+                if parts.per_part:
+                    log.info("after the marking the later steps run in parts of about %d photos (%s: about "
+                             "%.1f GB needed, %.1f GB allowed); the parts reuse this alignment",
+                             parts.per_part, parts.reason, est, bud)
+            elif parts.per_part:
+                log.info("the block of %d photos runs in parts of about %d photos (%s: about %.1f GB needed, "
+                         "%.1f GB allowed)", parts.images, parts.per_part, parts.reason, est, bud)
                 return run_in_parts(self, parts, on_event, cancel, force)
+            else:
+                log.info("the block of %d photos runs in one piece (%s: about %.1f GB needed, %.1f GB allowed)",
+                         parts.images, parts.reason, est, bud)
+        if reason:
+            until = PAUSE_AFTER
         pipe = Pipeline(self.config, stages) if stages is not None else self.pipeline
         ctx = pipe.run(targets, force, until, on_event=on_event, cancel=cancel)
         if reason:

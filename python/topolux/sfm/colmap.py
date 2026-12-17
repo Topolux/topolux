@@ -9,6 +9,7 @@ COLMAP 3.9 to 4.x.
 
 from __future__ import annotations
 
+import collections
 import logging
 import re
 import shutil
@@ -69,14 +70,60 @@ class StepProgress:
         (re.compile(r"Processing block \[(\d+)/(\d+)"), "matching block"),
     )
 
+    # the steps of the mappers, which print no count of their own: each start, each round and each
+    # finished step is noted at once, so a long step reads as working, not as stopped
+    STEPS = (
+        (re.compile(r"=== Reconstructing component (\d+) / (\d+) with (\d+) images"), "component"),
+        (re.compile(r"=== Running (.+?) ==="), "step"),
+        (re.compile(r"Global bundle adjustment iteration (\d+)"), "round"),
+        (re.compile(r"\] ([A-Z][A-Za-z ]+?) done in ([\d.]+) seconds"), "done"),
+        (re.compile(r"Decomposing relative poses"), "relative poses"),
+        (re.compile(r"Building correspondence graph"), "reading the matches"),
+        (re.compile(r"Registering image #\d+ \((\d+)\)"), "registered"),
+        (re.compile(r"compiled without (?:support for )?CUDA"), "no gpu"),
+    )
+
     def __init__(self, passes: int = 1):
         self.passes = max(1, passes)
         self.views = 0
         self.fraction: float | None = None
         self.message = ""
+        self.notes: collections.deque[str] = collections.deque()  # lines to log now
+        self._component = ""
+        self._no_gpu = False
 
     def feed(self, line: str) -> bool:
         """Take one output line; True when it moved the progress."""
+        for pat, kind in self.STEPS:
+            m = pat.search(line)
+            if not m:
+                continue
+            if kind == "component":
+                k, n, photos = m.groups()
+                self._component = f"model {k} of {n} ({photos} photos): " if n != "1" else ""
+                if n != "1":
+                    self.notes.append(f"model {k} of {n}, {photos} photos")
+                return True
+            if kind == "done":
+                self.notes.append(f"{m.group(1).lower()} done in {_clock(float(m.group(2)))}")
+                return True
+            if kind == "no gpu":
+                if not self._no_gpu:
+                    self._no_gpu = True
+                    self.notes.append("this COLMAP build has no GPU solvers, so the solving steps run on the CPU")
+                return True
+            if kind == "registered":
+                self.message = f"{self._component}photos registered: {m.group(1)}"
+                return True
+            if kind == "step":
+                text = m.group(1).strip().lower()
+            elif kind == "round":
+                text = f"bundle adjustment, round {m.group(1)}"
+            else:
+                text = kind
+            self.message = self._component + text
+            self.notes.append(self.message)
+            return True
         for pat, label in self.PATTERNS:
             m = pat.search(line)
             if not m:
@@ -172,6 +219,9 @@ class ColmapRunner:
                     # raises Cancelled after a cancel request
                     report_progress(None if frac is None else lo + (hi - lo) * frac, text)
                     now = time.monotonic()
+                    while tracker.notes:
+                        log.info("COLMAP %s: %s (%s)", self._cmd, tracker.notes.popleft(), _clock(now - started))
+                        last_log, last_msg = now, msg
                     if (msg != last_msg and now - last_log >= 15) or now - last_log >= 60:
                         log.info("COLMAP %s: %s (%s)", self._cmd, msg or "running", _clock(now - started))
                         last_log, last_msg = now, msg
@@ -494,28 +544,36 @@ class ColmapBackend:
             log.info("COLMAP reads the photos through plain names in %s", image_dir)
         from_colmap = {b: a for a, b in to_colmap.items()}
         db = workdir / "database.db"
-        for p in (db, workdir / "database.db-wal", workdir / "database.db-shm"):
-            p.unlink(missing_ok=True)
         use_gpu = _gpu(r, cfg.use_gpu)
         x = cfg.extra_args
-
-        # 1. features, one extractor run per camera group so each group gets one camera
         groups: dict[int, list[ImageRecord]] = {}
         for im in sorted(images.images.values(), key=lambda i: i.name):
             groups.setdefault(0 if cfg.single_camera else im.camera_id, []).append(im)
+        # the features and matches of an earlier run that stopped later (a cancel, a failed mapper,
+        # a later step) are kept when the photos and the settings they come from are the same
+        state_path = workdir / "database_state.json"
+        feat_key = _key("features", str(r.exe), cfg.camera_model, cfg.max_image_size, cfg.max_num_features,
+                        bool(use_gpu), x.get("feature_extractor"), _masks_signature(masks),
+                        [[gid, [[to_colmap[i.name], _file_sig(Path(image_dir) / to_colmap[i.name])]
+                                for i in ims], _camera_params(images, ims, cfg)] for gid, ims in groups.items()])
+        state = _read_state(state_path)
+        reuse = db.exists() and state.get("features") == feat_key
+        if not reuse:
+            state = {}
+            for p in (db, workdir / "database.db-wal", workdir / "database.db-shm", state_path):
+                p.unlink(missing_ok=True)
+
+        # 1. features, one extractor run per camera group so each group gets one camera
         n_done, n_all = 0, max(1, len(images.images))
-        for gid, ims in groups.items():
+        if reuse:
+            log.info("the features of the last run are reused (%d photos)", n_all)
+            report_progress(0.3, "COLMAP feature_extractor: reused")
+        for gid, ims in ([] if reuse else groups.items()):
             span = (0.3 * n_done / n_all, 0.3 * (n_done + len(ims)) / n_all)
             n_done += len(ims)
             lst = workdir / f"images_group{gid}.txt"
             lst.write_text("\n".join(to_colmap[i.name] for i in ims) + "\n")
-            cam = images.cameras.get(ims[0].camera_id)
-            params = None
-            if cam is not None and cfg.camera_model in ("OPENCV", "PINHOLE", "SIMPLE_RADIAL", "RADIAL",
-                                                       "SIMPLE_PINHOLE", "FULL_OPENCV"):
-                from topolux.core.camera import from_brown
-
-                params = ",".join(f"{v:.6f}" for v in from_brown(cfg.camera_model, cam.brown))
+            params = _camera_params(images, ims, cfg)
             r("feature_extractor",
               {"database_path": db, "image_path": image_dir, "image_list_path": lst},
               {("ImageReader.camera_model",): cfg.camera_model,
@@ -527,6 +585,9 @@ class ColmapBackend:
                ("FeatureExtraction.use_gpu", "SiftExtraction.use_gpu"): use_gpu,
                ("FeatureExtraction.num_threads", "SiftExtraction.num_threads"): threads},
               x.get("feature_extractor"), span=span)
+        if not reuse:
+            state = {"features": feat_key}
+            _write_state(state_path, state)
 
         # 2. matching
         ordered = [replace(im, name=to_colmap[im.name])
@@ -539,12 +600,21 @@ class ColmapBackend:
         alias = alias_spaced_names(db)
         nm = [alias.get(im.name, im.name) for im in ordered]
         pl.write_text("".join(f"{nm[i]} {nm[j]}\n" for i, j in pairs))
+        match_key = _key("matches", feat_key, pl.read_text(), bool(use_gpu), x.get("matches_importer"))
         try:
-            r("matches_importer", {"database_path": db, "match_list_path": pl, "match_type": "pairs"}, match_gpu,
-              x.get("matches_importer"), span=(0.3, 0.6))
+            if state.get("matches") == match_key:
+                log.info("the matches of the last run are reused (%d pairs)", len(pairs))
+                report_progress(0.6, "COLMAP matches_importer: reused")
+            else:
+                state.pop("matches", None)
+                _write_state(state_path, state)
+                r("matches_importer", {"database_path": db, "match_list_path": pl, "match_type": "pairs"},
+                  match_gpu, x.get("matches_importer"), span=(0.3, 0.6))
         finally:
             restore_names(db, alias)
         check_matches(db, len(ordered))
+        state["matches"] = match_key
+        _write_state(state_path, state)
 
         # 3. mapping
         sparse = workdir / "sparse"
@@ -555,8 +625,13 @@ class ColmapBackend:
         if mapper == "global_mapper" and not r.has_command("global_mapper"):
             log.warning("this COLMAP has no global_mapper; using the incremental mapper")
             mapper = "mapper"
+        # global positioning and bundle adjustment on the GPU where the COLMAP build has the GPU solvers
+        # (it falls back to the CPU by itself otherwise, and the log says so)
+        solver_gpu = {("GlobalMapper.gp_use_gpu",): use_gpu, ("GlobalMapper.ba_ceres_use_gpu",): use_gpu} \
+            if mapper == "global_mapper" else {("Mapper.ba_use_gpu",): use_gpu}
         r(mapper, {"database_path": db, "image_path": image_dir, "output_path": sparse},
-          {("Mapper.num_threads", "GlobalMapper.num_threads"): threads}, x.get(mapper), span=(0.6, 0.97))
+          {("Mapper.num_threads", "GlobalMapper.num_threads"): threads, **solver_gpu}, x.get(mapper),
+          span=(0.6, 0.97))
 
         dirs = _models(sparse)
         model_dir = dirs[0]
@@ -575,6 +650,55 @@ class ColmapBackend:
         return SfmResult(recons[0], {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,
                                      "mapper": mapper, "gpu": use_gpu, "colmap": str(r.exe),
                                      "models": len(recons)}, recons[1:])
+
+
+def _camera_params(images: ImageSet, ims, cfg: SfmSection) -> str | None:
+    """The starting camera of a feature group, in the parameters of ``cfg.camera_model``."""
+    cam = images.cameras.get(ims[0].camera_id)
+    if cam is None or cfg.camera_model not in ("OPENCV", "PINHOLE", "SIMPLE_RADIAL", "RADIAL",
+                                                "SIMPLE_PINHOLE", "FULL_OPENCV"):
+        return None
+    from topolux.core.camera import from_brown
+
+    return ",".join(f"{v:.6f}" for v in from_brown(cfg.camera_model, cam.brown))
+
+
+def _file_sig(path: Path) -> list:
+    try:
+        st = Path(path).stat()
+        return [st.st_size, int(st.st_mtime_ns)]
+    except OSError:
+        return [None, None]
+
+
+def _masks_signature(masks) -> list | None:
+    if masks is None:
+        return None
+    root = Path(masks)
+    return [str(root), [[str(p.relative_to(root)), *_file_sig(p)] for p in sorted(root.rglob("*.png"))]]
+
+
+def _key(*parts) -> str:
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+def _read_state(path: Path) -> dict:
+    import json
+
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(path: Path, state: dict) -> None:
+    import json
+
+    Path(path).write_text(json.dumps(state))
 
 
 def alias_spaced_names(db: Path) -> dict[str, str]:

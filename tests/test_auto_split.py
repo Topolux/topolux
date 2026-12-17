@@ -139,3 +139,31 @@ def test_run_in_parts_can_be_cancelled(survey):
     assert events[-1].kind == "cancelled" and events[-1].stage == "submodels"
     done = list((project.config.workdir / "submodels").glob("sm_*/done.json"))
     assert not done
+
+
+def test_marking_pause_then_parts_reuse_the_alignment(survey, caplog):
+    """A block that runs in parts stops for the marking after one whole alignment; the parts reuse it."""
+    import json
+    import logging
+
+    import topolux
+
+    root, scene = survey
+    toml = root / "topolux.toml"
+    text = toml.read_text()
+    toml.write_text(text.replace('observations = "gcp_obs.csv"\n', "") + "images_per_submodel = 6\n")
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        ctx = topolux.Project(root).run()
+    assert "paused" in ctx.metrics
+    assert "aligned in one piece so the control points can be marked" in caplog.text
+    assert "run in parts of about 6 photos" in caplog.text
+    assert (root / "out" / "sfm" / "model").exists() and not (root / "out" / "submodels").exists()
+    toml.write_text(text + "images_per_submodel = 6\n")  # the points are marked now
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        topolux.Project(root).run()
+    assert "reuse the alignment of the whole block" in caplog.text
+    parts = sorted((root / "out" / "submodels").glob("sm_*"))
+    assert len(parts) == 2
+    for d in parts:
+        assert json.loads((d / "out" / "sfm" / "metrics.json").read_text())["engine"] == "from_model"

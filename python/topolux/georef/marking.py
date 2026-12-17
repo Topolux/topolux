@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 
 ROLES = ("gcp", "cp", "mtp")
 NADIR_PITCH = -60.0  # gimbal pitch (deg) up to which a photo counts as looking down
+MARK_WARN_PX = 4.0  # a mark further than this (and than the expected area) from its prediction is flagged
+GPS_SIGMA = 5.0  # m, horizontal accuracy of photo positions when the model stores none
+MIN_RADIUS_PX = 6.0  # smallest expected area drawn around a prediction
 
 
 @dataclass
@@ -44,6 +47,19 @@ class Suggestion:
     uv: tuple[float, float] | None  # predicted pixel position, None when only the distance is known
     source: str  # "marks", "model" or "gps"
     distance: float = 0.0  # ranking key: pixels from the image centre, or metres for "gps" without uv
+    radius: float | None = None  # px: the point lies inside this circle around uv with about 95 % confidence
+
+
+@dataclass
+class MarkCheck:
+    """How one mark of a point agrees with the rest."""
+
+    error: float | None = None  # reprojection error (px) of the mark after triangulating all marks
+    deviation: float | None = None  # px from where the other marks (or the model) put the point
+    radius: float | None = None  # expected area (px) of that prediction
+    source: str = ""  # source of that prediction
+    others: bool = False  # the prediction comes from other marks of the point
+    flagged: bool = False
 
 
 @dataclass
@@ -72,6 +88,7 @@ class MarkingSession:
     recon: Reconstruction | None = None
     photos: dict[str, _Photo] = field(default_factory=dict)
     dirty: bool = False
+    _height_cache: tuple | None = field(default=None, repr=False, compare=False)
 
     # -- building ------------------------------------------------------------------
     @classmethod
@@ -281,23 +298,39 @@ class MarkingSession:
             return {}
         return {im.name: i for i, im in self.recon.images.items() if i in self.recon.poses}
 
-    def _project_all(self, X: np.ndarray, source: str, skip=()) -> list[Suggestion]:
+    def _project_all(self, X: np.ndarray, source: str, skip=(), sigma_m: tuple[float, float] | None = None,
+                     radius_px: float | None = None, only: str | None = None) -> list[Suggestion]:
+        """Project a model point into the registered photos.
+
+        The expected area is ``radius_px`` when given, else two times the
+        horizontal and vertical accuracy ``sigma_m`` (metres) seen at the depth of
+        the point in each photo; a height error moves the point along the line
+        from the image centre, more the further it is from the centre.
+        """
         from topolux.core.rolling_shutter import pose_project
 
         out = []
         for name, iid in self._registered().items():
-            if name in skip:
+            if name in skip or (only is not None and name != only):
                 continue
             im = self.recon.images[iid]
             pose = self.recon.poses[iid]
-            uv, depth = pose_project(X.reshape(1, 3), pose, self.recon.cameras[im.camera_id])
+            cam = self.recon.cameras[im.camera_id]
+            uv, depth = pose_project(X.reshape(1, 3), pose, cam)
             u, v = uv[0]
             if not (np.isfinite(u) and np.isfinite(v)) or depth[0] <= 0:
                 continue
-            w, h = im.width or self.recon.cameras[im.camera_id].width, im.height or self.recon.cameras[
-                im.camera_id].height
+            w, h = im.width or cam.width, im.height or cam.height
             if 0 <= u < w and 0 <= v < h:
-                out.append(Suggestion(name, (float(u), float(v)), source, float(math.hypot(u - w / 2, v - h / 2))))
+                r = radius_px
+                if r is None and sigma_m is not None:
+                    f = float(cam.brown[0])
+                    off = math.hypot(u - float(cam.brown[2]), v - float(cam.brown[3])) / f  # tan of the view angle
+                    r = 2.0 * math.hypot(sigma_m[0], sigma_m[1] * off) * f / float(depth[0])
+                if r is not None:
+                    r = float(min(max(r, MIN_RADIUS_PX), 0.5 * max(w, h)))
+                out.append(Suggestion(name, (float(u), float(v)), source, float(math.hypot(u - w / 2, v - h / 2)),
+                                      r))
         return out
 
     def triangulated(self, point: str):
@@ -368,25 +401,6 @@ class MarkingSession:
                 return None
         return xyz[0] - np.asarray(self.recon.frame.offset)
 
-    def _model_shift(self, skip: str | None = None) -> np.ndarray:
-        """Mean offset between the marked (triangulated) and the surveyed points in the model frame.
-
-        A model georeferenced with the photo GPS carries its bias (metres for
-        consumer receivers); the points already marked in two photos measure it.
-        """
-        d = []
-        for name in self.points:
-            if name == skip:
-                continue
-            X = self._model_xyz(name)
-            t = self.triangulated(name) if X is not None else None
-            if t is not None:
-                d.append(t[0] - X)
-        if not d:
-            return np.zeros(3)
-        d = np.asarray(d)
-        return np.median(d, axis=0) if len(d) >= 3 else d.mean(axis=0)
-
     def _lat_lon_h(self, point: str):
         if not self.crs or not self.points[point].surveyed:
             return None
@@ -412,7 +426,7 @@ class MarkingSession:
                 continue
             de, dn = (lon0 - p.lon) * k_lon, (lat0 - p.lat) * k_lat  # point relative to the camera
             dist = math.hypot(de, dn)
-            uv = None
+            uv = radius = None
             height = p.alt - h0 if p.alt is not None else None
             if height is None or height < 2.0:
                 height = p.rel_alt
@@ -427,32 +441,250 @@ class MarkingSession:
                     continue
                 uv = (u, v)
                 dist = math.hypot(u - p.width / 2, v - p.height / 2)
+                radius = min(max(2.0 * GPS_SIGMA * p.focal_px / height, MIN_RADIUS_PX), 0.5 * max(p.width, p.height))
             elif height and p.focal_px and p.width:
                 # oblique or no gimbal tags: keep photos whose ground footprint may hold the point
                 if dist > 1.5 * height * max(p.width, p.height) / (2 * p.focal_px):
                     continue
-            out.append(Suggestion(p.name, uv, "gps", dist))
+            out.append(Suggestion(p.name, uv, "gps", dist, radius))
         return out
+
+    def georef_sigma(self) -> tuple[float, float]:
+        """Horizontal and vertical accuracy (m, one sigma) of the georeferencing of the aligned model.
+
+        Taken from the position priors of the photos; a model without priors is
+        taken as georeferenced with consumer GPS.
+        """
+        sig = []
+        if self.recon is not None:
+            sig = [(math.hypot(im.prior.sigma[0], im.prior.sigma[1]) / math.sqrt(2.0), im.prior.sigma[2])
+                   for i, im in self.recon.images.items() if i in self.recon.poses and im.prior is not None]
+        if not sig:
+            return GPS_SIGMA, 2.0 * GPS_SIGMA
+        sig = np.asarray(sig, float)
+        return float(np.median(sig[:, 0])), float(np.median(sig[:, 1]))
+
+    def _ground_height(self, xy: np.ndarray) -> float | None:
+        """Height of the ground of the aligned model at ``xy`` (model frame), from its tie points."""
+        P = self._ground_points()
+        if P is None:
+            return None
+        d2 = np.sum((P[:, :2] - xy[:2]) ** 2, axis=1)
+        for r in (1.0, 2.0, 4.0, 8.0):
+            near = P[d2 <= r * r]
+            if len(near) >= 12:
+                # a plane through the nearest points, fitted again without those above it (cars, plants, walls)
+                keep = np.ones(len(near), bool)
+                for _ in range(3):
+                    A = np.c_[near[keep, :2] - xy[:2], np.ones(keep.sum())]
+                    coef = np.linalg.lstsq(A, near[keep, 2], rcond=None)[0]
+                    res = near[:, 2] - (np.c_[near[:, :2] - xy[:2], np.ones(len(near))] @ coef)
+                    tol = max(3.0 * 1.4826 * float(np.median(np.abs(res[keep]))), 0.05)
+                    new = res < tol
+                    if new.sum() < 6 or (new == keep).all():
+                        break
+                    keep = new
+                return float(coef[2])
+        return None
+
+    def _ground_points(self) -> np.ndarray | None:
+        if self.recon is None or len(self.recon.points) < 50:
+            return None
+        P = self.recon.points
+        if len(P) > 200_000:
+            P = P[:: len(P) // 200_000 + 1]
+        return np.asarray(P, float)
+
+    def height_offset(self, skip: str | None = None) -> tuple[float, float, int] | None:
+        """Vertical offset (m) between the aligned model and the surveyed heights, its spread and the count.
+
+        Control targets lie on the ground, so the height of the model's tie points
+        around each surveyed point, minus its surveyed height, measures the
+        vertical bias of a model georeferenced with photo GPS (barometric or
+        ellipsoidal heights against the heights of the survey). No mark is needed.
+        """
+        key = (skip, tuple((n, tuple(np.round(p.xyz, 4))) for n, p in sorted(self.points.items())))
+        if self._height_cache is not None and self._height_cache[0] == key:
+            return self._height_cache[1]
+        dz = []
+        for name in self.points:
+            if name == skip:
+                continue
+            X = self._model_xyz(name)
+            if X is None:
+                continue
+            g = self._ground_height(X)
+            if g is not None:
+                dz.append(g - X[2])
+        out = None
+        if dz:
+            dz = np.asarray(dz)
+            med = float(np.median(dz))
+            spread = float(1.4826 * np.median(np.abs(dz - med))) if len(dz) >= 3 else 0.0
+            out = (med, spread, len(dz))
+        self._height_cache = (key, out)
+        return out
+
+    def _correction(self, point: str, X: np.ndarray) -> tuple[np.ndarray, float, float]:
+        """The surveyed point moved into the aligned model, with its horizontal and vertical accuracy (m).
+
+        Points marked in two or more photos measure how the model sits against
+        the survey: three or more give a similarity (shift, rotation, scale), fewer
+        a shift. Without marked points the ground of the model gives the height
+        offset, and the horizontal accuracy is that of the photo GPS.
+        """
+        src, dst = [], []
+        for name in self.points:
+            if name == point:
+                continue
+            Y = self._model_xyz(name)
+            t = self.triangulated(name) if Y is not None else None
+            if t is not None:
+                src.append(Y)
+                dst.append(t[0])
+        h_sig, v_sig = self.georef_sigma()
+        own = self.points[point].sigma if self.points[point].surveyed else (0.0, 0.0, 0.0)
+        own_h, own_v = float(np.hypot(own[0], own[1])), float(own[2])
+        if len(src) >= 3:
+            from topolux.georef.helmert import _non_degenerate, umeyama
+
+            src, dst = np.asarray(src), np.asarray(dst)
+            if len(src) > 3 or _non_degenerate(src[:3]):
+                sim = umeyama(src, dst)
+                res = dst - (sim.s * src @ sim.R.T + sim.t)
+                dof = 3 * len(src) - 7  # seven parameters of a similarity
+                eh = float(np.sqrt(1.5 * np.sum(res[:, :2] ** 2) / dof))
+                ev = float(np.sqrt(1.5 * np.sum(res[:, 2] ** 2) / dof))
+                Xc = sim.s * sim.R @ X + sim.t
+                return Xc, math.hypot(max(eh, 0.05), own_h), math.hypot(max(ev, 0.05), own_v)
+        if src:
+            d = np.asarray(dst) - np.asarray(src)
+            shift = np.median(d, axis=0) if len(d) >= 3 else d.mean(axis=0)
+            if len(d) >= 2:
+                eh = float(np.sqrt(np.mean(np.sum((d[:, :2] - shift[:2]) ** 2, axis=1))))
+                ev = float(np.sqrt(np.mean((d[:, 2] - shift[2]) ** 2)))
+                eh, ev = max(eh, 0.05), max(ev, 0.05)
+            else:
+                eh, ev = 0.5 * h_sig, 0.5 * v_sig
+            return X + shift, math.hypot(eh, own_h), math.hypot(ev, own_v)
+        off = self.height_offset(skip=point)
+        if off is not None:
+            dz, spread, n = off
+            ev = max(spread, 0.5) if n >= 3 else max(0.25 * v_sig, 1.0)
+            return X + np.array([0.0, 0.0, dz]), math.hypot(h_sig, own_h), math.hypot(ev, own_v)
+        return X, math.hypot(h_sig, own_h), math.hypot(v_sig, own_v)
+
+    def _suggest(self, point: str, only: str | None = None) -> list[Suggestion]:
+        marked = set(self.marks_of(point))
+        sug: list[Suggestion] = []
+        t = self.triangulated(point) if self.recon is not None else None
+        if t is not None:
+            rms = float(np.sqrt(np.mean(np.square(t[1])))) if len(t[1]) else 0.0
+            sug = self._project_all(t[0], "marks", marked, radius_px=max(3.0 * rms, MIN_RADIUS_PX), only=only)
+        else:
+            X = self._model_xyz(point)
+            if X is not None:
+                X, sh, sv = self._correction(point, X)
+                one = self._one_mark(point, X)
+                sug = self._project_all(X if one is None else one, "model", marked,
+                                        sigma_m=(sh, sv), only=only)
+        if not sug:
+            sug = [x for x in self._gps(point, marked) if only is None or x.image == only]
+        return sug
 
     def suggestions(self, point: str, limit: int | None = None) -> list[Suggestion]:
         """Photos that should show ``point``, best first; photos where it is marked are left out."""
         if point not in self.points:
             return []
-        marked = set(self.marks_of(point))
-        sug: list[Suggestion] = []
-        t = self.triangulated(point) if self.recon is not None else None
-        if t is not None:
-            sug = self._project_all(t[0], "marks", marked)
-        else:
-            X = self._model_xyz(point)
-            if X is not None:
-                X = X + self._model_shift(skip=point)
-                one = self._one_mark(point, X)
-                sug = self._project_all(X if one is None else one, "model", marked)
-        if not sug:
-            sug = self._gps(point, marked)
+        sug = self._suggest(point)
         sug.sort(key=lambda s: (s.uv is None, s.distance))
         return sug[:limit] if limit else sug
+
+    def expected(self, point: str, image: str, alone: bool = False) -> Suggestion | None:
+        """Where ``point`` should be in ``image``, leaving out its mark there (``alone``: all its marks)."""
+        if point not in self.points:
+            return None
+        keep = {k: v for k, v in self.marks.items() if k[0] == point and (alone or k[1] == image)}
+        for k in keep:
+            del self.marks[k]
+        try:
+            return next((x for x in self._suggest(point, only=image) if x.uv is not None), None)
+        finally:
+            self.marks.update(keep)
+
+    def check_marks(self, point: str) -> dict[str, MarkCheck]:
+        """Each mark of ``point`` against the other marks, or against the model for a first mark.
+
+        A mark is flagged when it lies outside the expected area of the prediction
+        made without it (and more than ``MARK_WARN_PX`` away): it is probably on
+        another target, or the other mark is.
+        """
+        marks = self.marks_of(point)
+        errs = self.mark_errors(point) if self.recon is not None else {}
+        out = {}
+        reg = self._registered()
+        for img, uv in marks.items():
+            c = MarkCheck(error=errs.get(img))
+            e = self.expected(point, img)
+            if e is not None and e.source != "gps":
+                c.others = e.source == "marks" or any(o != img and o in reg for o in marks)
+                c.deviation = float(math.hypot(uv[0] - e.uv[0], uv[1] - e.uv[1]))
+                c.radius, c.source = e.radius, e.source
+                c.flagged = c.deviation > max(MARK_WARN_PX, c.radius or 0.0)
+            out[img] = c
+        return out
+
+    def epipolar(self, point: str, image: str, samples: int = 96) -> np.ndarray | None:
+        """Pixels (k, 2) in ``image`` of the line of sight through the only mark of ``point``, or None."""
+        if self.recon is None:
+            return None
+        reg = self._registered()
+        marks = {img: uv for img, uv in self.marks_of(point).items() if img in reg and img != image}
+        if len(marks) != 1 or image not in reg or len(self.marks_of(point)) != 1:
+            return None
+        from topolux.core.camera import pixel_to_normalized
+        from topolux.core.rolling_shutter import pose_project
+
+        (src, uv), = marks.items()
+        im = self.recon.images[reg[src]]
+        pose = self.recon.poses[reg[src]]
+        xn = pixel_to_normalized(np.asarray(uv, float).reshape(1, 2), self.recon.cameras[im.camera_id].brown)[0]
+        d = pose.R.T @ np.array([xn[0], xn[1], 1.0])
+        d /= np.linalg.norm(d)
+        C = -pose.R.T @ pose.t
+        near, far = self._depth_range(C, d, point)
+        depths = np.geomspace(near, far, samples)
+        P = C + depths[:, None] * d
+        tim = self.recon.images[reg[image]]
+        cam = self.recon.cameras[tim.camera_id]
+        px, z = pose_project(P, self.recon.poses[reg[image]], cam)
+        w, h = tim.width or cam.width, tim.height or cam.height
+        ok = np.isfinite(px).all(axis=1) & (z > 0)
+        ok &= (px[:, 0] > -w) & (px[:, 0] < 2 * w) & (px[:, 1] > -h) & (px[:, 1] < 2 * h)
+        inside = ok & (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
+        if inside.sum() < 2:
+            return None
+        return px[ok]
+
+    def _depth_range(self, C: np.ndarray, d: np.ndarray, point: str) -> tuple[float, float]:
+        """Distances along a ray where the scene can be: from the model points, else the surveyed point."""
+        if len(self.recon.points):
+            P = self.recon.points
+            if len(P) > 20000:
+                P = P[:: len(P) // 20000 + 1]
+            t = (P - C) @ d
+            t = t[t > 0]
+            if len(t) >= 10:
+                lo, hi = np.percentile(t, [1, 99])
+                return max(float(lo) * 0.5, 1e-3), float(hi) * 2.0
+        X = self._model_xyz(point)
+        if X is not None:
+            r = float(np.linalg.norm(X - C))
+            if r > 0:
+                return r / 3.0, r * 3.0
+        cs = self.recon.centers()
+        b = float(np.median(np.linalg.norm(cs - cs.mean(axis=0), axis=1))) if len(cs) > 1 else 1.0
+        return max(b, 1e-3) * 0.5, max(b, 1e-3) * 100.0
 
     def summary(self) -> dict:
         roles = [p.role for p in self.points.values()]

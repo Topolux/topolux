@@ -24,8 +24,19 @@ import math
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QImageReader, QKeySequence, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QImageReader,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -33,6 +44,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsPathItem,
     QHBoxLayout,
@@ -63,6 +75,7 @@ DEFAULT_SIGMA = (0.02, 0.02, 0.03)
 POINTS_FILE = "control_points.csv"  # written beside topolux.toml
 MARKS_FILE = "control_marks.csv"
 ZOOM_SPAN = 360  # image pixels across the view when zoomed to a point
+OVERVIEW_SIZE = 168  # longest side of the overview in the corner of the photo, screen pixels
 
 _pool = ThreadPoolExecutor(1, thread_name_prefix="topolux-marking")
 
@@ -118,18 +131,138 @@ def _marker(kind: str) -> QGraphicsPathItem:
     return item
 
 
+class Overview(QWidget):
+    """The whole photo, small, in a corner of the photo view, with the part in view as a frame.
+
+    A click or a drag in it moves the view there. It hides while the whole photo
+    is in view.
+    """
+
+    def __init__(self, view: "MarkView"):
+        super().__init__(view)
+        self.view = view
+        self.thumb = QPixmap()
+        self.enabled = True
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(tr("Part of the photo in view; click to move there"))
+        self.hide()
+
+    def set_image(self, img: QImage):
+        if img.isNull():
+            self.thumb = QPixmap()
+        else:
+            self.thumb = QPixmap.fromImage(img.scaled(QSize(OVERVIEW_SIZE, OVERVIEW_SIZE), Qt.KeepAspectRatio,
+                                                      Qt.SmoothTransformation))
+        self.setFixedSize(self.thumb.size() + QSize(4, 4) if not self.thumb.isNull() else QSize(0, 0))
+        self.refresh()
+
+    def _scale(self) -> float:
+        w = self.view.item.pixmap().width()
+        return self.thumb.width() / w if w else 0.0
+
+    def visible_rect(self) -> QRectF:
+        """The part of the photo in view, in image pixels."""
+        r = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
+        return r.intersected(self.view.item.boundingRect())
+
+    def refresh(self):
+        pm = self.view.item.pixmap()
+        show = self.enabled and not self.thumb.isNull() and not pm.isNull()
+        if show:
+            r = self.visible_rect()
+            show = r.width() < pm.width() * 0.98 or r.height() < pm.height() * 0.98
+        if show:
+            vp = self.view.viewport().geometry()
+            self.move(vp.right() - self.width() - 8, vp.bottom() - self.height() - 8)
+            self.raise_()
+        self.setVisible(show)
+        if show:
+            self.update()
+
+    def paintEvent(self, _ev):  # noqa: N802 - Qt naming
+        if self.thumb.isNull():
+            return
+        c = theme.colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(c.viewer_bg))
+        p.drawPixmap(2, 2, self.thumb)
+        k = self._scale()
+        r = self.visible_rect()
+        frame = QRectF(2 + r.x() * k, 2 + r.y() * k, max(r.width() * k, 3), max(r.height() * k, 3))
+        pen = QPen(QColor(c.accent))
+        pen.setWidthF(2.0)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(frame)
+        for item, col in ((self.view.guess, c.warn), (self.view.mark, c.ok)):
+            if item.isVisible():
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(col))
+                p.drawEllipse(QPointF(2 + item.pos().x() * k, 2 + item.pos().y() * k), 3.0, 3.0)
+        p.setPen(QPen(QColor(c.border)))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRect(0, 0, self.width() - 1, self.height() - 1))
+        p.end()
+
+    def _go(self, pos):
+        k = self._scale()
+        if k > 0:
+            self.view.centerOn(QPointF((pos.x() - 2) / k, (pos.y() - 2) / k))
+            self.refresh()
+
+    def mousePressEvent(self, ev):  # noqa: N802
+        if ev.button() == Qt.LeftButton:
+            self._go(ev.position())
+        ev.accept()
+
+    def mouseMoveEvent(self, ev):  # noqa: N802
+        if ev.buttons() & Qt.LeftButton:
+            self._go(ev.position())
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev):  # noqa: N802
+        ev.accept()
+
+
 class MarkView(ImageView):
-    """Photo view: a click places the mark, a drag moves the view, a right click removes the mark."""
+    """Photo view: a click places the mark, a drag moves the view, a right click removes the mark.
+
+    Besides the mark it draws the prediction (a dashed cross), the area where
+    the point should be (a shaded circle in image pixels) and the line of sight
+    through a first mark in another photo (a dashed line).
+    """
 
     placed = Signal(float, float)
     removed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        c = theme.colors()
         self.mark = _marker("mark")
         self.guess = _marker("guess")
-        self.scene().addItem(self.mark)
-        self.scene().addItem(self.guess)
+        self.area = QGraphicsEllipseItem()
+        pen = QPen(QColor(c.warn))
+        pen.setCosmetic(True)
+        pen.setWidthF(1.5)
+        pen.setStyle(Qt.DashLine)
+        self.area.setPen(pen)
+        fill = QColor(c.warn)
+        fill.setAlpha(38)
+        self.area.setBrush(QBrush(fill))
+        self.area.setZValue(4)
+        self.area.hide()
+        self.line = QGraphicsPathItem()
+        lp = QPen(QColor(c.accent))
+        lp.setCosmetic(True)
+        lp.setWidthF(2.0)
+        lp.setStyle(Qt.DashLine)
+        self.line.setPen(lp)
+        self.line.setZValue(3)
+        self.line.hide()
+        for item in (self.line, self.area, self.mark, self.guess):
+            self.scene().addItem(item)
+        self.overview = Overview(self)
         self._press = None
         self.setCursor(Qt.CrossCursor)
         self.viewport().setCursor(Qt.CrossCursor)
@@ -137,18 +270,35 @@ class MarkView(ImageView):
     def show_image(self, img: QImage) -> bool:
         if img.isNull():
             self.clear()
+            self.overview.set_image(QImage())
             return False
         self.item.setPixmap(QPixmap.fromImage(img))
         self.scene().setSceneRect(self.item.boundingRect())
+        self.overview.set_image(img)
         return True
 
-    def set_marks(self, mark, guess):
+    def set_marks(self, mark, guess, radius: float | None = None, line=None):
         for item, uv in ((self.mark, mark), (self.guess, guess)):
             if uv is None:
                 item.hide()
             else:
                 item.setPos(float(uv[0]), float(uv[1]))
                 item.show()
+        if guess is not None and radius:
+            r = float(radius)
+            self.area.setRect(QRectF(float(guess[0]) - r, float(guess[1]) - r, 2 * r, 2 * r))
+            self.area.show()
+        else:
+            self.area.hide()
+        if line is not None and len(line) >= 2:
+            path = QPainterPath(QPointF(float(line[0][0]), float(line[0][1])))
+            for u, v in line[1:]:
+                path.lineTo(float(u), float(v))
+            self.line.setPath(path)
+            self.line.show()
+        else:
+            self.line.hide()
+        self.overview.refresh()
 
     def zoom_to(self, uv, span: float = ZOOM_SPAN):
         """Centre ``uv`` with about ``span`` image pixels across the view."""
@@ -158,6 +308,29 @@ class MarkView(ImageView):
         s = max(min(vp.width(), vp.height()) / span, 0.05)
         self.scale(s, s)
         self.centerOn(QPointF(float(uv[0]), float(uv[1])))
+        self.overview.refresh()
+
+    def zoom_to_rect(self, rect: QRectF, margin: float = 1.15):
+        """Fit ``rect`` (image pixels) in the view, with a margin."""
+        c = rect.center()
+        span = max(rect.width(), rect.height(), ZOOM_SPAN / 2) * margin
+        self.zoom_to((c.x(), c.y()), span)
+
+    def fit(self):
+        super().fit()
+        self.overview.refresh()
+
+    def resizeEvent(self, ev):  # noqa: N802 - Qt naming
+        super().resizeEvent(ev)
+        self.overview.refresh()
+
+    def wheelEvent(self, ev):  # noqa: N802
+        super().wheelEvent(ev)
+        self.overview.refresh()
+
+    def scrollContentsBy(self, dx, dy):  # noqa: N802
+        super().scrollContentsBy(dx, dy)
+        self.overview.refresh()
 
     def mousePressEvent(self, ev):  # noqa: N802 - Qt naming
         self._press = ev.position() if ev.button() == Qt.LeftButton else None
@@ -320,6 +493,7 @@ class ControlPage(QWidget):
         self._meta: Future | None = None
         self._filling = False
         self._image_cache: tuple[str, QImage] | None = None
+        self._checks = None
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 18)
         lay.setSpacing(12)
@@ -426,7 +600,11 @@ class ControlPage(QWidget):
         self.prev_btn = button("", "flat", "back", lambda: self._step(-1), tr("Previous photo (P)"))
         self.next_btn = button("", "flat", "next", lambda: self._step(1), tr("Next photo (N)"))
         self.fit_btn = button("", "flat", "fit", self._fit, tr("Whole photo (F)"))
-        for b in (self.remove_btn, self.prev_btn, self.next_btn, self.fit_btn):
+        self.overview_btn = button("", "flat", "image", None, tr("Overview of the whole photo (O)"))
+        self.overview_btn.setCheckable(True)
+        self.overview_btn.setChecked(True)
+        self.overview_btn.toggled.connect(self.toggle_overview)
+        for b in (self.remove_btn, self.prev_btn, self.next_btn, self.fit_btn, self.overview_btn):
             bar.addWidget(b)
         rl.addLayout(bar)
         self.hint = label("", "hint", wrap=True)
@@ -436,7 +614,8 @@ class ControlPage(QWidget):
         self.view.removed.connect(self.remove_mark)
         rl.addWidget(self.view, 1)
         rl.addWidget(label(tr("Drag to move the photo, scroll to zoom, right click to remove the mark. "
-                              "N and P open the next and previous photo, F the whole photo."), "muted", wrap=True))
+                              "N and P open the next and previous photo, F the whole photo, O the overview."),
+                           "muted", wrap=True))
         split.addWidget(right)
         split.setStretchFactor(0, 2)
         split.setStretchFactor(1, 5)
@@ -444,6 +623,7 @@ class ControlPage(QWidget):
         self.split = split
         lay.addWidget(split, 1)
         for key, slot in (("N", lambda: self._step(1)), ("P", lambda: self._step(-1)), ("F", self._fit),
+                          ("O", self.overview_btn.toggle),
                           (QKeySequence.Delete, self.remove_mark), ("Backspace", self.remove_mark)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
@@ -611,7 +791,11 @@ class ControlPage(QWidget):
                     mk.setToolTip(tr("Mark the point in at least two photos"))
                 else:
                     errs = s.mark_errors(n) if s.recon is not None else {}
-                    if errs:
+                    bad = [img for img, ch in s.check_marks(n).items() if ch.flagged] if s.recon is not None else []
+                    if bad:
+                        mk.setForeground(QColor(c.danger))
+                        mk.setToolTip(tr("A mark of this point disagrees with the others: {i}", i=", ".join(bad)))
+                    elif errs:
                         mk.setToolTip(tr("Largest mark error {e} px", e=f"{max(errs.values()):.1f}"))
                 t.setItem(i, C_PHOTOS, mk)
                 r = res.get(n)
@@ -673,38 +857,64 @@ class ControlPage(QWidget):
         self.point = name
         self._fill_photos(keep=not changed)
 
-    def _photo_rows(self) -> list[tuple[str, tuple | None, tuple | None, str]]:
-        """(image, mark, prediction, source) for the selected point: marked photos, then suggestions."""
+    def _photo_rows(self) -> list[tuple[str, tuple | None, tuple | None, str, float | None]]:
+        """(image, mark, prediction, source, radius) for the selected point: marked photos, then suggestions."""
         s = self.session
         if s is None or self.point is None:
             return []
         marks = s.marks_of(self.point)
-        rows = [(img, uv, None, "mark") for img, uv in sorted(marks.items())]
+        rows = [(img, uv, None, "mark", None) for img, uv in sorted(marks.items())]
         sug = s.suggestions(self.point)
-        rows += [(x.image, None, x.uv, x.source) for x in sug]
+        rows += [(x.image, None, x.uv, x.source, x.radius) for x in sug]
         if self.all_photos.isChecked() or not sug:
             have = {r[0] for r in rows}
-            rows += [(n, None, None, "") for n in sorted(s.photos) if n not in have]
+            rows += [(n, None, None, "", None) for n in sorted(s.photos) if n not in have]
         return rows
+
+    def _mark_checks(self) -> dict:
+        s = self.session
+        if s is None or self.point is None or self.point not in s.points:
+            return {}
+        if self._checks is None or self._checks[0] != self.point:
+            self._checks = (self.point, s.check_marks(self.point))
+        return self._checks[1]
 
     def _fill_photos(self, keep: bool = True):
         c = theme.colors()
         cur = self.image if keep else None
         self.photos.blockSignals(True)
         self.photos.clear()
+        self._checks = None
         rows = self._photo_rows()
+        checks = self._mark_checks()
         src_text = {"marks": tr("from your marks"), "model": tr("from the aligned model"),
                     "gps": tr("from the photo GPS")}
         pick = None
-        for img, mark, guess, src in rows:
+        for img, mark, guess, src, radius in rows:
             it = QListWidgetItem(img)
             it.setData(Qt.UserRole, (img, mark, guess))
+            it.setData(Qt.UserRole + 1, radius)
+            it.setData(Qt.UserRole + 2, src)
             if mark is not None:
-                it.setIcon(icons.icon("check", c.ok, 16))
-                it.setToolTip(tr("Marked"))
+                ch = checks.get(img)
+                if ch is not None and ch.error is not None:
+                    it.setText(f"{img}   ·   {ch.error:.1f} px")
+                if ch is not None and ch.flagged:
+                    it.setIcon(icons.icon("alert", c.danger, 16))
+                    it.setForeground(QColor(c.danger))
+                    it.setToolTip(self._check_text(ch))
+                else:
+                    it.setIcon(icons.icon("check", c.ok, 16))
+                    tip = tr("Marked")
+                    if ch is not None and ch.deviation is not None:
+                        tip += " · " + tr("{d} px from the expected position", d=f"{ch.deviation:.1f}")
+                    it.setToolTip(tip)
             elif guess is not None:
                 it.setIcon(icons.icon("target", c.warn, 16))
-                it.setToolTip(tr("Expected position {s}", s=src_text.get(src, "")))
+                tip = tr("Expected position {s}", s=src_text.get(src, ""))
+                if radius:
+                    tip += " · " + tr("within {r} px", r=f"{radius:.0f}")
+                it.setToolTip(tip)
             else:
                 it.setIcon(icons.icon("circle", c.muted, 16))
             self.photos.addItem(it)
@@ -721,14 +931,25 @@ class ControlPage(QWidget):
         else:
             self.image = None
             self.view.clear()
+            self.view.overview.set_image(QImage())
             self.view.set_marks(None, None)
             self.photo_title.setText("")
         self._update()
+
+    @staticmethod
+    def _check_text(ch) -> str:
+        d = f"{ch.deviation:.0f}"
+        if ch.others:
+            return tr("This mark is {d} px from where the other marks put the point; one of them is probably on "
+                      "another target.", d=d)
+        return tr("This mark is {d} px from the expected position, outside the shaded circle; check that it is "
+                  "on the right target.", d=d)
 
     def _photo_selected(self, item, _prev=None, zoom: bool = True):
         if item is None or self.session is None:
             return
         img, mark, guess = item.data(Qt.UserRole)
+        radius = item.data(Qt.UserRole + 1)
         same = img == self.image
         self.image = img
         n = self.photos.row(item) + 1
@@ -739,15 +960,40 @@ class ControlPage(QWidget):
                 q = load_image(ph.path) if ph is not None else QImage()
                 self._image_cache = (img, q)
             self.view.show_image(self._image_cache[1])
-        self.view.set_marks(mark, guess)
+        line = None
+        if mark is None and self.point is not None:
+            try:
+                line = self.session.epipolar(self.point, img)
+            except Exception as exc:  # noqa: BLE001 - a failed line only loses the drawing
+                log.debug("no line of sight for %s in %s: %s", self.point, img, exc)
+        self.view.set_marks(mark, guess, radius, line)
         target = mark or guess
         if zoom or not same:
             if target is not None:
-                self.view.zoom_to(target)
+                span = ZOOM_SPAN if mark is not None or not radius else max(ZOOM_SPAN, 2.6 * float(radius))
+                self.view.zoom_to(target, span)
+            elif line is not None:
+                self.view.zoom_to_rect(self._line_rect(line))
             else:
                 self.view._fit = True
                 self.view.fit()
         self._update()
+
+    def _line_rect(self, line) -> QRectF:
+        """Bounding box of the part of a line inside the photo."""
+        pm = self.view.item.pixmap()
+        w, h = pm.width() or 1, pm.height() or 1
+        xs = [min(max(float(u), 0.0), w) for u, _ in line]
+        ys = [min(max(float(v), 0.0), h) for _, v in line]
+        return QRectF(min(xs), min(ys), max(max(xs) - min(xs), 1.0), max(max(ys) - min(ys), 1.0))
+
+    def _source(self) -> str:
+        it = self.photos.currentItem()
+        return (it.data(Qt.UserRole + 2) or "") if it is not None else ""
+
+    def toggle_overview(self, on: bool):
+        self.view.overview.enabled = bool(on)
+        self.view.overview.refresh()
 
     def _step(self, d: int):
         n = self.photos.count()
@@ -1070,12 +1316,24 @@ class ControlPage(QWidget):
             return tr("No photo to show for {p}.", p=self.point)
         p = self.point
         if (p, self.image) in s.marks:
-            return tr("{p} is marked in this photo. Click again to move the mark, right click to remove it.", p=p)
+            text = tr("{p} is marked in this photo. Click again to move the mark, right click to remove it.", p=p)
+            ch = self._mark_checks().get(self.image)
+            if ch is not None and ch.flagged:
+                text = self._check_text(ch) + " " + text
+            return text
         guess = self.view.guess.isVisible()
         if s.points[p].role == "mtp":
             text = tr("Click the same spot of tie point {p} in this photo to mark it.", p=p)
         else:
             text = tr("Click the centre of the target of {p} in this photo to mark it.", p=p)
-        if guess:
+        src = self._source()
+        if guess and src == "marks":
+            text += " " + tr("The dashed cross is where your marks put it; it should be inside the shaded circle.")
+        elif guess and self.view.area.isVisible():
+            text += " " + tr("The dashed cross is only an estimate from the photo positions; the point should be "
+                             "inside the shaded circle. Look for the target there.")
+        elif guess:
             text += " " + tr("The dashed circle shows where it is expected.")
+        if self.view.line.isVisible():
+            text += " " + tr("The dashed line is the line of sight through your first mark: the point lies on it.")
         return text

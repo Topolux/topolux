@@ -124,21 +124,39 @@ points are measured in the photos.
    types in one point by hand instead: name, role, X, Y, Z and the accuracy
    of each coordinate (0.02, 0.02 and 0.03 m unless you change them).
 2. Pick a point in the table. The photo list shows the photos it is marked
-   in (✓) and the photos that should show it, best first. A dashed circle
-   marks where the point is expected and the photo opens zoomed on it.
+   in (✓) and the photos that should show it, best first (the predicted
+   spot nearest the photo centre first, where a prediction is most
+   reliable). A dashed cross marks the most likely spot and a shaded circle
+   the area where the point should be; the photo opens zoomed on that area.
+   The circle is sized from the accuracy of the prediction: wide while the
+   model is placed only with the photo GPS, tight once the point is marked
+   in two photos. Hover a photo in the list for the size in pixels.
 3. Click the centre of the target to mark it; the next photo opens by
    itself. The line above the photo says what a click does for the point
-   and photo shown: mark the point, move its mark, or mark a tie point. Drag to move, scroll to zoom, right click (or Delete) removes the
-   mark, N and P go to the next and previous photo, F shows the whole photo.
-4. Set the **Role** of each point: **Control** points fix the model,
+   and photo shown: mark the point, move its mark, or mark a tie point.
+   After the first mark, the other photos show a dashed line: the line of
+   sight through that mark, on which the point must lie. Drag to move,
+   scroll to zoom, right click (or Delete) removes the mark, N and P go to
+   the next and previous photo, F shows the whole photo. While zoomed in, a
+   small overview in the corner shows the whole photo with the part in view
+   framed; click it to move there, press O (or the button above the photo)
+   to hide or show it.
+4. Each mark is checked against the prediction made without it. The photo
+   list shows the reprojection error of each mark (in pixels) once the
+   point is marked in two photos; a mark that lies outside the expected area
+   of the others (or, for a first mark, outside the shaded circle) is shown
+   in red with a warning, and the point's photo count in the table turns
+   red. With two marks that disagree, the one inside the circle of the
+   prediction is usually the right one; a third mark settles it.
+5. Set the **Role** of each point: **Control** points fix the model,
    **Check** points are left out of the adjustment and measure its accuracy.
-5. **New tie point** adds a manual tie point (MTP1, MTP2, ...): a point
+6. **New tie point** adds a manual tie point (MTP1, MTP2, ...): a point
    without coordinates, marked in a few photos where automatic matching is
    weak, such as a roof corner seen from the nadir and the oblique cameras,
    or photos from two flying heights. The bundle adjustment ties those
    photos through it; the report lists its photos and reprojection error.
    Tie points show in italics, without coordinates.
-6. Double-click a name or a coordinate in the table to correct it; type a
+7. Double-click a name or a coordinate in the table to correct it; type a
    comma or a point as the decimal mark. A new name keeps the point's marks.
    Right click a point for **Edit point…** (every field, including the
    accuracies, and coordinates for a tie point, which turns it into a
@@ -149,10 +167,17 @@ Where the expected positions come from:
 - before any processing, from the GPS position, height and gimbal angles of
   each photo (drone photos looking down); expect tens of pixels of error;
 - after **Find the points in the photos**, which runs the steps up to
-  georeferencing, from the aligned model. Points marked in two photos
-  measure the offset of a model placed with the photo GPS, and a first mark
-  of a point moves it onto the right line of sight, so the predictions get
-  closer with every mark;
+  georeferencing, from the aligned model. Photo GPS heights often differ
+  from the heights of the survey by metres or tens of metres (barometric
+  or ellipsoidal heights); since control targets lie on the ground, the
+  height of the model's ground around the points measures that offset
+  before any mark, and the predictions are corrected by it. A height error
+  moves a prediction towards or away from the photo centre, differently in
+  each photo, which is why the photos nearest the centre come first.
+  Points marked in two photos then measure how the model sits against the
+  survey: one or two give its offset, three or more its offset, rotation
+  and scale. A first mark of a point moves it onto the right line of
+  sight, so the predictions get closer with every mark;
 - once a point is marked in two aligned photos, from the point
   triangulated from those marks (a fraction of a pixel).
 

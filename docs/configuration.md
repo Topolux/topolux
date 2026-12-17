@@ -119,7 +119,7 @@ for every key.
 | `neighbors`, `max_pair_distance_m`, `sequential_overlap` | 20, none, 10 | Pair selection. |
 | `retrieval_neighbors` | 20 | Retrieval: most similar images matched with each image. |
 | `loop_closure` | `true` | Sequential: also match frames that look alike, so a walk back past the start closes the loop. |
-| `use_gpu` | `"auto"` | `auto`, `yes` or `no`. |
+| `use_gpu` | `"auto"` | `auto`, `yes` or `no`: feature extraction, matching and the solvers of the mapper (global positioning and bundle adjustment, where the COLMAP build has GPU solvers). |
 | `extra_args` | | Extra COLMAP options per command. |
 | `from_model` | | Take the photos' alignment from this aligned model (a `sfm/model` folder) instead of aligning again. A run in parts sets it for each part when the whole block is already aligned, for example after the run stopped for marking the control points. |
 
