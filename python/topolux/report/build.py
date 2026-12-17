@@ -70,6 +70,7 @@ def collect(ctx, out_dir: Path | None = None) -> dict:
     if acc.get("control_not_triangulated"):
         data["warnings"].append("Control points with fewer than two measurements: "
                                 + ", ".join(acc["control_not_triangulated"]))
+    data["warnings"] += [str(w) for w in acc.get("warnings") or []]
     if m.get("dense", {}).get("engine") == "sparse":
         what = "The DSM and orthomosaic use" if cfg.dsm.enabled else "The mesh uses"
         data["warnings"].append(f"{what} the sparse tie points; set backend = \"auto\" or \"sgm\" in [dense] "

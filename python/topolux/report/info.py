@@ -269,16 +269,18 @@ def processing_parameters(cfg, metrics: dict, acc: dict) -> list[dict]:
         ])
 
     s, sfm = cfg.sfm, m.get("sfm", {})
+    n_cam = sfm.get("cameras") or len(acc.get("intrinsics") or [])
     group("Matching and alignment", [
         ("Engine", sfm.get("engine") or s.backend),
         ("Mapper", sfm.get("mapper") or s.mapper),
         ("Camera model", s.camera_model),
-        ("One camera for all photos", s.single_camera),
+        ("One camera for all photos", _one_camera(s.single_camera, n_cam)),
         ("Largest image side (px)", s.max_image_size),
         ("Features per photo (at most)", s.max_num_features),
         ("Pair selection", sfm.get("pairing") or s.pairing),
         ("Neighbours per photo", s.neighbors if (sfm.get("pairing") or s.pairing).startswith("spatial") else None),
         ("Image pairs matched", sfm.get("pairs")),
+        ("Image pairs with verified matches", sfm.get("verified_pairs")),
         ("GPU", sfm.get("gpu") if "gpu" in sfm else s.use_gpu),
     ])
 
@@ -415,3 +417,12 @@ def colmap_version(exe: str | None) -> str | None:
         return None
     m = re.search(r"COLMAP\s+([0-9][^\s]*)", (out.stdout or "") + (out.stderr or ""))
     return m.group(1) if m else None
+
+
+def _one_camera(forced: bool, cameras) -> str:
+    """Whether all photos share one camera: set in the project, or because the photos come from one camera."""
+    if forced:
+        return "yes (set in the project)"
+    if cameras == 1:
+        return "yes (all photos come from one camera)"
+    return f"no ({cameras} cameras)" if cameras else "no"

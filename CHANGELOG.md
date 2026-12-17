@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.24.3
+
+Bundle adjustment keeps every GCP it is given, and the report says when the
+adjustment made the model worse.
+
+- **GCP marks are no longer dropped between rounds:** the outlier step
+  between adjustment rounds dropped every observation above
+  `outlier_px` times its sigma, GCP marks included (2 px with the default
+  0.5 px GCP sigma). After a first round that had not converged, all marks
+  of a GCP could be dropped, so the next round ran with fewer GCPs than
+  measured, and with camera positions left out the block could tilt and
+  change its focal length freely. Control point marks (GCPs and manual tie
+  points) now always stay in; marks above the limit are named in the log
+  with the photo and the error.
+- **Camera positions decided from usable GCPs:** with `use_positions =
+  "auto"` the positions are left out only when three or more surveyed GCPs
+  are marked in two or more aligned photos and spread over an area. GCPs
+  that lie nearly on one line keep the positions in, because they do not
+  fix the tilt of the block.
+- **No zero residuals for GCPs without marks:** a GCP that had no marks in
+  the adjustment is no longer listed with a zero residual or counted in the
+  GCP RMSE and its point count. Its residual comes from its own marks
+  against the adjusted photos, it is marked as not held in the report and
+  the GUI, and the log and the report name it.
+- **Warnings when the adjustment makes things worse:** the log and the
+  report warn when the check point RMSE after the adjustment is more than
+  twice the one after georeferencing (and worse by more than 5 cm), when a
+  focal length moves by more than 5 %, and when the last round stops at
+  `max_iterations` before it converges.
+- **Report details:** the calibration table calls its rows "aligned"
+  (after the alignment, the start of the adjustment) and "adjusted"
+  instead of "initial" and "final". "One camera for all photos" says yes
+  when the photos come from one camera even if the setting is off. The
+  processing parameters list the image pairs with verified matches next
+  to the pairs that were matched.
+
 ## 1.24.2
 
 Gaussian splats sized to the memory, and mesh textures with far fewer pages.

@@ -452,3 +452,103 @@ def test_manual_tie_points(perturbed_survey):
     assert np.allclose([row["x"], row["y"], row["z"]], truth, atol=0.05)
     assert "MTP1" not in res.report.get("control_not_triangulated", [])
     assert res.report["cp_stats"]["rmse_xyz"] < 0.03
+
+
+def test_gcp_marks_stay_in_the_adjustment(perturbed_survey):
+    """GCP marks above the outlier limit after a round stay in: every GCP keeps its marks and its residual."""
+    import dataclasses
+
+    from topolux.ba import AdjustSettings, adjust
+    from topolux.core.model import ControlObservation, ControlSet, Reconstruction
+
+    ctx = perturbed_survey
+    recon = Reconstruction.load(ctx.artifacts["georef"])
+    for im in recon.images.values():  # consumer GNSS: the GCPs alone hold the model
+        im.prior = dataclasses.replace(im.prior, sigma=(2.0, 2.0, 3.0))
+    control = ControlSet.load(ctx.artifacts["control"])
+    rng = np.random.default_rng(3)
+    marks = []
+    for o in control.observations:  # marks 2.5 to 3.5 px off, above 4 x the 0.5 px GCP sigma
+        a = rng.uniform(0, 2 * np.pi)
+        r = rng.uniform(2.5, 3.5) if control.points[o.point].role == "gcp" else 0.0
+        marks.append(ControlObservation(o.point, o.image, (o.uv[0] + r * np.cos(a), o.uv[1] + r * np.sin(a))))
+    control.observations = marks
+    res = adjust(recon, control, AdjustSettings(refine_intrinsics=("f", "pp", "k1", "k2"), rounds=2))
+    rep = res.report
+    gcps = [n for n, p in control.points.items() if p.role == "gcp"]
+    rows = {r["name"]: r for r in rep["gcp_residuals"]}
+    assert sorted(rows) == sorted(gcps)
+    for n in gcps:
+        assert rows[n]["used"] and rows[n]["views"] == len(control.observations_of(n)) >= 2
+    assert rep["gcp_stats"]["n"] == len(gcps) and "gcp_not_used" not in rep
+    assert rep["positions"]["used"] is False
+    assert rep["cp_stats"]["rmse_xyz"] < 0.5
+
+
+def test_gcp_without_marks_is_not_counted(perturbed_survey):
+    """A GCP whose marks are left out of the adjustment gets no zero residual and is not in the GCP RMSE."""
+    import importlib
+
+    from topolux.ba import AdjustSettings
+    from topolux.core.model import ControlSet, Reconstruction
+
+    A = importlib.import_module("topolux.ba.adjust")
+    ctx = perturbed_survey
+    recon = Reconstruction.load(ctx.artifacts["georef"])
+    control = ControlSet.load(ctx.artifacts["control"])
+    gone = sorted(n for n, p in control.points.items() if p.role == "gcp")[0]
+    build = A.build_problem
+
+    def without(recon_, control_, s, inliers=None):  # the problem as if all marks of one GCP had been dropped
+        prob, lay = build(recon_, control_, s, inliers)
+        j = lay.gcp_first + lay.gcp_names.index(gone)
+        keep = prob.obs_point != j
+        lay.obs_image, lay.obs_key = lay.obs_image[keep], lay.obs_key[keep]
+        return prob.select_observations(keep), lay
+
+    A.build_problem = without
+    try:
+        rep = A.adjust(recon, control, AdjustSettings(refine_intrinsics=("f", "pp"), rounds=1)).report
+    finally:
+        A.build_problem = build
+    rows = {r["name"]: r for r in rep["gcp_residuals"]}
+    assert rep["gcp_not_used"] == [gone]
+    assert rows[gone]["used"] is False and rows[gone]["views"] >= 2
+    assert abs(rows[gone]["dz"]) + abs(rows[gone]["dx"]) > 0  # from its own marks, not its coordinates
+    assert rep["gcp_stats"]["n"] == len(rows) - 1
+
+
+def test_positions_kept_when_gcps_lie_on_a_line(perturbed_survey):
+    import dataclasses
+
+    from topolux.ba.adjust import positions_auto
+    from topolux.core.model import ControlSet, Reconstruction
+
+    ctx = perturbed_survey
+    recon = Reconstruction.load(ctx.artifacts["georef"])
+    for im in recon.images.values():
+        im.prior = dataclasses.replace(im.prior, sigma=(2.0, 2.0, 3.0))
+    control = ControlSet.load(ctx.artifacts["control"])
+    gcps = sorted(n for n, p in control.points.items() if p.role == "gcp")
+    assert not positions_auto(recon, control)[0]
+    a, b = control.points[gcps[0]].xyz, control.points[gcps[1]].xyz
+    for k, n in enumerate(gcps[2:], 2):  # every other GCP moved onto the line through the first two
+        control.points[n].xyz = a + (b - a) * k + np.array([0.0, 0.0, control.points[n].xyz[2] - a[2]])
+    used, why = positions_auto(recon, control)
+    assert used and "line" in why
+
+
+def test_adjustment_warnings():
+    from topolux.stages.adjust import adjustment_warnings
+
+    before = {"cp_stats": {"n": 3, "rmse_xy": 0.10, "rmse_z": 0.25}}
+    good = {"cp_stats": {"n": 3, "rmse_xy": 0.05, "rmse_z": 0.08}, "rounds": [{"termination": "function_tolerance"}],
+            "intrinsics": [{"label": "cam", "before": {"fx": 1000.0}, "after": {"fx": 1010.0}}]}
+    assert adjustment_warnings(before, good) == []
+    bad = {"cp_stats": {"n": 3, "rmse_xy": 0.15, "rmse_z": 2.3}, "gcp_not_used": ["4", "5"],
+           "rounds": [{"termination": "max_iterations", "iterations": 50}],
+           "intrinsics": [{"label": "cam", "before": {"fx": 1000.0}, "after": {"fx": 1130.0}}]}
+    w = adjustment_warnings(before, bad)
+    assert len(w) == 4
+    assert any("4, 5" in x for x in w) and any("iteration limit" in x for x in w)
+    assert any("vertical check point RMSE" in x for x in w) and any("+13.0 %" in x for x in w)

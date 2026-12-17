@@ -23,6 +23,37 @@ def settings_from_config(cfg) -> AdjustSettings:
                           a.rolling_shutter, a.readout_ms, cfg.rig)
 
 
+WORSE_FACTOR = 2.0  # check point RMSE after the adjustment above this many times the one before it ...
+WORSE_MIN_M = 0.05  # ... and worse by more than this many metres
+FOCAL_CHANGE = 0.05  # relative focal length change in the adjustment worth a warning
+
+
+def adjustment_warnings(before: dict, after: dict) -> list[str]:
+    """Signs that the adjustment made the model worse than the georeferencing before it."""
+    out = []
+    if after.get("gcp_not_used"):
+        out.append("GCPs without marks in the adjustment: " + ", ".join(after["gcp_not_used"])
+                   + ". They did not hold the model and are not in the GCP RMSE.")
+    rounds = after.get("rounds") or []
+    if rounds and rounds[-1].get("termination") == "max_iterations":
+        out.append(f"The bundle adjustment stopped at its iteration limit ({rounds[-1].get('iterations')}) before "
+                   "it converged; raise adjust.max_iterations and run it again.")
+    b, a = before.get("cp_stats") or {}, after.get("cp_stats") or {}
+    if b.get("n") and a.get("n"):
+        for key, what in (("rmse_xy", "horizontal"), ("rmse_z", "vertical")):
+            x0, x1 = b.get(key), a.get(key)
+            if x0 is not None and x1 is not None and x1 > WORSE_FACTOR * x0 and x1 - x0 > WORSE_MIN_M:
+                out.append(f"The {what} check point RMSE got worse in the bundle adjustment: {x0:.3f} m after "
+                           f"georeferencing, {x1:.3f} m after the adjustment. Check the GCP marks and whether "
+                           "enough GCPs, spread over the area, held the model.")
+    for c in after.get("intrinsics") or []:
+        f0, f1 = (c.get("before") or {}).get("fx"), (c.get("after") or {}).get("fx")
+        if f0 and f1 and abs(f1 / f0 - 1.0) > FOCAL_CHANGE:
+            out.append(f"{c.get('label') or 'Camera'}: the focal length moved by {100 * (f1 / f0 - 1.0):+.1f} % in "
+                       f"the adjustment ({f0:.2f} to {f1:.2f} px); with weak height control this bends the model.")
+    return out
+
+
 @STAGES.register("adjust")
 class AdjustStage(BaseStage):
     """Refines poses, intrinsics and points of the georeferenced model.
@@ -32,7 +63,7 @@ class AdjustStage(BaseStage):
     """
 
     name = "adjust"
-    version = "5"
+    version = "6"
     requires = ("georef", "accuracy")
     optional_requires = ("control", "targets")
     provides = ("oriented", "accuracy_final")
@@ -75,6 +106,11 @@ class AdjustStage(BaseStage):
             report["check_stats"] = distance_stats(rows, True)
             report["local_frame"] = {k: acc0[k] for k in ("method", "scale", "axes", "warning", "positions_ignored")
                                      if k in acc0}
+        warnings = adjustment_warnings(acc0, report)
+        for w in warnings:
+            log.warning("%s", w)
+        if warnings:
+            report["warnings"] = warnings
         acc = write_json(out / "accuracy.json", report)
         last = report["rounds"][-1]
         ctx.metrics[self.name] = {

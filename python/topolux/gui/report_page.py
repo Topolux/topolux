@@ -289,7 +289,8 @@ class ReportPage(QWidget):
             self.frames_box.addLayout(strip)
 
     def _fill_points(self, g: dict):
-        rows = [(r, tr("control")) for r in g.get("gcp_residuals", [])]
+        rows = [(r, tr("control") if r.get("used", True) else tr("control, not held"))
+                for r in g.get("gcp_residuals", [])]
         rows += [(r, tr("check")) for r in g.get("cp_residuals", [])]
         self.cp_card.setVisible(bool(rows))
         t = self.cp_table
