@@ -100,3 +100,14 @@ def test_run_stops_before_any_stage_on_a_bad_control_file(tmp_path):
     with pytest.raises(InputError):
         project.run()
     assert not (tmp_path / "out" / "manifest.json").exists()
+
+
+def test_new_settings_keep_earlier_results_up_to_date(tmp_path):
+    from topolux.core.config import Config
+
+    cfg = Config()
+    assert "from_model" not in cfg.section("sfm")
+    assert "columns" not in cfg.section("control")
+    cfg.sfm.from_model = tmp_path
+    cfg.control.columns = ["name", "x", "y", "z"]
+    assert "from_model" in cfg.section("sfm") and "columns" in cfg.section("control")

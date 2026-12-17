@@ -660,7 +660,8 @@ class Config(_Section):
 # the new setting exists.
 QUIET_DEFAULTS: dict[str, dict[str, Any]] = {
     "project": {"extra_images": [], "skip_copies": True},
-    "control": {"pause": "auto"},
+    "control": {"pause": "auto", "columns": None},
+    "sfm": {"from_model": None},
     "dsm": {"area": "photos"},
 }
 
