@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from topolux.core.files import replace_file
 from topolux.georef.crs import epsg_code
 
 log = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ class GeoTiffWriter:
         if self.cog and _to_cog(self._tmp, self.path):
             self._tmp.unlink(missing_ok=True)
         else:
-            self._tmp.replace(self.path)
+            replace_file(self._tmp, self.path)
         return self.path
 
     def _ifd(self, ifd_offset: int) -> bytes:

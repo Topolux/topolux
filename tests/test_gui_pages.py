@@ -1131,3 +1131,37 @@ def test_marking_shows_expected_area_line_checks_and_overview(qapp, tmp_path):
     trow = next(i for i in range(page.table.rowCount()) if page.table.item(i, 0).data(Qt.UserRole) == "G1")
     assert imgs[3] in page.table.item(trow, 5).toolTip()
     page.close()
+
+
+def test_control_page_names_a_point_that_does_not_fit(qapp, tmp_path):
+    """A point marked on another target is named in the table and in the summary."""
+    import numpy as np
+    from PySide6.QtCore import Qt
+    from synthetic import BROWN, CRS, E0, N0, H, W, make_scene
+    from topolux.core.model import Camera, Frame, ImageRecord, Reconstruction
+    from topolux.georef.marking import MarkingSession
+    from topolux.gui.control_page import ControlPage
+    from topolux.io.control import read_observations_csv
+
+    sc = make_scene(tmp_path)
+    recon = Reconstruction(cameras={1: Camera(1, "OPENCV", W, H, BROWN[:8], "test")},
+                           frame=Frame(CRS, (E0, N0, 0.0)))
+    for i, (name, pose) in enumerate(zip(sc.names, sc.poses), 1):
+        recon.images[i] = ImageRecord(i, name, name, 1, W, H)
+        recon.poses[i] = pose
+    recon.save(tmp_path / "model")
+    truth = {(o.point, o.image): np.asarray(o.uv, float) for o in read_observations_csv(tmp_path / "gcp_obs.csv")}
+    page = ControlPage()
+    page.session = s = MarkingSession.open(tmp_path / "images", tmp_path / "gcp.csv", None, CRS,
+                                           model_dir=tmp_path / "model")
+    for name in s.points:
+        for img in [k[1] for k in truth if k[0] == name][:2]:
+            uv = truth[(name, img)] + ((60.0, 0.0) if name == "G2" else (0.0, 0.0))
+            s.set_mark(name, img, tuple(uv))
+    page._fill_points()
+    chk = s.check_points()
+    assert chk["suspects"] == ["G2"]
+    row = next(i for i in range(page.table.rowCount()) if page.table.item(i, 0).data(Qt.UserRole) == "G2")
+    assert "another target" in page.table.item(row, 0).toolTip()
+    assert "G2" in page.rmse.text()
+    page.close()

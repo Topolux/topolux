@@ -60,4 +60,8 @@ class ControlStage(BaseStage):
                                   "mtp": roles.count("mtp"),
                                   "observations": len(cs.observations), "unknown_images": unknown[:20],
                                   "crs": cs.crs}
+        marked = {o.point for o in cs.observations}
+        log.info("%d control points (%d control, %d check, %d tie) in %s, %d marks on %d points",
+                 len(cs.points), roles.count("gcp"), roles.count("cp"), roles.count("mtp"), cs.crs or "the output CRS",
+                 len(cs.observations), len(marked))
         return {"control": path}

@@ -8,6 +8,11 @@ which photos show it and where:
 1. ``marks``: once the point is marked in two aligned photos, it is
    triangulated in the aligned model and projected into every other photo.
    This is the most precise prediction and needs no coordinates.
+1b. ``ray``: once the point is marked in one aligned photo, its line of sight
+   meets the surface of the aligned model (its tie points) at the target, and
+   that point is projected into every other photo. It needs neither
+   coordinates nor a georeferenced model, and the photo GPS heights do not
+   matter.
 2. ``model``: with a georeferenced model from an earlier run, the surveyed
    coordinates are projected into every aligned photo. The points already
    marked measure the offset of a model georeferenced with the photo GPS,
@@ -39,13 +44,41 @@ NADIR_PITCH = -60.0  # gimbal pitch (deg) up to which a photo counts as looking 
 MARK_WARN_PX = 4.0  # a mark further than this (and than the expected area) from its prediction is flagged
 GPS_SIGMA = 5.0  # m, horizontal accuracy of photo positions when the model stores none
 MIN_RADIUS_PX = 6.0  # smallest expected area drawn around a prediction
+RAY_POINTS = 12  # tie points closest to the line of sight of a single mark that give its depth
+RAY_MIN_POINTS = 6
+RAY_MAX_ANGLE = 0.035  # rad (2 degrees): tie points further from the line are not used
+
+
+def ground_height(P: np.ndarray, xy) -> float | None:
+    """Height of the ground at ``xy`` from points ``P`` (N x 3) around it, or ``None`` with too few.
+
+    A plane through the nearest points, fitted again without those above it
+    (cars, plants, walls); the search grows from 1 to 8 m until 12 points are found.
+    """
+    xy = np.asarray(xy, float)
+    d2 = np.sum((P[:, :2] - xy[:2]) ** 2, axis=1)
+    for r in (1.0, 2.0, 4.0, 8.0):
+        near = P[d2 <= r * r]
+        if len(near) >= 12:
+            keep = np.ones(len(near), bool)
+            for _ in range(3):
+                A = np.c_[near[keep, :2] - xy[:2], np.ones(keep.sum())]
+                coef = np.linalg.lstsq(A, near[keep, 2], rcond=None)[0]
+                res = near[:, 2] - (np.c_[near[:, :2] - xy[:2], np.ones(len(near))] @ coef)
+                tol = max(3.0 * 1.4826 * float(np.median(np.abs(res[keep]))), 0.05)
+                new = res < tol
+                if new.sum() < 6 or (new == keep).all():
+                    break
+                keep = new
+            return float(coef[2])
+    return None
 
 
 @dataclass
 class Suggestion:
     image: str
     uv: tuple[float, float] | None  # predicted pixel position, None when only the distance is known
-    source: str  # "marks", "model" or "gps"
+    source: str  # "marks", "ray" (one mark), "model" or "gps"
     distance: float = 0.0  # ranking key: pixels from the image centre, or metres for "gps" without uv
     radius: float | None = None  # px: the point lies inside this circle around uv with about 95 % confidence
 
@@ -355,6 +388,28 @@ class MarkingSession:
         X, errs = triangulate(views, uvs)
         return X, errs, names
 
+    def check_points(self) -> dict:
+        """Which of the surveyed points marked in two or more photos agree with each other.
+
+        See :func:`topolux.georef.solve.check_control`; needs four such points.
+        """
+        from topolux.georef.solve import check_control
+
+        names, model, surveyed, sigma = [], [], [], []
+        if self.recon is None:
+            return {"n": 0}
+        for name, p in self.points.items():
+            Y = self._model_xyz(name)
+            t = self.triangulated(name) if Y is not None else None
+            if t is not None:
+                names.append(name)
+                model.append(t[0])
+                surveyed.append(Y)
+                sigma.append(p.sigma)
+        if len(names) < 4:
+            return {"n": len(names)}
+        return check_control(names, np.asarray(model), np.asarray(surveyed), np.asarray(sigma))
+
     def mark_errors(self, point: str) -> dict[str, float]:
         """Reprojection error (px) of each mark of a point that is marked in two or more aligned photos."""
         t = self.triangulated(point)
@@ -385,6 +440,54 @@ class MarkingSession:
             C = -pose.R.T @ pose.t
             return C + d * float(np.dot(X - C, d))
         return None
+
+    def _mark_ray(self, point: str):
+        """(camera centre, unit direction) of the line of sight through the only mark of ``point``, or None."""
+        from topolux.core.camera import pixel_to_normalized
+
+        reg = self._registered()
+        marks = [(img, uv) for img, uv in self.marks_of(point).items() if img in reg]
+        if len(marks) != 1:
+            return None
+        img, uv = marks[0]
+        im = self.recon.images[reg[img]]
+        pose = self.recon.poses[reg[img]]
+        xn = pixel_to_normalized(np.asarray(uv, float).reshape(1, 2), self.recon.cameras[im.camera_id].brown)[0]
+        d = pose.R.T @ np.array([xn[0], xn[1], 1.0])
+        return -pose.R.T @ pose.t, d / np.linalg.norm(d)
+
+    def _ray_hit(self, C: np.ndarray, d: np.ndarray) -> tuple[float, float] | None:
+        """Distance along a line of sight to the surface of the aligned model, and its spread (m).
+
+        The tie points closest in angle to the line give the depth (their median):
+        a target is where the line meets the model, whatever the georeferencing.
+        """
+        P = self._ground_points()
+        if P is None:
+            return None
+        V = P - C
+        t = V @ d
+        ok = t > 0
+        if ok.sum() < RAY_MIN_POINTS:
+            return None
+        V, t = V[ok], t[ok]
+        ang = np.linalg.norm(V - t[:, None] * d, axis=1) / t
+        near = np.argsort(ang)[:RAY_POINTS]
+        near = near[ang[near] < RAY_MAX_ANGLE]
+        if len(near) < RAY_MIN_POINTS:
+            return None
+        if abs(d[2]) > 0.5:
+            # a steep line: where it crosses the height of each point, so a sloping
+            # cone around the line does not blur the depth
+            depth = V[near, 2] / d[2]
+        else:
+            depth = t[near]
+        depth = depth[depth > 0]
+        if len(depth) < RAY_MIN_POINTS:
+            return None
+        med = float(np.median(depth))
+        spread = float(1.4826 * np.median(np.abs(depth - med)))
+        return med, spread
 
     def _model_xyz(self, point: str) -> np.ndarray | None:
         """Surveyed coordinates of a point in the frame of a georeferenced model."""
@@ -467,25 +570,7 @@ class MarkingSession:
     def _ground_height(self, xy: np.ndarray) -> float | None:
         """Height of the ground of the aligned model at ``xy`` (model frame), from its tie points."""
         P = self._ground_points()
-        if P is None:
-            return None
-        d2 = np.sum((P[:, :2] - xy[:2]) ** 2, axis=1)
-        for r in (1.0, 2.0, 4.0, 8.0):
-            near = P[d2 <= r * r]
-            if len(near) >= 12:
-                # a plane through the nearest points, fitted again without those above it (cars, plants, walls)
-                keep = np.ones(len(near), bool)
-                for _ in range(3):
-                    A = np.c_[near[keep, :2] - xy[:2], np.ones(keep.sum())]
-                    coef = np.linalg.lstsq(A, near[keep, 2], rcond=None)[0]
-                    res = near[:, 2] - (np.c_[near[:, :2] - xy[:2], np.ones(len(near))] @ coef)
-                    tol = max(3.0 * 1.4826 * float(np.median(np.abs(res[keep]))), 0.05)
-                    new = res < tol
-                    if new.sum() < 6 or (new == keep).all():
-                        break
-                    keep = new
-                return float(coef[2])
-        return None
+        return None if P is None else ground_height(P, xy)
 
     def _ground_points(self) -> np.ndarray | None:
         if self.recon is None or len(self.recon.points) < 50:
@@ -533,7 +618,7 @@ class MarkingSession:
         a shift. Without marked points the ground of the model gives the height
         offset, and the horizontal accuracy is that of the photo GPS.
         """
-        src, dst = [], []
+        src, dst, names = [], [], []
         for name in self.points:
             if name == point:
                 continue
@@ -542,6 +627,15 @@ class MarkingSession:
             if t is not None:
                 src.append(Y)
                 dst.append(t[0])
+                names.append(name)
+        if len(src) >= 4:
+            # a point marked on the wrong target would pull every prediction off
+            from topolux.georef.solve import check_control
+
+            bad = set(check_control(names, np.asarray(dst), np.asarray(src)).get("suspects") or ())
+            if bad:
+                src = [y for y, n in zip(src, names) if n not in bad]
+                dst = [x for x, n in zip(dst, names) if n not in bad]
         h_sig, v_sig = self.georef_sigma()
         own = self.points[point].sigma if self.points[point].surveyed else (0.0, 0.0, 0.0)
         own_h, own_v = float(np.hypot(own[0], own[1])), float(own[2])
@@ -582,12 +676,23 @@ class MarkingSession:
             rms = float(np.sqrt(np.mean(np.square(t[1])))) if len(t[1]) else 0.0
             sug = self._project_all(t[0], "marks", marked, radius_px=max(3.0 * rms, MIN_RADIUS_PX), only=only)
         else:
-            X = self._model_xyz(point)
-            if X is not None:
-                X, sh, sv = self._correction(point, X)
-                one = self._one_mark(point, X)
-                sug = self._project_all(X if one is None else one, "model", marked,
-                                        sigma_m=(sh, sv), only=only)
+            ray = self._mark_ray(point) if self.recon is not None else None
+            hit = self._ray_hit(*ray) if ray is not None else None
+            if hit is not None:
+                # one mark: the point is where its line of sight meets the model
+                C, d = ray
+                depth, spread = hit
+                dt = max(spread, 0.01 * depth, 0.1)
+                sh = max(dt * math.sqrt(max(0.0, 1.0 - d[2] ** 2)), 0.1)
+                sug = self._project_all(C + depth * d, "ray", marked, sigma_m=(sh, max(dt * abs(d[2]), 0.1)),
+                                        only=only)
+            else:
+                X = self._model_xyz(point)
+                if X is not None:
+                    X, sh, sv = self._correction(point, X)
+                    one = self._one_mark(point, X)
+                    sug = self._project_all(X if one is None else one, "model", marked,
+                                            sigma_m=(sh, sv), only=only)
         if not sug:
             sug = [x for x in self._gps(point, marked) if only is None or x.image == only]
         return sug

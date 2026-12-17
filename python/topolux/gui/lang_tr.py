@@ -1295,4 +1295,24 @@ TR: dict[str, str] = {
         "başka bir hedefte.",
     "within {r} px": "{r} piksel içinde",
     "{d} px from the expected position": "beklenen konumdan {d} piksel uzakta",
+    "Before any mark, the model's ground is {d} higher than the surveyed heights; the predicted places allow for "
+    "this.":
+        "İşaretlemeden önce modelin zemini ölçülen yüksekliklerden {d} yukarıda; tahmin edilen yerler bunu hesaba "
+        "katıyor.",
+    "Before any mark, the model's ground is {d} lower than the surveyed heights; the predicted places allow for "
+    "this.":
+        "İşaretlemeden önce modelin zemini ölçülen yüksekliklerden {d} aşağıda; tahmin edilen yerler bunu hesaba "
+        "katıyor.",
+    "Some points do not fit the others: {p}. Until their marks are right, the errors above are spread over all "
+    "points.":
+        "Bazı noktalar ötekilerle uyuşmuyor: {p}. İşaretleri düzelene kadar yukarıdaki hatalar tüm noktalara dağılır.",
+    "The marked points do not agree with each other. Check that each point is marked on its own target, in every "
+    "photo.":
+        "İşaretli noktalar birbiriyle uyuşmuyor. Her noktanın her fotoğrafta kendi hedefinde işaretli olduğunu "
+        "kontrol edin.",
+    "This point does not fit the other marked points: they place it {d} away. Its marks may be on another target "
+    "or under another point's name.":
+        "Bu nokta öteki işaretli noktalarla uyuşmuyor: onlara göre {d} uzakta. İşaretleri başka bir hedefte ya da "
+        "başka bir noktanın adı altında olabilir.",
+    "from your first mark": "ilk işaretinizden",
 }

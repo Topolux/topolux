@@ -12,13 +12,13 @@ from __future__ import annotations
 import csv
 import json
 import math
-import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
+from topolux.core.files import replace_file
 from topolux.vector.model import Feature, Layer
 
 KINDS = ("point", "distance", "area", "profile", "sections", "volume")
@@ -156,7 +156,7 @@ class MeasurementStore:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"version": 1, "crs": self.crs,
                                    "measurements": [m.to_dict() for m in self.items]}, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)
+        replace_file(tmp, self.path)
         return self.path
 
 

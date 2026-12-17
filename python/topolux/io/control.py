@@ -114,6 +114,27 @@ def _read_text(path) -> str:
     return raw.decode(enc, errors="replace")
 
 
+_EPSG_IN_NAME = re.compile(r"(?i)(?<![a-z])epsg[\s_:\-]*(\d{4,6})(?!\d)")
+
+
+def crs_from_name(path) -> str | None:
+    """A CRS named in a file name, such as ``points_EPSG4326.csv`` or ``gcp-epsg_32635.txt``.
+
+    Only a code that pyproj knows is returned.
+    """
+    m = _EPSG_IN_NAME.search(Path(str(path)).name)
+    if not m:
+        return None
+    code = f"EPSG:{m.group(1)}"
+    try:
+        from pyproj import CRS
+
+        CRS.from_user_input(code)
+    except Exception:  # noqa: BLE001 - pyproj missing or an unknown code
+        return None
+    return code
+
+
 def accepted_names() -> str:
     """The header words a points file may use, for messages."""
     labels = {"name": "point name", "x": "X / easting", "y": "Y / northing", "z": "Z / height",
@@ -348,8 +369,12 @@ def read_control(points, observations=None, fmt: str = "auto", crs=None, columns
 def read_project_control(cfg) -> ControlSet:
     """The control points of a project, read with its ``[control]`` settings."""
     c = cfg.control
-    return read_control(cfg.resolve(c.file), cfg.resolve(c.observations), c.format, c.crs or cfg.crs.target,
-                        c.columns)
+    used = c.crs or cfg.crs.target
+    named = crs_from_name(c.file) if c.file else None
+    if named and used and named != used:
+        log.warning("the name of the control points file says %s, but the points are read as %s; set control.crs "
+                    "if the file name is right", named, used)
+    return read_control(cfg.resolve(c.file), cfg.resolve(c.observations), c.format, used, c.columns)
 
 
 def check_project_control(cfg) -> list[str]:

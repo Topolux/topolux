@@ -33,6 +33,7 @@ from topolux.core.events import (
     reset_progress_hook,
     set_progress_hook,
 )
+from topolux.core.files import replace_file
 from topolux.core.registry import STAGES
 
 log = logging.getLogger("topolux")
@@ -230,7 +231,7 @@ class Pipeline:
         self.workdir.mkdir(parents=True, exist_ok=True)
         tmp = self.manifest_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(m, indent=1))
-        tmp.replace(self.manifest_path)
+        replace_file(tmp, self.manifest_path)
 
     def fingerprint(self, stage, input_fps: dict[str, str]) -> str:
         payload = {

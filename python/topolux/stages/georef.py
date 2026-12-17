@@ -137,7 +137,9 @@ class GeorefStage(BaseStage):
             ctx.metrics[self.name] = {k: report[k] for k in ("method", "target_crs", "scale", "camera_positions",
                                                              "gcp_stats", "cp_stats", "check_stats",
                                                              "positions_ignored") if k in report}
-            log.info("georeferenced with %s in %s", res.method, report.get("target_crs"))
+            how = {"positions": "the photo positions", "gcp": "the control points",
+                   "both": "the photo positions and the control points"}.get(res.method, res.method)
+            log.info("georeferenced with %s in %s", how, report.get("target_crs"))
         if joined is not None:
             report["models"] = joined.joined
             report["photos_left_out"] = joined.left_out

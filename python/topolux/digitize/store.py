@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
+from topolux.core.files import replace_file
 from topolux.vector.model import Feature, Layer
 
 GEOMETRIES = ("Point", "LineString", "Polygon")
@@ -302,7 +302,7 @@ class VectorStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)
+        replace_file(tmp, self.path)
         self.stamp = self.file_stamp()
 
     def import_file(self, path, frame, name: str | None = None) -> list[str]:
