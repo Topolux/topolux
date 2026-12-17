@@ -294,3 +294,43 @@ def test_gpu_points(qapp, tmp_path):
     nodes = cloud.select(eye + cloud.center, rot, 300.0, 320, 240, 1_000_000)
     img = gl.shared().render_points(cloud, nodes, eye, rot, 300.0, 320, 240)
     assert img.pixelColor(160, 120).red() > 200
+
+
+def test_the_graphics_check_runs_in_the_installed_application(monkeypatch, tmp_path):
+    """An installed bundle has no Python interpreter: the check starts the application itself with a flag,
+    and the answer comes back in a file (a window application has no console output)."""
+    import sys
+
+    from topolux.view import gl
+
+    out = str(tmp_path / "probe.txt")
+    cmd = gl.probe_command(out)
+    assert cmd[:2] == [sys.executable, "-c"] and repr(out) in cmd[2]
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert gl.probe_command(out) == [sys.executable, gl.PROBE_FLAG, out]
+    seen = []
+    monkeypatch.setattr(gl, "_probe_main", lambda path=None: seen.append(path))
+    from topolux.gui import main
+
+    assert main([gl.PROBE_FLAG, out]) == 0 and seen == [out]
+
+
+def test_the_graphics_check_reads_its_answer_from_the_file(monkeypatch, tmp_path):
+    from topolux.core import proc
+    from topolux.view import gl
+
+    def fake_run(cmd, **kw):
+        out = cmd[-1] if cmd[1] == gl.PROBE_FLAG else cmd[2].split("_probe_main(")[1].rstrip(")").strip("'\"")
+        from pathlib import Path
+
+        Path(out).write_text('TOPOLUX_GL {"ok": true, "renderer": "test card", "version": "4.6"}')
+
+        class R:
+            stdout, stderr = "", ""
+        return R()
+
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setattr(gl, "_PROBE", None)
+    monkeypatch.setattr(proc, "run", fake_run)
+    assert gl.probe() == {"ok": True, "renderer": "test card", "version": "4.6"}
+    monkeypatch.setattr(gl, "_PROBE", None)

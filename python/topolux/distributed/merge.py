@@ -5,6 +5,10 @@ submodel, aligned to multiples of the finest resolution. Where submodels
 overlap, each one is weighted by how deep the cell lies inside its core box,
 so seams fade over ``blend`` metres instead of showing a step. Point clouds
 keep only the points inside each submodel's core box, so nothing is doubled.
+
+A merge whose inputs (the submodels' files, their core boxes and the settings) did not
+change since the last one is skipped, and the merged LAS file is removed once its COPC or
+LAZ file is written, so the merged cloud is kept once.
 """
 
 from __future__ import annotations
@@ -164,6 +168,9 @@ def _merge_clouds(parts: list[tuple[Path, Box]], path: Path, crs: str | None = N
         laz = path.with_suffix(".laz")
         las_to_laz(path, laz, crs)
         info["laz"] = str(laz)
+    if "copc" in info or "laz" in info:  # the same points again: the LAS file was only the way there
+        path.unlink(missing_ok=True)
+        info["las_kept"] = False
     return info
 
 
@@ -202,26 +209,66 @@ def merge(target, out_dir=None, blend: float | None = None, threads: int = 4, co
     if not done:
         raise RuntimeError("no finished submodel to merge")
     workdirs = [(_workdir(d), box) for d, box in done]
-    metrics: dict = {"submodels": len(done), "missing": [d.name for d, _ in missing], "blend_m": blend}
-    for name, (rel, kind) in RASTERS.items():
-        sources = [(GeoTiffReader(w / rel), box) for w, box in workdirs if (w / rel).exists()]
-        if sources:
-            log.info("merging %s from %d submodels", name, len(sources))
-            metrics[name] = _merge_raster(sources, kind, out / f"{name}.tif", blend, threads)
+    rasters = {name: [(w / rel, box) for w, box in workdirs if (w / rel).exists()]
+               for name, (rel, _kind) in RASTERS.items()}
     clouds = []
     for w, box in workdirs:
         las = next((w / c for c in CLOUDS if (w / c).exists()), None)
         if las is not None:
             clouds.append((las, box))
+    cfg = config if config is not None else _parent_config(meta)
+    formats = list(cfg.cloud.formats) if cfg is not None else ["copc"]
+    points_per_node = cfg.cloud.max_points_per_node if cfg is not None else 100_000
+    inputs = _inputs(rasters, clouds, blend, formats, points_per_node)
+    last = out / "metrics.json"
+    if last.exists():
+        try:
+            before = read_json(last)
+        except (OSError, ValueError):
+            before = {}
+        if before.get("inputs") == inputs and all(Path(p).exists() for p in _outputs(before)):
+            log.info("merged products up to date, skipped")
+            return before
+    metrics: dict = {"submodels": len(done), "missing": [d.name for d, _ in missing], "blend_m": blend}
+    for name, (_rel, kind) in RASTERS.items():
+        if rasters[name]:
+            log.info("merging %s from %d submodels", name, len(rasters[name]))
+            sources = [(GeoTiffReader(p), box) for p, box in rasters[name]]
+            metrics[name] = _merge_raster(sources, kind, out / f"{name}.tif", blend, threads)
+        else:
+            (out / f"{name}.tif").unlink(missing_ok=True)
     if clouds:
-        cfg = config if config is not None else _parent_config(meta)
-        formats = cfg.cloud.formats if cfg is not None else ["copc"]
+        log.info("merging the point cloud from %d submodels", len(clouds))
         mem = None
         if cfg is not None:
             from topolux.core.memory import config_budget
 
             mem = config_budget(cfg)
-        metrics["cloud"] = _merge_clouds(clouds, out / "cloud.las", meta.get("crs"), formats, mem,
-                                         cfg.cloud.max_points_per_node if cfg is not None else 100_000)
-    write_json(out / "metrics.json", metrics)
+        for old in ("cloud.las", "cloud.copc.laz", "cloud.laz"):  # an earlier merge with other formats
+            (out / old).unlink(missing_ok=True)
+        metrics["cloud"] = _merge_clouds(clouds, out / "cloud.las", meta.get("crs"), formats, mem, points_per_node)
+    metrics["inputs"] = inputs
+    write_json(last, metrics)
     return metrics
+
+
+def _inputs(rasters: dict, clouds: list, blend: float, formats: list, points_per_node: int) -> dict:
+    """What a merge depends on: each source file with its size and time, the core boxes and the settings."""
+    def sig(p: Path, box: Box) -> list:
+        st = p.stat()
+        return [str(p), st.st_size, st.st_mtime_ns, box.to_list()]
+
+    return {"rasters": {name: [sig(p, b) for p, b in src] for name, src in rasters.items()},
+            "clouds": [sig(p, b) for p, b in clouds], "blend_m": blend, "formats": formats,
+            "max_points_per_node": points_per_node}
+
+
+def _outputs(metrics: dict) -> list[str]:
+    """The files a merge wrote, from its metrics."""
+    files = [metrics[name]["path"] for name in RASTERS if name in metrics]
+    cloud = metrics.get("cloud")
+    if cloud:
+        files += [cloud[k] for k in ("copc", "laz") if k in cloud]
+        if cloud.get("las_kept", True):
+            files.append(cloud["path"])
+    return files

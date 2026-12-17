@@ -40,6 +40,12 @@ class AdjustStage(BaseStage):
 
     def run(self, ctx):
         cfg = ctx.config
+        if cfg.sfm.oriented:
+            # the photos come from a model adjusted as a whole block (a run in parts): nothing to repeat
+            acc = read_json(ctx.artifact("accuracy"))
+            ctx.metrics[self.name] = {"enabled": True, "whole_block": True,
+                                      **{k: acc[k] for k in ("gcp_stats", "cp_stats", "check_stats") if k in acc}}
+            return {"oriented": ctx.artifact("georef"), "accuracy_final": ctx.artifact("accuracy")}
         if not cfg.adjust.enabled:
             ctx.metrics[self.name] = {"enabled": False}
             return {"oriented": ctx.artifact("georef"), "accuracy_final": ctx.artifact("accuracy")}

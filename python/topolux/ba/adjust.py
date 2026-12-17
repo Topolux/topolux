@@ -392,7 +392,7 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
         used, why = positions_auto(recon, control)
     else:
         used, why = bool(s.use_positions), "set in the project"
-    log.info("camera positions %s in the adjustment: %s", "constrain" if used else "left out of", why)
+    log.info("camera positions %s: %s", "constrain the adjustment" if used else "are left out of the adjustment", why)
     s = replace(s, use_positions=used)
     rig_on = _rig_photos(recon, s)
     if rig_on and s.rolling_shutter is not False:

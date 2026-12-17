@@ -1,7 +1,9 @@
 """Clouds stage: COPC and LAZ copies of the LAS point clouds (``[cloud] formats``).
 
 Runs after the dense, ground filter and classification steps, so changing the formats
-never repeats those steps.
+never repeats those steps. By default only the most complete cloud is written
+(``[cloud] export``): the classified cloud holds every point of the dense cloud with its
+class, so further copies would only take disk space.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ SOURCES = ("dense_las", "ground_las", "classified_las")
 @STAGES.register("clouds")
 class CloudsStage(BaseStage):
     name = "clouds"
-    version = "1"
+    version = "2"
     requires = ("oriented",)
     optional_requires = SOURCES
     provides = ("clouds",)
@@ -47,6 +49,8 @@ class CloudsStage(BaseStage):
         written: dict[str, Path] = {}
         summary = {}
         todo = [s for s in SOURCES if ctx.has(s)]
+        if c.export == "final":
+            todo = todo[-1:]
         for i, src in enumerate(todo):
             las = Path(ctx.artifact(src))
             ctx.progress(i / max(len(todo), 1), f"writing {', '.join(c.formats)} for {las.name}")
@@ -76,7 +80,11 @@ class CloudsStage(BaseStage):
             for fmt, path in files.items():
                 written[f"{name}_{fmt}"] = path
             summary[name] = {"points": n, **{fmt: p.name for fmt, p in files.items()}}
+            log.info("%s: written as %s", las.name, ", ".join(p.name for p in files.values()) or "nothing")
+        keep = {p.resolve() for p in written.values()}
+        for old in [*out.glob("*.laz")]:  # files of an earlier run with other settings
+            if old.resolve() not in keep:
+                old.unlink(missing_ok=True)
         index = write_json(out / "clouds.json", summary)
         ctx.metrics[self.name] = {k: v["points"] for k, v in summary.items()}
-        log.info("point clouds written as %s: %s", ", ".join(c.formats), ", ".join(summary) or "none")
         return {"clouds": index, **written}

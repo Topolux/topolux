@@ -5,8 +5,19 @@ the whole block from the number and size of the photos
 (:func:`topolux.core.memory.estimate_peak`). When that is more than the
 memory budget (``[compute] max_memory_gb``, 75 % of the RAM by default),
 the run splits the block into overlapping submodels that each fit, runs
-them one after another and merges their products. The progress shows three
-steps: ``split``, ``submodels`` and ``merge``.
+them one after another and merges their products.
+
+When the alignment of the whole block fits in the budget (the dense cloud is
+what usually needs the memory), the whole block is aligned, georeferenced and
+adjusted first, in one piece and on all control and check points together
+(``orient``); the submodels take their orientation from it and start at the
+dense cloud. After the merge, one quality report of the project is written
+in the usual place (``report``). A block too large even for one alignment is
+aligned and georeferenced part by part, each part on the control points in
+its photos, and every part keeps its own report.
+
+The progress shows the steps ``orient``, ``split``, ``submodels``, ``merge``
+and ``report`` (the first and the last only when the whole block is oriented).
 
 A block that fits runs as before, in one piece: splitting never replaces a
 block that could be processed whole.
@@ -25,7 +36,8 @@ from topolux.stages._util import read_json, write_json
 
 log = logging.getLogger(__name__)
 
-STEPS = ("split", "submodels", "merge")
+STEPS = ("orient", "split", "submodels", "merge", "report")
+WHOLE_ONLY = ("orient", "report")  # steps of a run whose whole block is oriented in one piece
 MIN_PART = 50  # fewer photos per part than this align poorly; the budget is then exceeded with a warning
 # merged products: key in merge() metrics -> artifact name of a one-piece run
 ARTIFACTS = {"dsm": "dsm", "dtm": "dtm", "orthomosaic": "ortho", "cloud": "dense_las"}
@@ -40,12 +52,19 @@ class PartPlan:
     budget: int  # bytes
     per_part: int  # photos per submodel; 0 = run in one piece
     reason: str
+    alignment: int = 0  # bytes, alignment and adjustment of the whole block
+    orient_whole: bool = False  # the whole block is aligned and adjusted in one piece before the split
 
     def to_dict(self) -> dict:
         gb = memory.GB
         return {"images": self.images, "image_size": [self.width, self.height],
                 "estimate_gb": round(self.estimate / gb, 2), "budget_gb": round(self.budget / gb, 2),
-                "per_part": self.per_part, "reason": self.reason}
+                "alignment_gb": round(self.alignment / gb, 2), "per_part": self.per_part, "reason": self.reason,
+                "orient_whole": self.orient_whole}
+
+    @property
+    def steps(self) -> tuple[str, ...]:
+        return STEPS if self.orient_whole else tuple(s for s in STEPS if s not in WHOLE_ONLY)
 
 
 def _image_size(paths) -> tuple[int, int]:
@@ -62,7 +81,16 @@ def _image_size(paths) -> tuple[int, int]:
 
 
 def plan(cfg) -> PartPlan:
-    """Decide whether the project runs in one piece or in parts, and how many photos go in each part."""
+    """Decide whether the project runs in one piece or in parts, how many photos go in each part, and
+    whether the whole block is oriented in one piece first."""
+    out = _plan(cfg)
+    if out.per_part:
+        out.alignment = memory.alignment_peak(out.images, out.width, out.height, cfg.sfm.max_num_features)
+        out.orient_whole = out.alignment <= out.budget
+    return out
+
+
+def _plan(cfg) -> PartPlan:
     from topolux.stages.importer import project_images
 
     c = cfg.compute
@@ -124,8 +152,8 @@ def _emit(sink, kind: str, stage: str | None = None, fraction: float | None = No
 
 
 def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force=()):
-    """Split, run every submodel and merge; returns a :class:`~topolux.core.pipeline.Context`
-    whose artifacts are the merged products."""
+    """Orient the whole block when it fits, split, run every submodel, merge and write the project report;
+    returns a :class:`~topolux.core.pipeline.Context` whose artifacts are the merged products."""
     import time
 
     from topolux.core.pipeline import Context
@@ -136,41 +164,79 @@ def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force
     cfg = project.config
     workdir = cfg.workdir
     ctx = Context(cfg, workdir, on_event=on_event, cancel=cancel)
-    _emit(on_event, "run_start", None, 0.0, "", stages=list(STEPS), parts=part_plan.to_dict())
+    steps = part_plan.steps
+    _emit(on_event, "run_start", None, 0.0, "", stages=list(steps), parts=part_plan.to_dict())
     timings: dict[str, float] = {}
     step = None
+    whole = None  # context of the whole block, oriented in one piece
+    report = None
+
+    def span(name: str) -> tuple[float, float]:
+        k = steps.index(name)
+        return k / len(steps), (k + 1) / len(steps)
+
+    def begin(name: str) -> float:
+        _emit(on_event, "stage_start", name, span(name)[0])
+        return time.perf_counter()
+
+    def finish(name: str, t0: float, message: str = "", **data) -> None:
+        timings[name] = time.perf_counter() - t0
+        _emit(on_event, "stage_done", name, span(name)[1], message or f"{timings[name]:.1f} s",
+              seconds=timings[name], **data)
+
     try:
+        oriented = None
+        if part_plan.orient_whole:
+            step = "orient"
+            t0 = begin(step)
+            log.info("the whole block of %d photos is aligned, georeferenced and adjusted in one piece "
+                     "(about %.1f GB); the parts start at the dense cloud",
+                     part_plan.images, part_plan.alignment / memory.GB)
+            whole = project.pipeline.run(until="adjust", force=force, on_event=_Relay(on_event, step, *span(step)),
+                                         cancel=cancel)
+            oriented = whole.artifacts.get("oriented")
+            finish(step, t0)
+        else:
+            log.warning("the alignment of the whole block needs about %.1f GB, more than the %.1f GB allowed: "
+                        "every part is aligned and georeferenced on its own, on the control points in its "
+                        "photos, and keeps its own report", part_plan.alignment / memory.GB,
+                        part_plan.budget / memory.GB)
+
         step = "split"
-        t0 = time.perf_counter()
-        _emit(on_event, "stage_start", step, 0.0)
+        t0 = begin(step)
         overlap = cfg.compute.submodel_overlap
-        split_dir = split(project, part_plan.per_part, overlap, reuse=True,
-                          on_event=_Relay(on_event, step, 0.0, 0.9), cancel=cancel)
+        lo, hi = span(step)
+        split_dir = split(project, part_plan.per_part, overlap, reuse=True, oriented=oriented,
+                          on_event=_Relay(on_event, step, lo, lo + 0.9 * (hi - lo)), cancel=cancel)
         dirs = _dirs(split_dir)
-        timings[step] = time.perf_counter() - t0
-        _emit(on_event, "stage_done", step, 1 / 3, f"{len(dirs)} parts", seconds=timings[step], parts=len(dirs))
+        finish(step, t0, f"{len(dirs)} parts", parts=len(dirs))
 
         step = "submodels"
-        t0 = time.perf_counter()
-        _emit(on_event, "stage_start", step, 1 / 3)
+        t0 = begin(step)
+        lo, hi = span(step)
         for k, d in enumerate(dirs):
             if cancel is not None:
                 cancel.check()
-            relay = _Relay(on_event, step, k / len(dirs), (k + 1) / len(dirs), k + 1, len(dirs))
+            relay = _Relay(on_event, step, lo + (hi - lo) * k / len(dirs), lo + (hi - lo) * (k + 1) / len(dirs),
+                           k + 1, len(dirs))
             if (d / "done.json").exists() and not force:
                 relay.base = 1.0
                 relay(Event("stage_done", "done", 1.0))
                 continue
             run_one(d, cfg.compute.threads, on_event=relay, cancel=cancel, force=force)
-        timings[step] = time.perf_counter() - t0
-        _emit(on_event, "stage_done", step, 2 / 3, f"{len(dirs)} parts", seconds=timings[step])
+        finish(step, t0, f"{len(dirs)} parts")
 
         step = "merge"
-        t0 = time.perf_counter()
-        _emit(on_event, "stage_start", step, 2 / 3)
+        t0 = begin(step)
         metrics = merge(split_dir, threads=max(1, cfg.compute.threads or 4), config=cfg)
-        timings[step] = time.perf_counter() - t0
-        _emit(on_event, "stage_done", step, 1.0, f"{timings[step]:.1f} s", seconds=timings[step])
+        finish(step, t0)
+
+        if whole is not None:
+            step = "report"
+            t0 = begin(step)
+            if cfg.report.enabled:
+                report = _project_report(whole, metrics, part_plan, len(dirs))
+            finish(step, t0)
     except Cancelled as exc:
         _emit(on_event, "cancelled", step, None, "run cancelled")
         exc.stage = step  # type: ignore[attr-defined]
@@ -179,24 +245,50 @@ def run_in_parts(project, part_plan: PartPlan, on_event=None, cancel=None, force
         _emit(on_event, "stage_error", step, None, str(exc), error=type(exc).__name__)
         raise
     merged = split_dir.parent / "merged"
-    for key, name in ARTIFACTS.items():
-        if key in metrics and Path(metrics[key]["path"]).exists():
-            ctx.artifacts[name] = Path(metrics[key]["path"])
-    cloud = metrics.get("cloud", {})
-    if cloud.get("copc"):
-        ctx.artifacts["dense_copc"] = Path(cloud["copc"])
-    ctx.metrics["parts"] = {**part_plan.to_dict(), "submodels": len(dirs), "seconds": timings}
+    if whole is not None:
+        ctx.artifacts.update(whole.artifacts)
+        ctx.metrics.update(whole.metrics)
+    ctx.artifacts.update(_merged_artifacts(metrics))
+    if report is not None:
+        ctx.artifacts["report"] = report
+    ctx.metrics["parts"] = {**part_plan.to_dict(), "submodels": len(dirs), "seconds": timings,
+                            "report": str(report) if report is not None else None}
     ctx.metrics["merge"] = metrics
     write_json(merged / "parts.json", ctx.metrics["parts"])
     _emit(on_event, "run_done", None, 1.0, "", artifacts={k: str(v) for k, v in ctx.artifacts.items()})
     return ctx
 
 
-def parts_status(cfg) -> list[dict]:
-    """The three steps of a run in parts, as :meth:`topolux.core.pipeline.Pipeline.status` lists stages."""
+def _merged_artifacts(metrics: dict) -> dict[str, Path]:
+    out = {name: Path(metrics[key]["path"]) for key, name in ARTIFACTS.items()
+           if key in metrics and Path(metrics[key]["path"]).exists()}
+    cloud = metrics.get("cloud", {})
+    if cloud.get("copc"):
+        out["dense_copc"] = Path(cloud["copc"])
+    if cloud.get("laz"):
+        out["dense_laz"] = Path(cloud["laz"])
+    return out
+
+
+def _project_report(whole, merge_metrics: dict, part_plan: PartPlan, parts: int) -> Path:
+    """The quality report of the project, in its usual place: the orientation and the accuracy of the whole
+    block with the merged products."""
+    from topolux.report.build import write_report
+
+    whole.artifacts.update(_merged_artifacts(merge_metrics))
+    whole.metrics["parts"] = {**part_plan.to_dict(), "submodels": parts}
+    whole.metrics["merge"] = merge_metrics
+    path = write_report(whole, whole.stage_dir("report"))
+    log.info("project report written to %s", path)
+    return path
+
+
+def parts_status(cfg, part_plan: PartPlan | None = None) -> list[dict]:
+    """The steps of a run in parts, as :meth:`topolux.core.pipeline.Pipeline.status` lists stages."""
     split_dir = cfg.workdir / "submodels"
     parts = last_parts(cfg) or {}
     secs = parts.get("seconds", {})
+    steps = (part_plan or plan(cfg)).steps
     split_done = (split_dir / "split.json").exists()
     subs_done = False
     if split_done:
@@ -207,19 +299,26 @@ def parts_status(cfg) -> list[dict]:
             split_done = False
     merged = cfg.workdir / "merged" / "parts.json"
     merge_done = subs_done and merged.exists()
-    done = {"split": split_done, "submodels": subs_done, "merge": merge_done}
+    report = parts.get("report")
+    done = {"orient": bool(parts.get("orient_whole")) and "orient" in secs, "split": split_done,
+            "submodels": subs_done, "merge": merge_done,
+            "report": merge_done and bool(report) and Path(report).exists()}
     return [{"stage": s, "done": done[s], "seconds": secs.get(s) if done[s] else None, "enabled": True}
-            for s in STEPS]
+            for s in steps]
 
 
 def merged_outputs(cfg) -> dict[str, Path]:
-    """Products of the last run in parts that still exist, by artifact name."""
+    """Products of the last run in parts that still exist, by artifact name (with the project report)."""
     merged = cfg.workdir / "merged"
-    if not (merged / "parts.json").exists():
+    parts = last_parts(cfg)
+    if parts is None:
         return {}
     files = {"dsm": "dsm.tif", "dtm": "dtm.tif", "ortho": "orthomosaic.tif", "dense_las": "cloud.las",
-             "dense_copc": "cloud.copc.laz"}
-    return {k: merged / f for k, f in files.items() if (merged / f).exists()}
+             "dense_copc": "cloud.copc.laz", "dense_laz": "cloud.laz"}
+    out = {k: merged / f for k, f in files.items() if (merged / f).exists()}
+    if parts.get("report") and Path(parts["report"]).exists():
+        out["report"] = Path(parts["report"])
+    return out
 
 
 def last_parts(cfg) -> dict | None:

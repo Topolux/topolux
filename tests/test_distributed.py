@@ -126,38 +126,68 @@ def test_merged_dsm_and_ortho(split_survey):
 
 
 def test_merged_cloud_has_no_doubles(split_survey):
-    from topolux.io.pointcloud import read_las
+    from topolux.io.laz import read_laz
 
     root, _, out, _, metrics, _ = split_survey
-    xyz, _ = read_las(root / "out" / "merged" / "cloud.las")
+    merged = root / "out" / "merged"
+    # the merged cloud is kept once, as the format asked for: the LAS file it was written from is gone
+    assert metrics["cloud"]["las_kept"] is False and not (merged / "cloud.las").exists()
+    xyz, _ = read_laz(metrics["cloud"]["copc"])
     assert len(xyz) == metrics["cloud"]["points"] > 1000
     meta = json.loads((out / "split.json").read_text())
     boxes = [Box(*e["core"]) for e in meta["submodels"]]
     hits = sum(b.contains(xyz[:, 0], xyz[:, 1]).astype(int) for b in boxes)
     assert (hits == 1).all()
-    from topolux.io.laz import read_laz
 
-    copc, _ = read_laz(metrics["cloud"]["copc"])
-    assert len(copc) == len(xyz) and np.allclose(np.sort(copc[:, 2]), np.sort(xyz[:, 2]), atol=1e-6)
+
+def test_merge_is_skipped_when_nothing_changed(split_survey, caplog):
+    import logging
+    import os
+
+    from topolux.distributed import merge
+
+    root, _, out, _, metrics, _ = split_survey
+    merged = root / "out" / "merged"
+    stamps = {p.name: p.stat().st_mtime_ns for p in merged.glob("*.tif")}
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        again = merge(out, threads=1)
+    assert "merged products up to date, skipped" in caplog.text and "merging dsm" not in caplog.text
+    assert again["cloud"]["points"] == metrics["cloud"]["points"]
+    assert {p.name: p.stat().st_mtime_ns for p in merged.glob("*.tif")} == stamps
+    # a submodel that changed is merged again
+    dsm = out / "sm_000" / "out" / "dsm" / "dsm.tif"
+    st = dsm.stat()
+    os.utime(dsm, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        merge(out, threads=1)
+    assert "merging dsm" in caplog.text
 
 
 def test_merged_cloud_too_large_for_copc_becomes_laz(tmp_path):
     from topolux.distributed.merge import _merge_clouds
     from topolux.io.laz import read_laz
-    from topolux.io.pointcloud import read_las, write_las
+    from topolux.io.pointcloud import write_las
 
     rng = np.random.default_rng(0)
-    parts = []
+    parts, inside = [], []
     for i in range(3):
         xyz = np.column_stack([rng.uniform(i * 10, i * 10 + 12, 500), rng.uniform(0, 10, 500), rng.normal(0, 1, 500)])
         write_las(tmp_path / f"p{i}.las", xyz, rng.integers(0, 255, (500, 3)), offset=(400000, 4400000, 50))
-        parts.append((tmp_path / f"p{i}.las", Box(400000 + i * 10, 4400000, 400000 + i * 10 + 10, 4400010)))
+        box = Box(400000 + i * 10, 4400000, 400000 + i * 10 + 10, 4400010)
+        parts.append((tmp_path / f"p{i}.las", box))
+        true = xyz + (400000, 4400000, 50)
+        inside.append(true[box.contains(true[:, 0], true[:, 1])])
     info = _merge_clouds(parts, tmp_path / "cloud.las", None, ["copc"], memory=1000)
     assert info["copc_skipped"] == "memory" and "copc" not in info
-    xyz, _ = read_las(tmp_path / "cloud.las")
+    assert not (tmp_path / "cloud.las").exists() and info["las_kept"] is False
     laz, _ = read_laz(info["laz"])
-    assert len(xyz) == info["points"] == len(laz)
-    assert np.allclose(np.sort(laz[:, 0]), np.sort(xyz[:, 0]))
+    want = np.vstack(inside)
+    assert len(laz) == info["points"] == len(want)
+    assert np.allclose(np.sort(laz[:, 0]), np.sort(want[:, 0]), atol=1e-3)
+    # without a COPC or LAZ format the LAS file is the merged cloud
+    keep = _merge_clouds(parts, tmp_path / "plain.las", None, [], memory=10**9)
+    assert (tmp_path / "plain.las").exists() and keep.get("las_kept", True)
 
 
 def test_split_refuses_to_overwrite(split_survey):

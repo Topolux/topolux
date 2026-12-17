@@ -13,6 +13,11 @@ import sys
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--probe-gl"]:  # the graphics card check of the installed application (topolux.view.gl)
+        from topolux.view.gl import _probe_main
+
+        _probe_main(argv[1] if len(argv) > 1 else None)
+        return 0
     try:
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication

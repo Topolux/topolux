@@ -348,3 +348,9 @@ def per_image_bytes(width: int, height: int, dense, max_features: int = 8192) ->
 def estimate_peak(n_images: int, width: int, height: int, dense, max_features: int = 8192) -> int:
     """Rough peak memory in bytes of processing ``n_images`` photos of this size in one block."""
     return BASE_BYTES + n_images * per_image_bytes(width, height, dense, max_features)
+
+
+def alignment_peak(n_images: int, width: int, height: int, max_features: int = 8192) -> int:
+    """Rough peak memory in bytes of aligning and adjusting ``n_images`` photos of this size in one block:
+    :func:`estimate_peak` without the dense cloud."""
+    return BASE_BYTES + n_images * features_per_image(width, height, max_features) * BYTES_PER_FEATURE

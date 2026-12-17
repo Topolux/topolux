@@ -88,6 +88,7 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
               "Photos per part (0 = from the memory)", ("compute", "submodel_overlap"): "Overlap of the parts (m)",
           ("dense", "sgm_matcher"): "SGM matcher", ("cloud", "formats"): "Cloud formats",
           ("cloud", "max_points_per_node"): "COPC points per node",
+          ("cloud", "export"): "Clouds written", ("compute", "keep_work"): "Keep working files of finished steps",
           ("tiles3d", "glb"): "Mesh as one glTF file (GLB)", ("tiles3d", "mesh"): "Mesh as 3D Tiles",
           ("tiles3d", "cloud"): "Point cloud as 3D Tiles", ("tiles3d", "cloud_source"): "Point cloud for the tiles",
           ("tiles3d", "faces_per_tile"): "Faces per tile", ("tiles3d", "page_size"): "Tile texture size (px)",

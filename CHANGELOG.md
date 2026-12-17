@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.23.3
+
+One adjustment of the whole block when it runs in parts, one project report, and less disk use.
+
+- **Whole block adjusted once:** when a block runs in parts and the alignment
+  of the whole block fits the memory limit, the whole block is aligned,
+  georeferenced and adjusted in one piece, on every control and check point
+  together with their roles. The parts take their photos' orientation from
+  it unchanged (`[sfm] oriented`) and start at the dense cloud, so every part
+  has the same georeferencing. Before, each part was georeferenced and
+  adjusted on its own, on the control points in its photos only. The
+  progress shows the steps orient, split, submodels, merge and report. When
+  even the alignment does not fit, the parts are aligned and adjusted on
+  their own as before, and the log says so.
+- **Project report:** a run in parts writes one quality report in
+  `<workdir>/report/`, with the orientation and the accuracy of the whole
+  block (every control and check point with its errors, RMSE of each group)
+  and the merged products.
+- **Working files removed:** the undistorted photos and depth maps of the
+  dense step are removed once the step is done, also those left by an
+  earlier run; after a failure or a cancel they stay, so the next run
+  resumes. `[compute] keep_work = true` keeps them.
+- **One exported cloud:** only the most complete point cloud (classified,
+  else with ground points, else dense) is written as COPC or LAZ;
+  `[cloud] export = "all"` writes every one. The merged cloud of a run in
+  parts is kept in that file alone, without the LAS file it was written
+  from, and the parts write no cloud files or reports of their own.
+- **Merge skipped when nothing changed:** a run again in parts merges the
+  rasters and the cloud only when a part's products or the settings changed.
+- **Disk use in the log:** every run ends with the disk use of the work
+  folder and its largest folders.
+- **3D views in the installed application:** the graphics check runs in the
+  installed Windows and macOS applications, which drew the 3D views on the
+  processor after the check timed out.
+- **Log:** the cloud step names the files it wrote, the merge logs the point
+  cloud, and the adjustment log says whether the camera positions constrain
+  it.
+
 ## 1.23.2
 
 Control points that do not fit and a clearer georeferencing log.

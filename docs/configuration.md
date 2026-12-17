@@ -122,6 +122,7 @@ for every key.
 | `use_gpu` | `"auto"` | `auto`, `yes` or `no`: feature extraction, matching and the solvers of the mapper (global positioning and bundle adjustment, where the COLMAP build has GPU solvers). |
 | `extra_args` | | Extra COLMAP options per command. |
 | `from_model` | | Take the photos' alignment from this aligned model (a `sfm/model` folder) instead of aligning again. A run in parts sets it for each part when the whole block is already aligned, for example after the run stopped for marking the control points. |
+| `oriented` | `false` | With `from_model`: the model is georeferenced and adjusted already (an `adjust/model` folder), so georeferencing and adjustment keep it as it is. A run in parts sets it for each part when the whole block was adjusted in one piece. |
 
 ## `[georef]`
 
@@ -302,9 +303,10 @@ See [quality report](report.md) for what the report holds.
 | `tile_size` | 4096 | Raster tile side in cells for DSM and ortho; 0 = as large as the memory budget allows. Tiles are made smaller when one would not fit the budget. |
 | `parallel_stages` | 3 | Steps that do not depend on each other (for example mesh, orthomosaic and ground filter) run at the same time, up to this many; 1 runs them one after the other. |
 | `max_memory_gb` | 0.0 | Memory Topolux may use, in GB; 0 = 75 % of the memory available to Topolux (the computer's memory, or a container or job limit when lower). The environment variable `TOPOLUX_MAX_MEMORY_GB` sets it too. Every heavy step sizes its work from it: raster bands and tiles, chunks of points, SGM pairs matched at once, whether a large block runs in parts and whether a cloud fits in one COPC file. Steps that run side by side share it. A step that still runs out of memory is run again with half, then a quarter of its share before Topolux stops with a message. See [memory.md](memory.md). |
-| `split` | `"auto"` | `auto`: a block whose estimated memory is more than `max_memory_gb` runs in parts (split, parts, merge) in one `topolux run`; a block that fits always runs in one piece. `off`: always one piece. |
+| `split` | `"auto"` | `auto`: a block whose estimated memory is more than `max_memory_gb` runs in parts in one `topolux run`: the whole block is aligned, georeferenced and adjusted in one piece when that fits, the parts run from the dense cloud on, and their products are merged; a block that fits always runs in one piece. `off`: always one piece. |
 | `images_per_submodel` | 0 | Photos per part; 0 = from the memory. A value above 0 runs every block with more photos in parts. |
 | `submodel_overlap` | 50.0 | Metres by which neighbouring parts overlap. |
+| `keep_work` | `false` | Keep the working files of finished steps (the undistorted photos and depth maps of the dense step). By default they are removed once the step is done, and kept only after a failure or a cancel so that the next run resumes from them. |
 
 See [Large data](large-data.md).
 
@@ -312,7 +314,8 @@ See [Large data](large-data.md).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `formats` | `["copc"]` | Files written next to each LAS cloud (dense, ground, classified) in `<workdir>/clouds/`: `copc` a Cloud Optimized Point Cloud (`.copc.laz`), `laz` compressed LAS. `[]` writes none. |
+| `formats` | `["copc"]` | Point cloud files written in `<workdir>/clouds/`: `copc` a Cloud Optimized Point Cloud (`.copc.laz`), `laz` compressed LAS. `[]` writes none. |
+| `export` | `"final"` | Which clouds get these files: `final` only the most complete one (the classified cloud when there is one, else the cloud with the ground points, else the dense cloud; each holds every point of the one before it), `all` every one. |
 | `max_points_per_node` | 100000 | COPC: about this many points in the deepest nodes of the octree. |
 
 ## `[tiles3d]`

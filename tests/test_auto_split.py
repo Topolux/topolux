@@ -70,52 +70,119 @@ def test_plan(survey, monkeypatch):
     assert q.per_part == 5 and q.reason == "needs more memory than allowed" and q.estimate > q.budget
     monkeypatch.setattr(auto, "MIN_PART", 8)  # never fewer photos than this in a part
     assert auto.plan(cfg).per_part == 8
+    # the alignment alone fits: the whole block is oriented in one piece before the split
+    assert q.orient_whole and q.alignment <= q.budget < q.estimate
+    assert q.steps == ("orient", "split", "submodels", "merge", "report")
 
 
-def test_run_in_parts(survey):
+def _in_parts(root):
+    text = (root / "topolux.toml").read_text()
+    text = text.replace("[compute]\n", "[compute]\nimages_per_submodel = 6\nsubmodel_overlap = 12.0\n", 1)
+    assert "images_per_submodel" in text
+    (root / "topolux.toml").write_text(text)
+
+
+def test_run_in_parts(survey, caplog):
+    import json
+    import logging
+
     import topolux
     from topolux.core.config import load_config
     from topolux.raster.geotiff import read_geotiff
 
     root, scene = survey
-    text = (root / "topolux.toml").read_text()
-    text = text.replace("[compute]\n", "[compute]\nimages_per_submodel = 6\nsubmodel_overlap = 12.0\n", 1)
-    assert "images_per_submodel" in text
-    (root / "topolux.toml").write_text(text)
+    _in_parts(root)
     project = topolux.Project(root)
     assert project.runs_in_parts()
     events = []
     ctx = project.run(on_event=events.append)
     kinds = [(e.kind, e.stage) for e in events if e.kind != "stage_progress"]
-    assert kinds == [("run_start", None), ("stage_start", "split"), ("stage_done", "split"),
-                     ("stage_start", "submodels"), ("stage_done", "submodels"), ("stage_start", "merge"),
-                     ("stage_done", "merge"), ("run_done", None)]
-    assert events[0].data["stages"] == ["split", "submodels", "merge"] and events[0].data["parts"]["per_part"] == 6
+    steps = ["orient", "split", "submodels", "merge", "report"]
+    assert kinds == [("run_start", None)] + [(k, s) for s in steps for k in ("stage_start", "stage_done")] \
+        + [("run_done", None)]
+    assert events[0].data["stages"] == steps and events[0].data["parts"]["per_part"] == 6
+    assert events[0].data["parts"]["orient_whole"]
     parts = [e for e in events if e.kind == "stage_progress" and e.stage == "submodels"]
     assert {e.data["part"] for e in parts} == {1, 2} and all(e.data["parts"] == 2 for e in parts)
-    fr = [e.fraction for e in parts]
-    assert fr == sorted(fr) and fr[-1] <= 1.0
+    fr = [e.fraction for e in events if e.fraction is not None]
+    assert fr == sorted(fr) and fr[-1] == 1.0
     merged = project.config.workdir / "merged"
     assert ctx.artifacts["dsm"] == merged / "dsm.tif" and ctx.artifacts["ortho"] == merged / "orthomosaic.tif"
     assert ctx.metrics["parts"]["submodels"] == 2
     dsm, geo = read_geotiff(merged / "dsm.tif")
     assert geo.crs and (dsm == dsm).mean() > 0.5
-    # the project lists the three steps as done and its products are the merged ones
-    assert [(s["stage"], s["done"]) for s in project.status()] == [("split", True), ("submodels", True),
-                                                                   ("merge", True)]
-    assert project.outputs()["dsm"] == merged / "dsm.tif"
+    # one report of the project in its usual place, with the merged products and the whole block's accuracy
+    report = project.config.workdir / "report" / "report.html"
+    assert ctx.artifacts["report"] == report and report.exists()
+    data = json.loads((report.parent / "report.json").read_text())
+    whole = json.loads((project.config.workdir / "adjust" / "accuracy.json").read_text())
+    assert data["georef"]["gcp_residuals"] == whole["gcp_residuals"] and whole["gcp_residuals"]
+    # every control and check point of the block, each with its errors, and the RMSE of each group
+    assert data["georef"]["cp_residuals"] == whole["cp_residuals"] and whole["cp_residuals"]
+    assert data["georef"]["gcp_stats"] == whole["gcp_stats"] and data["georef"]["cp_stats"] == whole["cp_stats"]
+    assert data["outputs"]["dsm"] == str(merged / "dsm.tif")
+    assert data["metrics"]["parts"]["submodels"] == 2
+    # the project lists the steps as done and its products are the merged ones
+    assert [(s["stage"], s["done"]) for s in project.status()] == [(s, True) for s in steps]
+    assert project.outputs()["dsm"] == merged / "dsm.tif" and project.outputs()["report"] == report
     for d in sorted((project.config.workdir / "submodels").glob("sm_*")):
-        assert load_config(d / "topolux.toml").compute.split == "off"  # a part never splits again
-    # a second run keeps the parts and their results: nothing is aligned again
-    sfm = project.config.workdir / "submodels" / "sm_000" / "out" / "manifest.json"
-    before = sfm.read_text()
+        cfg = load_config(d / "topolux.toml")
+        assert cfg.compute.split == "off"  # a part never splits again
+        # every part takes the adjusted whole block: same georeferencing, no control of its own
+        assert cfg.sfm.oriented and cfg.sfm.from_model == project.config.workdir / "adjust" / "model"
+        assert cfg.control.file is None
+        acc = json.loads((d / "out" / "adjust" / "accuracy.json").read_text()) if \
+            (d / "out" / "adjust" / "accuracy.json").exists() else \
+            json.loads((d / "out" / "georef" / "accuracy.json").read_text())
+        assert acc["gcp_residuals"] == whole["gcp_residuals"]
+        sfm = json.loads((d / "out" / "sfm" / "metrics.json").read_text())
+        assert sfm["engine"] == "from_model"
+        # no copies of what the project holds: the merge writes the cloud files, the project the report;
+        # no working files of the dense cloud and no alignment files of the part's own
+        out = d / "out"
+        assert not (out / "clouds").exists() and not (out / "report").exists() and not (out / "dense" / "work").exists()
+        assert [p.name for p in (out / "sfm" / "work").iterdir()] == ["model_txt"]
+    # the merged cloud once, in the format asked for
+    assert sorted(p.name for p in merged.glob("cloud.*")) == ["cloud.copc.laz"]
+    assert project.outputs()["dense_copc"] == merged / "cloud.copc.laz" and "dense_las" not in project.outputs()
+    # a second run keeps the whole block, the parts and their results: nothing is aligned or merged again
+    manifest = project.config.workdir / "submodels" / "sm_000" / "out" / "manifest.json"
+    before = json.loads(manifest.read_text())["stages"]["sfm"]
+    whole_sfm = json.loads((project.config.workdir / "manifest.json").read_text())["stages"]["sfm"]
     events.clear()
-    project.run(on_event=events.append)
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        project.run(on_event=events.append)
+    assert "merged products up to date, skipped" in caplog.text and "merging dsm" not in caplog.text
+    assert f"disk use of {project.config.workdir}: " in caplog.text
     assert [e.message for e in events if e.kind == "stage_done" and e.stage == "split"] == ["2 parts"]
-    import json
+    assert json.loads(manifest.read_text())["stages"]["sfm"] == before
+    assert json.loads((project.config.workdir / "manifest.json").read_text())["stages"]["sfm"] == whole_sfm
 
-    st_before = json.loads(before)["stages"]["sfm"]
-    assert json.loads(sfm.read_text())["stages"]["sfm"] == st_before
+
+def test_parts_georeference_themselves_when_the_whole_block_does_not_fit(survey, monkeypatch, caplog):
+    """A block too large for one alignment: every part is oriented on its own, with its own report."""
+    import logging
+
+    import topolux
+    from topolux.core.config import load_config
+
+    root, scene = survey
+    _in_parts(root)
+    monkeypatch.setattr(memory, "alignment_peak", lambda *a, **k: 10**15)
+    project = topolux.Project(root)
+    events = []
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        project.run(on_event=events.append)
+    assert events[0].data["stages"] == ["split", "submodels", "merge"]
+    assert not events[0].data["parts"]["orient_whole"]
+    assert "every part is aligned and georeferenced on its own" in caplog.text
+    assert not (project.config.workdir / "report").exists()
+    assert "report" not in project.outputs()
+    for d in sorted((project.config.workdir / "submodels").glob("sm_*")):
+        cfg = load_config(d / "topolux.toml")
+        assert not cfg.sfm.oriented and cfg.control.file is not None
+        assert (d / "out" / "report" / "report.html").exists()
+    assert [s["stage"] for s in project.status()] == ["split", "submodels", "merge"]
 
 
 def test_run_in_parts_can_be_cancelled(survey):
@@ -131,7 +198,7 @@ def test_run_in_parts_can_be_cancelled(survey):
 
     def sink(ev):
         events.append(ev)
-        if ev.kind == "stage_progress" and ev.data.get("part_stage") == "sfm":
+        if ev.kind == "stage_progress" and ev.stage == "submodels" and ev.data.get("part_stage") == "dense":
             token.cancel()
 
     with pytest.raises(Cancelled):
@@ -162,7 +229,8 @@ def test_marking_pause_then_parts_reuse_the_alignment(survey, caplog):
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="topolux"):
         topolux.Project(root).run()
-    assert "reuse the alignment of the whole block" in caplog.text
+    assert "take the adjusted orientation of the whole block" in caplog.text
+    assert "unknown images" not in caplog.text  # no part sees only some of the marks
     parts = sorted((root / "out" / "submodels").glob("sm_*"))
     assert len(parts) == 2
     for d in parts:

@@ -41,8 +41,9 @@ STAGE_TITLES = {
     "report": ("Report", "Quality report"),
     "clouds": ("Cloud files", "COPC and LAZ copies of the point clouds"),
     "tiles3d": ("Web 3D files", "glTF model and 3D Tiles of the mesh and the point cloud"),
+    "orient": ("Whole block", "Alignment, georeferencing and adjustment of all photos on every control point"),
     "split": ("Split into parts", "The block needs more memory than allowed: cut it into overlapping parts"),
-    "submodels": ("Process the parts", "Every part from alignment to the products, one after another"),
+    "submodels": ("Process the parts", "Every part to its products, one after another"),
     "merge": ("Merge", "One DSM, DTM, orthomosaic and point cloud from all parts"),
 }
 STATE_TEXT = {"pending": "Waiting", "skipped": "Up to date", "running": "Running", "done": "Done", "failed": "Failed",

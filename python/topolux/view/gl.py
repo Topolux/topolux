@@ -19,6 +19,7 @@ import math
 import os
 import sys
 from collections import OrderedDict
+from pathlib import Path
 
 import numpy as np
 
@@ -159,7 +160,12 @@ class Unavailable(RuntimeError):
 
 
 # -- checking the graphics card -------------------------------------------------------------------
-def _probe_main() -> None:  # pragma: no cover - runs in the probe process
+PROBE_FLAG = "--probe-gl"  # the installed application runs only the check with this argument
+
+
+def _probe_main(out: str | None = None) -> None:  # pragma: no cover - runs in the probe process
+    """Try OpenGL 3.3 and write the answer to the file ``out`` (an application without a console window
+    has no standard output), or print it."""
     from PySide6.QtGui import QGuiApplication
 
     QGuiApplication(sys.argv[:1])
@@ -169,7 +175,19 @@ def _probe_main() -> None:  # pragma: no cover - runs in the probe process
         r.close()
     except Exception as exc:  # noqa: BLE001
         info = {"ok": False, "error": str(exc)}
-    print("TOPOLUX_GL " + json.dumps(info), flush=True)
+    text = "TOPOLUX_GL " + json.dumps(info)
+    if out:
+        Path(out).write_text(text, encoding="utf-8")
+    else:
+        print(text, flush=True)
+
+
+def probe_command(out: str) -> list[str]:
+    """The command that checks OpenGL in a separate process and writes the answer to ``out``."""
+    if getattr(sys, "frozen", False):
+        # the installed bundle: the program is the application itself, not a Python interpreter
+        return [sys.executable, PROBE_FLAG, out]
+    return [sys.executable, "-c", f"from topolux.view.gl import _probe_main; _probe_main({out!r})"]
 
 
 def probe(timeout: float = 30.0) -> dict:
@@ -177,18 +195,22 @@ def probe(timeout: float = 30.0) -> dict:
     global _PROBE
     if _PROBE is not None:
         return _PROBE
+    import tempfile
+
     from topolux.core import proc
 
     if os.environ.get("QT_QPA_PLATFORM", "").split(":")[0] in ("offscreen", "minimal"):
         _PROBE = {"ok": False, "error": "no display"}
         return _PROBE
-    try:
-        r = proc.run([sys.executable, "-c", "from topolux.view.gl import _probe_main; _probe_main()"],
-                     capture_output=True, text=True, timeout=timeout)
-        line = next((ln for ln in r.stdout.splitlines() if ln.startswith("TOPOLUX_GL ")), None)
-        _PROBE = json.loads(line[11:]) if line else {"ok": False, "error": (r.stderr or "no answer")[-300:]}
-    except Exception as exc:  # noqa: BLE001 - a crash or a hang means no
-        _PROBE = {"ok": False, "error": str(exc)}
+    with tempfile.TemporaryDirectory(prefix="topolux-gl-") as tmp:
+        out = Path(tmp) / "probe.txt"
+        try:
+            r = proc.run(probe_command(str(out)), capture_output=True, text=True, timeout=timeout)
+            text = out.read_text(encoding="utf-8") if out.exists() else ""
+            line = next((ln for ln in text.splitlines() if ln.startswith("TOPOLUX_GL ")), None)
+            _PROBE = json.loads(line[11:]) if line else {"ok": False, "error": (r.stderr or "no answer")[-300:]}
+        except Exception as exc:  # noqa: BLE001 - a crash or a hang means no
+            _PROBE = {"ok": False, "error": str(exc)}
     if _PROBE.get("ok"):
         log.info("drawing on the graphics card: %s (OpenGL %s)", _PROBE.get("renderer"), _PROBE.get("version"))
     else:

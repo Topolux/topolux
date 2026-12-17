@@ -92,13 +92,16 @@ class Project:
                 log.info("the whole block of %d photos is aligned in one piece so the control points can be "
                          "marked; the run stops after the alignment", parts.images)
                 if parts.per_part:
+                    then = ("the whole block is then adjusted on all control points together and the parts "
+                            "start at the dense cloud" if parts.orient_whole else "the parts reuse this alignment")
                     log.info("after the marking the later steps run in parts of about %d photos (%s: about "
-                             "%.1f GB needed, %.1f GB allowed); the parts reuse this alignment",
-                             parts.per_part, parts.reason, est, bud)
+                             "%.1f GB needed, %.1f GB allowed); %s", parts.per_part, parts.reason, est, bud, then)
             elif parts.per_part:
                 log.info("the block of %d photos runs in parts of about %d photos (%s: about %.1f GB needed, "
                          "%.1f GB allowed)", parts.images, parts.per_part, parts.reason, est, bud)
-                return run_in_parts(self, parts, on_event, cancel, force)
+                ctx = run_in_parts(self, parts, on_event, cancel, force)
+                _log_disk_use(self.config.workdir)
+                return ctx
             else:
                 log.info("the block of %d photos runs in one piece (%s: about %.1f GB needed, %.1f GB allowed)",
                          parts.images, parts.reason, est, bud)
@@ -106,6 +109,8 @@ class Project:
             until = PAUSE_AFTER
         pipe = Pipeline(self.config, stages) if stages is not None else self.pipeline
         ctx = pipe.run(targets, force, until, on_event=on_event, cancel=cancel)
+        if whole:
+            _log_disk_use(self.config.workdir)
         if reason:
             ctx.metrics["paused"] = {"after": PAUSE_AFTER, "reason": reason}
             if on_event is not None:
@@ -911,6 +916,16 @@ class Project:
                 raise RuntimeError(f"the project has no {str(which).upper()} yet")
             return HeightSurface.from_grid(grid, recon.frame.offset, str(which).upper())
         return HeightSurface.from_geotiff(self.config.resolve(Path(which)))
+
+
+def _log_disk_use(workdir: Path) -> None:
+    """Log how much disk the project's results take, with the largest folders."""
+    from topolux.core.files import disk_use, format_bytes
+
+    rows = disk_use(workdir)
+    if rows:
+        log.info("disk use of %s: %s (%s)", workdir, format_bytes(sum(b for _, b in rows)),
+                 ", ".join(f"{name} {format_bytes(b)}" for name, b in rows[:5]))
 
 
 def run(config: str | Path, **kwargs) -> Context:

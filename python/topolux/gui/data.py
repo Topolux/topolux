@@ -24,6 +24,16 @@ CLOUDS = (
     ("ground_las", "Ground points"),
     ("sparse", "Sparse point cloud"),
 )
+# compressed copies, shown when no LAS or PLY cloud is left (a block processed in parts keeps its merged
+# cloud only as COPC or LAZ)
+PACKED_CLOUDS = (
+    ("classified_copc", "Classified point cloud"),
+    ("classified_laz", "Classified point cloud"),
+    ("dense_copc", "Dense point cloud"),
+    ("dense_laz", "Dense point cloud"),
+    ("ground_copc", "Ground points"),
+    ("ground_laz", "Ground points"),
+)
 CLASS_COLORS = {0: (150, 150, 150), 1: (150, 150, 150), 2: (166, 120, 72), 3: (140, 200, 90), 4: (70, 160, 60),
                 5: (30, 110, 40), 6: (230, 80, 70), 7: (240, 60, 200), 9: (60, 120, 230), 18: (240, 60, 200)}
 
@@ -63,6 +73,11 @@ def cloud_sources(outputs: dict[str, Path]) -> list[tuple[str, str, Path]]:
                 out.append((key, title, Path(p)))
         elif Path(p).is_file():
             out.append((key, title, Path(p)))
+    if not any(key != "sparse" for key, _, _ in out):
+        packed = next(((k, t, Path(outputs[k])) for k, t in PACKED_CLOUDS
+                       if outputs.get(k) is not None and Path(outputs[k]).is_file()), None)
+        if packed is not None:
+            out.insert(0, packed)
     return out
 
 

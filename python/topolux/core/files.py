@@ -26,3 +26,35 @@ def replace_file(src, dst) -> Path:
                 raise
             time.sleep(wait)
     return Path(dst)  # not reached
+
+
+def disk_bytes(path) -> int:
+    """Bytes of the files in ``path`` (a file or a folder with everything below it); 0 when missing."""
+    p = Path(path)
+    if p.is_file():
+        return p.stat().st_size
+    total = 0
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                total += os.stat(os.path.join(root, f), follow_symlinks=False).st_size
+            except OSError:  # removed meanwhile
+                pass
+    return total
+
+
+def format_bytes(n: float) -> str:
+    """``n`` bytes as kB, MB or GB."""
+    for unit, size in (("GB", 2**30), ("MB", 2**20), ("kB", 2**10)):
+        if n >= size:
+            return f"{n / size:.1f} {unit}"
+    return f"{int(n)} B"
+
+
+def disk_use(workdir, top: int = 0) -> list[tuple[str, int]]:
+    """(folder, bytes) of the folders in ``workdir``, largest first; with ``top``, only that many."""
+    d = Path(workdir)
+    if not d.is_dir():
+        return []
+    rows = sorted(((c.name, disk_bytes(c)) for c in d.iterdir() if c.is_dir()), key=lambda r: -r[1])
+    return rows[:top] if top else rows
