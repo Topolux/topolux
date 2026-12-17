@@ -228,3 +228,54 @@ def test_split_with_photos_in_two_folders(tmp_path):
         assert set(image_names(cfg, project_images(cfg))) == listed
         found |= listed
     assert found == {("flight2/" + n if n in moved else n) for n in scene.names}
+
+
+def test_parts_reuse_the_whole_block_alignment(tmp_path, monkeypatch):
+    import topolux
+    from synthetic import FakeSfm, make_scene
+    from test_pipeline_e2e import write_config
+    from topolux.core.config import load_config
+    from topolux.core.registry import SFM_BACKENDS
+    from topolux.distributed import split, work
+
+    scene = make_scene(tmp_path, nx=4, ny=3)
+    FakeSfm.scene = scene
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(tmp_path, ortho_resolution=0.25)
+    calls = []
+    real = FakeSfm.run
+    monkeypatch.setattr(FakeSfm, "run", lambda self, images, *a, **k: calls.append(len(images.images))
+                        or real(self, images, *a, **k))
+    project = topolux.Project(tmp_path)
+    project.run(until="sfm")
+    assert calls == [len(scene.names)]
+    # a changed control file leaves the alignment as it is
+    gcp = tmp_path / "gcp.csv"
+    gcp.write_text(gcp.read_text() + "\n")
+    assert topolux.Project(tmp_path).pipeline.current("sfm") is not None
+    out = split(topolux.Project(tmp_path), max_images=6, overlap=12.0)
+    for d in sorted(out.glob("sm_*")):
+        cfg = load_config(d / "topolux.toml")
+        assert cfg.sfm.from_model is not None and cfg.control.pause == "never"
+    assert len(work(out)) == 2
+    assert calls == [len(scene.names)]  # the parts did not align again
+    for d in sorted(out.glob("sm_*")):
+        listed = set((d / "images.txt").read_text().split())
+        m = json.loads((d / "out" / "sfm" / "metrics.json").read_text())
+        assert m["engine"] == "from_model" and m["registered"] == len(listed)
+        assert (d / "out" / "dsm").exists() or (d / "done.json").exists()
+
+
+def test_parts_align_themselves_without_a_whole_block_alignment(tmp_path):
+    import topolux
+    from synthetic import FakeSfm, make_scene
+    from test_pipeline_e2e import write_config
+    from topolux.core.config import load_config
+    from topolux.core.registry import SFM_BACKENDS
+    from topolux.distributed import split
+
+    FakeSfm.scene = make_scene(tmp_path, nx=4, ny=3)
+    SFM_BACKENDS.register("fake")(FakeSfm)
+    write_config(tmp_path, ortho_resolution=0.25)
+    out = split(topolux.Project(tmp_path), max_images=6, overlap=12.0)
+    assert all(load_config(d / "topolux.toml").sfm.from_model is None for d in out.glob("sm_*"))

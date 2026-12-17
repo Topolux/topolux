@@ -115,8 +115,12 @@ points are measured in the photos.
 
 1. **Import points…** reads the surveyed points from a CSV or TXT file
    (`name, X, Y, Z` and optionally `sx, sy, sz, role`, or an ODM
-   `gcp_list.txt`). Topolux guesses the coordinate system of the file from
-   the photo positions and asks you to confirm it. **New control point…**
+   `gcp_list.txt`). The columns are found by their names (for example
+   `Label`, `Easting`, `Northing`, `Elevation`); when Topolux cannot tell
+   them apart, it shows the first rows of the file and asks which column
+   holds the name and each coordinate (**Choose columns…**). Topolux
+   guesses the coordinate system of the file from the photo positions and
+   asks you to confirm it. **New control point…**
    types in one point by hand instead: name, role, X, Y, Z and the accuracy
    of each coordinate (0.02, 0.02 and 0.03 m unless you change them).
 2. Pick a point in the table. The photo list shows the photos it is marked

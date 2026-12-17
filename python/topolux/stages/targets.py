@@ -29,6 +29,18 @@ class TargetsStage(BaseStage):
     def input_signature(self, cfg):
         return file_signature(cfg.resolve(cfg.scale.observations))
 
+    def check(self, cfg) -> list[str]:
+        f = cfg.scale.observations
+        if f is None:
+            return []
+        if not cfg.resolve(f).is_file():
+            return [f"scale.observations: {cfg.resolve(f)} does not exist"]
+        try:
+            read_observations_csv(cfg.resolve(f))
+        except Exception as exc:  # noqa: BLE001 - reported before the run starts
+            return [str(exc)]
+        return []
+
     def run(self, ctx):
         cfg = ctx.config
         sc = cfg.scale

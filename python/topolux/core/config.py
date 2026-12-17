@@ -223,6 +223,21 @@ class ControlSection(_Section):
     observations: Path | None = None  # image measurements: point, image, u, v
     format: str = "auto"
     crs: str | None = None  # CRS of the points; defaults to the target CRS
+    # the field of each column of the points file when its header has no usual names: "name", "x", "y",
+    # "z", "lat", "lon", "sx", "sy", "sz", "role", or "" to leave a column out; e.g. ["name", "x", "y", "z"]
+    columns: list[str] | None = None
+
+    @field_validator("columns")
+    @classmethod
+    def _known_columns(cls, v):
+        if v is None:
+            return v
+        known = ("name", "x", "y", "z", "lat", "lon", "sx", "sy", "sz", "role", "")
+        v = [str(c).strip().lower() for c in v]
+        bad = [c for c in v if c not in known]
+        if bad:
+            raise ValueError(f"unknown control columns {bad}; use {', '.join(k for k in known if k)} or \"\"")
+        return v
     # stop a run after the photos are aligned so the points can be marked in them, then continue
     # with the adjustment on the points (as in Pix4D). "auto": when the points file has control
     # or check points and none is marked in two photos yet (and no target detection marks them);
@@ -232,6 +247,10 @@ class ControlSection(_Section):
 
 class SfmSection(_Section):
     backend: str = "colmap"
+    # take the alignment of the photos from this aligned model (the "model" folder of an SfM step)
+    # instead of aligning again; a run in parts sets it for its submodels when the whole block is
+    # already aligned
+    from_model: Path | None = None
     # COLMAP program: "colmap" finds it (PATH, the copy Topolux downloaded, C:\COLMAP, ...);
     # a path or folder picks one. With none found, SfM runs through pycolmap.
     colmap: str = "colmap"

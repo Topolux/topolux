@@ -7,7 +7,7 @@ import logging
 from topolux.core.model import ControlObservation, ControlSet, ImageSet
 from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import STAGES
-from topolux.io.control import read_control
+from topolux.io.control import check_project_control, read_project_control
 from topolux.stages._util import file_signature, match_name, name_index
 
 log = logging.getLogger(__name__)
@@ -37,13 +37,16 @@ class ControlStage(BaseStage):
     def enabled(self, cfg) -> bool:
         return cfg.control.file is not None
 
+    def check(self, cfg) -> list[str]:
+        return check_project_control(cfg)
+
     def input_signature(self, cfg):
         return file_signature(cfg.resolve(cfg.control.file), cfg.resolve(cfg.control.observations))
 
     def run(self, ctx):
         cfg = ctx.config
         c = cfg.control
-        cs = read_control(cfg.resolve(c.file), cfg.resolve(c.observations), c.format, c.crs or cfg.crs.target)
+        cs = read_project_control(cfg)
         if not cs.points:
             raise PipelineError(f"no control points in {c.file}")
         images = ImageSet.load(ctx.artifact("images"))

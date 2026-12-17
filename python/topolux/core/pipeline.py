@@ -70,6 +70,11 @@ class BaseStage:
         """Extra data that invalidates the cache, e.g. sizes and times of input files."""
         return None
 
+    def check(self, cfg: Config) -> list[str]:
+        """Problems with the stage's input files, found before a run starts (a missing or unreadable
+        file); a run with any stops at once instead of failing after hours of work. Must be quick."""
+        return []
+
     def run(self, ctx: "Context") -> dict[str, Path]:  # pragma: no cover - interface
         raise NotImplementedError
 
@@ -132,6 +137,15 @@ class Context:
 
 class PipelineError(RuntimeError):
     pass
+
+
+class InputError(PipelineError):
+    """Input files that a run cannot use, found before it starts; ``problems`` lists them."""
+
+    def __init__(self, problems: list[str]):
+        self.problems = list(problems)
+        lines = "\n".join(f"- {p}" for p in self.problems)
+        super().__init__(f"the run cannot start, {len(self.problems)} input problem(s):\n{lines}")
 
 
 def _stage_obj(name_or_cls):
@@ -231,7 +245,44 @@ class Pipeline:
             payload["extra"] = extra(self.config)
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
+    def current(self, name: str) -> dict[str, Path] | None:
+        """The artifacts of stage ``name`` when it and every stage before it are done and up to date
+        (a run would skip them all), else None; runs nothing."""
+        done = self.load_manifest()["stages"]
+        fps: dict[str, str] = {}
+        for n in self.upstream([name]):
+            stage = self.stages[n]
+            if not stage.enabled(self.config):
+                if n == name:
+                    return None
+                continue
+            reqs = tuple(stage.requires) + tuple(getattr(stage, "optional_requires", ()))
+            fp = self.fingerprint(stage, {a: fps[a] for a in reqs if a in fps})
+            prev = done.get(n)
+            if not prev or prev.get("fingerprint") != fp or not all(
+                    Path(q).exists() for q in prev.get("artifacts", {}).values()):
+                return None
+            for a in prev.get("artifacts", {}):
+                fps[a] = fp
+        return {a: Path(v) for a, v in done[name].get("artifacts", {}).items()}
+
     # -- run -------------------------------------------------------------
+    def check_inputs(self, names=None) -> list[str]:
+        """Problems with the input files of the enabled stages in ``names`` (default: all), each as
+        ``"stage: message"``; checked at the start of every run, before any stage runs."""
+        out = []
+        for n in names if names is not None else self.order:
+            stage = self.stages[n]
+            if not stage.enabled(self.config):
+                continue
+            check = getattr(stage, "check", None)
+            try:
+                found = check(self.config) if check is not None else []
+            except Exception as exc:  # noqa: BLE001 - a failing check is itself a problem to show
+                found = [str(exc)]
+            out += [f"{n}: {p}" for p in found or ()]
+        return out
+
     def status(self) -> list[dict]:
         m = self.load_manifest()["stages"]
         return [
@@ -251,6 +302,9 @@ class Pipeline:
         if until:
             targets = [until]
         names = self.upstream(targets) if targets else list(self.order)
+        problems = self.check_inputs(names)
+        if problems:
+            raise InputError(problems)
         force = set(force or ())
         if "all" in force:
             force = set(names)

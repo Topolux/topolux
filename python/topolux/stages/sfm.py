@@ -24,13 +24,27 @@ class SfmStage(BaseStage):
     config_sections = ("sfm",)
 
     def input_signature(self, cfg):
-        if cfg.project.masks is None:
-            return None
-        root = cfg.resolve(cfg.project.masks)
-        return [str(root), file_signature(*sorted(root.rglob("*.png"))) if root.is_dir() else None]
+        sig = []
+        if cfg.sfm.from_model is not None:
+            d = cfg.resolve(cfg.sfm.from_model)
+            sig.append(file_signature(d / "reconstruction.json", d / "arrays.npz"))
+        if cfg.project.masks is not None:
+            root = cfg.resolve(cfg.project.masks)
+            sig.append([str(root), file_signature(*sorted(root.rglob("*.png"))) if root.is_dir() else None])
+        return sig or None
+
+    def check(self, cfg) -> list[str]:
+        if cfg.sfm.from_model is None:
+            return []
+        d = cfg.resolve(cfg.sfm.from_model)
+        if not (d / "reconstruction.json").is_file():
+            return [f"sfm.from_model: no aligned model in {d}"]
+        return []
 
     def run(self, ctx):
         cfg = ctx.config
+        if cfg.sfm.from_model is not None:
+            return self._reuse(ctx)
         import topolux.sfm.colmap  # noqa: F401  (registers the built-in engine)
 
         engine = SFM_BACKENDS.get(cfg.sfm.backend)
@@ -80,6 +94,48 @@ class SfmStage(BaseStage):
             for k, m in enumerate(models):
                 log.info("model %d: %d photos (%s)", k, m["images"],
                          ", ".join(f"{f}: {n}" for f, n in m["folders"].items()))
+        return {"sparse": model, "sfm_info": info_path}
+
+
+    def _reuse(self, ctx):
+        """The photos' alignment taken from an aligned model (``sfm.from_model``), without matching."""
+        from topolux.sfm.colmap_model import write_model_txt
+        from topolux.sfm.reuse import subset_model
+
+        cfg = ctx.config
+        src = cfg.resolve(cfg.sfm.from_model)
+        images = ImageSet.load(ctx.artifact("images"))
+        recon = subset_model(Reconstruction.load(src), images)
+        if len(recon.poses) < 2:
+            raise PipelineError(f"the aligned model in {src} holds fewer than 2 of these photos")
+        others = [m for m in (subset_model(o, images) for o in load_models(src)) if len(m.poses) >= 2]
+        out = ctx.stage_dir(self.name)
+        model = out / "model"
+        recon.save(model)
+        models = save_models(out, recon, others, images)
+        engine_model = out / "work" / "model_txt"
+        write_model_txt(recon, engine_model)
+        info = {"colmap_model": str(engine_model), "models": len(models), "from_model": str(src)}
+        reproj = summary(reprojection_errors(recon))
+        tracks = recon.track_lengths()
+        metrics = {
+            "engine": "from_model",
+            "images": len(images.images),
+            "registered": len(recon.poses),
+            "points": int(len(recon.points)),
+            "reprojection_px": reproj,
+            "mean_track_length": float(tracks.mean()) if len(tracks) else 0.0,
+            "observations": int(tracks.sum()),
+            "models": len(models),
+            "model_images": [m["images"] for m in models],
+            "unregistered": len(images.images) - sum(m["images"] for m in models),
+            "from_model": str(src),
+        }
+        info_path = write_json(out / "info.json", info)
+        write_json(out / "metrics.json", metrics)
+        ctx.metrics[self.name] = metrics
+        log.info("alignment of %d of %d photos taken from %s, %d points", len(recon.poses), len(images.images),
+                 src, len(recon.points))
         return {"sparse": model, "sfm_info": info_path}
 
 

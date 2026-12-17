@@ -69,6 +69,12 @@ class Project:
         accel.set_native(c.native)
         if c.threads:
             accel.set_threads(c.threads)
+        if stages is None:
+            problems = self.check_inputs(targets, until)
+            if problems:
+                from topolux.core.pipeline import InputError
+
+                raise InputError(problems)
         reason = None
         if pause and targets is None and until is None and stages is None:
             reason = self.pause_reason()
@@ -90,6 +96,15 @@ class Project:
                 on_event(Event("log", PAUSE_AFTER, None, reason, data={"paused": True, "after": PAUSE_AFTER}))
         return ctx
 
+    def check_inputs(self, targets=None, until: str | None = None) -> list[str]:
+        """Problems with the project's input files (control points, positions, measurements...) that
+        would stop a run, found without processing anything; empty when the run can start. Every run
+        checks this first, so a bad file never fails after the photos are aligned."""
+        pipe = self.pipeline
+        if until:
+            targets = [until]
+        return pipe.check_inputs(pipe.upstream(targets) if targets else None)
+
     def pause_reason(self) -> str | None:
         """Why a whole run stops after the alignment, or None: the project has control or check points
         and none of them is marked in two photos yet (``[control] pause``)."""
@@ -98,10 +113,9 @@ class Project:
         if c.pause == "never" or c.file is None or cfg.scale.targets != "none":
             return None
         try:
-            from topolux.io.control import read_control
+            from topolux.io.control import read_project_control
 
-            cs = read_control(cfg.resolve(c.file), cfg.resolve(c.observations), c.format,
-                              c.crs or cfg.crs.target)
+            cs = read_project_control(cfg)
         except Exception:  # noqa: BLE001 - a broken file stops the control stage with its own message
             return None
         points = [n for n, p in cs.points.items() if p.role in ("gcp", "cp")]
