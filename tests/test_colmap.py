@@ -190,3 +190,64 @@ def test_photos_with_letters_outside_ascii(tmp_path, monkeypatch):
     assert all(n.isascii() for n in listed) and root.endswith("photos")
     assert all((tmp_path / "w/photos" / n).exists() for n in listed)
     assert sorted(im.name for i, im in res.recon.images.items() if i in res.recon.poses) == sorted(real.values())
+
+
+def test_features_and_matches_kept_for_a_rerun(tmp_path):
+    """A second run with the same photos and settings skips the features and the matches."""
+    import os
+
+    scene = make_scene(tmp_path / "s", 2, 2)
+    iset = ImageSet({1: Camera(1, "PINHOLE", 320, 240, BROWN[:4])},
+                    {i + 1: ImageRecord(i + 1, n, n, 1, 320, 240, prior=PositionPrior(41.0 + 1e-4 * i, 29.0, 100.0))
+                     for i, n in enumerate(scene.names)})
+    FakeSfm.scene = scene
+    truth = FakeSfm().run(iset, None, None, None, 1).recon
+    calls = []
+
+    def run(args, capture):
+        if capture:
+            return HELP.get(args[1] if len(args) > 2 else "", "")
+        calls.append(args[1])
+        if args[1] == "feature_extractor":
+            (tmp_path / "w" / "database.db").write_bytes(b"")
+        if args[1] == "model_converter":
+            m = truth.transform(1.0, np.eye(3), np.zeros(3), truth.frame)
+            write_model_txt(m, args[args.index("--output_path") + 1])
+        if args[1] == "global_mapper":
+            (tmp_path / "w/sparse/0").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "w/sparse/0/images.txt").write_text("")
+        return ""
+
+    def go(cfg=None):
+        calls.clear()
+        ColmapBackend(ColmapRunner("colmap", run=run, gpus=lambda: 0)).run(
+            iset, tmp_path / "s/images", tmp_path / "w", cfg or SfmSection(), threads=1)
+        return list(calls)
+
+    assert go()[:2] == ["feature_extractor", "matches_importer"]
+    assert go()[0] == "global_mapper"  # nothing to extract or match again
+    seq = SfmSection(pairing="sequential", sequential_overlap=1, loop_closure=False)
+    assert go(seq)[0] == "matches_importer"  # other pairs: matched again
+    photo = tmp_path / "s/images" / scene.names[0]
+    os.utime(photo, ns=(photo.stat().st_atime_ns, photo.stat().st_mtime_ns + 10**9))
+    assert go(seq)[:2] == ["feature_extractor", "matches_importer"]
+    assert go(seq.model_copy(update={"max_num_features": 4096}))[0] == "feature_extractor"
+
+
+def test_mapper_steps_are_logged():
+    from topolux.sfm.colmap import StepProgress
+
+    t = StepProgress()
+    for line in ["I1217 global_pipeline.cc:319] === Reconstructing component 1 / 2 with 610 images ===",
+                 "I1217 global_mapper.cc:575] === Running global positioning ===",
+                 "I1217 global_mapper.cc:580] Global positioning done in 1234.5 seconds",
+                 "I1217 bundle_adjustment.cc:1] Global bundle adjustment iteration 2",
+                 "W1217 x.cc:1] Requested to use GPU for bundle adjustment, but COLMAP was compiled without CUDA "
+                 "support. Falling back to CPU-based solvers.",
+                 "W1217 x.cc:1] Ceres was compiled without support for CUDA."]:
+        t.feed(line)
+    assert t.message == "model 1 of 2 (610 photos): bundle adjustment, round 2"
+    notes = list(t.notes)
+    assert notes[0] == "model 1 of 2, 610 photos"
+    assert "global positioning done in 20 min 34 s" in notes
+    assert sum("no GPU solvers" in n for n in notes) == 1

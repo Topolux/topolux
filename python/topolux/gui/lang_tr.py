@@ -1194,10 +1194,6 @@ TR: dict[str, str] = {
     "Double-click a name or a coordinate to change it; right click a point for more.":
         "Değiştirmek için ada ya da koordinata çift tıklayın; diğer işlemler için noktaya sağ tıklayın.",
     "Double-click to change": "Değiştirmek için çift tıklayın",
-    "Drag to move the photo, scroll to zoom, right click to remove the mark. N and P open the next and previous "
-    "photo, F the whole photo.":
-        "Fotoğrafı kaydırmak için sürükleyin, yakınlaştırmak için tekerleği çevirin, işareti kaldırmak için sağ "
-        "tıklayın. N ve P sonraki ve önceki fotoğrafı, F fotoğrafın tamamını açar.",
     "Edit point": "Noktayı düzenle",
     "Edit point {p}…": "{p} noktasını düzenle…",
     "Give the point a name.": "Noktaya bir ad verin.",
@@ -1275,4 +1271,28 @@ TR: dict[str, str] = {
         "Topolux, {f} dosyasının sütunlarını ayırt edemedi. Adın ve her koordinatın hangi sütunda olduğunu seçin.",
     "Use these columns": "Bu sütunları kullan",
     "Which column holds what?": "Hangi sütunda ne var?",
+    "A mark of this point disagrees with the others: {i}": "Bu noktanın bir işareti diğerleriyle uyuşmuyor: {i}",
+    "Drag to move the photo, scroll to zoom, right click to remove the mark. N and P open the next and previous "
+    "photo, F the whole photo, O the overview.":
+        "Kaydırmak için sürükleyin, yakınlaştırmak için tekerleği çevirin, işareti kaldırmak için sağ tıklayın. N ve "
+        "P sonraki ve önceki fotoğrafı, F tüm fotoğrafı, O genel görünümü açar.",
+    "Overview of the whole photo (O)": "Tüm fotoğrafın genel görünümü (O)",
+    "Part of the photo in view; click to move there": "Fotoğrafın görünen kısmı; oraya gitmek için tıklayın",
+    "The dashed cross is only an estimate from the photo positions; the point should be inside the shaded "
+    "circle. Look for the target there.":
+        "Kesikli artı yalnızca fotoğraf konumlarından yapılan bir tahmindir; nokta gölgeli dairenin içinde olmalı. "
+        "Hedefi orada arayın.",
+    "The dashed cross is where your marks put it; it should be inside the shaded circle.":
+        "Kesikli artı, işaretlerinizin noktayı koyduğu yerdir; nokta gölgeli dairenin içinde olmalı.",
+    "The dashed line is the line of sight through your first mark: the point lies on it.":
+        "Kesikli çizgi, ilk işaretinizden geçen bakış doğrultusudur: nokta bu çizginin üzerindedir.",
+    "This mark is {d} px from the expected position, outside the shaded circle; check that it is on the right "
+    "target.":
+        "Bu işaret beklenen konumdan {d} piksel uzakta, gölgeli dairenin dışında; doğru hedefte olduğunu kontrol "
+        "edin.",
+    "This mark is {d} px from where the other marks put the point; one of them is probably on another target.":
+        "Bu işaret, diğer işaretlerin noktayı koyduğu yerden {d} piksel uzakta; işaretlerden biri büyük olasılıkla "
+        "başka bir hedefte.",
+    "within {r} px": "{r} piksel içinde",
+    "{d} px from the expected position": "beklenen konumdan {d} piksel uzakta",
 }

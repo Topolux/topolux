@@ -1063,3 +1063,71 @@ def test_wizard_keeps_control_columns(sample, tmp_path):
     p = create_project(tmp_path / "proj", sample / "images", "Demo", crs="EPSG:5254", control=pts,
                        control_columns=["name", "x", "y", "z"])
     assert topolux.Project(p).config.control.columns == ["name", "x", "y", "z"]
+
+
+def test_marking_shows_expected_area_line_checks_and_overview(qapp, tmp_path):
+    """Prediction with its area, the line of sight after one mark, a flagged mark and the overview."""
+    import numpy as np
+    from PySide6.QtCore import Qt
+    from synthetic import BROWN, CRS, E0, N0, H, W, make_scene
+    from topolux.core.model import Camera, Frame, ImageRecord, Reconstruction
+    from topolux.georef.marking import MarkingSession
+    from topolux.gui.control_page import ControlPage
+    from topolux.io.control import read_observations_csv
+
+    sc = make_scene(tmp_path)
+    recon = Reconstruction(cameras={1: Camera(1, "OPENCV", W, H, BROWN[:8], "test")},
+                           frame=Frame(CRS, (E0 + 2.0, N0 - 1.0, 0.0)))
+    for i, (name, pose) in enumerate(zip(sc.names, sc.poses), 1):
+        recon.images[i] = ImageRecord(i, name, name, 1, W, H)
+        recon.poses[i] = pose
+    recon.save(tmp_path / "model")
+    truth = {(o.point, o.image): np.asarray(o.uv, float) for o in read_observations_csv(tmp_path / "gcp_obs.csv")}
+    page = ControlPage()
+    page.resize(1400, 900)
+    page.show()
+    page.session = MarkingSession.open(tmp_path / "images", tmp_path / "gcp.csv", None, CRS,
+                                       model_dir=tmp_path / "model")
+    page._fill_points()
+    page.select_point("G1")
+    qapp.processEvents()
+    v = page.view
+    assert v.guess.isVisible() and v.area.isVisible() and not v.line.isVisible()
+    r = v.area.rect()
+    g = truth[("G1", page.image)]
+    assert np.hypot(r.center().x() - g[0], r.center().y() - g[1]) < r.width() / 2  # the true spot is inside
+    assert "estimate" in page.hint_text()
+    assert not v.overview.isVisible()  # a small photo: all of it is in view
+    v.zoom_to(g, 60)
+    assert v.overview.isVisible()  # zoomed in: the overview shows where
+    fr = v.overview.visible_rect()
+    assert fr.width() < W and fr.contains(g[0], g[1]) and not v.overview.grab().isNull()
+    page.overview_btn.setChecked(False)
+    assert not v.overview.isVisible()
+    page.overview_btn.setChecked(True)
+    page._fit()
+    assert not v.overview.isVisible()  # the whole photo is in view
+
+    # one mark: the line of sight through it shows in the other photos
+    imgs = [k[1] for k in truth if k[0] == "G1"]
+    page.session.recon.frame = Frame(None)
+    page.session.set_mark("G1", imgs[0], tuple(truth[("G1", imgs[0])]))
+    page._refresh_after_edit()
+    row = next(i for i in range(page.photos.count()) if page.photos.item(i).data(Qt.UserRole)[0] == imgs[1])
+    page.photos.setCurrentRow(row)
+    assert v.line.isVisible() and "line of sight" in page.hint_text()
+
+    # a mark on another target is flagged in the photo list and in the table
+    page.session.recon.frame = Frame(CRS, (E0, N0, 0.0))
+    for img in imgs[1:3]:
+        page.session.set_mark("G1", img, tuple(truth[("G1", img)]))
+    page.session.set_mark("G1", imgs[3], tuple(truth[("G1", imgs[3])] + (40.0, 0.0)))
+    page._refresh_after_edit()
+    items = {page.photos.item(i).data(Qt.UserRole)[0]: page.photos.item(i) for i in range(page.photos.count())}
+    assert "px" in items[imgs[0]].text()
+    assert "other target" in items[imgs[3]].toolTip() and "other target" not in items[imgs[1]].toolTip()
+    page.photos.setCurrentItem(items[imgs[3]])
+    assert "other target" in page.hint_text()
+    trow = next(i for i in range(page.table.rowCount()) if page.table.item(i, 0).data(Qt.UserRole) == "G1")
+    assert imgs[3] in page.table.item(trow, 5).toolTip()
+    page.close()

@@ -235,3 +235,96 @@ def test_points_added_and_edited_by_hand(scene, tmp_path):
     cs = read_control(tmp_path / "points.csv", tmp_path / "obs.csv", crs=CRS)
     assert cs.points["A1"].role == "cp" and cs.points["A1"].sigma == pytest.approx((0.01, 0.01, 0.02))
     assert "N1" in cs.points and cs.observations_of("A1")
+
+
+def _ground(recon, step=1.0):
+    """Tie points on the true terrain, in the model frame."""
+    from synthetic import terrain
+
+    xs, ys = np.meshgrid(np.arange(-5.0, 34.0, step), np.arange(-5.0, 34.0, step))
+    P = np.stack([xs.ravel(), ys.ravel(), terrain(xs.ravel(), ys.ravel())], axis=1)
+    recon.points = P
+    recon.point_ids = np.arange(len(P), dtype=np.int64)
+    recon.colors = np.zeros((len(P), 3), np.uint8)
+    recon.errors = np.zeros(len(P))
+
+
+def _off(s, truth, name):
+    return [np.hypot(*(np.asarray(x.uv) - truth[(name, x.image)])) for x in s.suggestions(name)
+            if (name, x.image) in truth]
+
+
+def test_height_offset_from_the_model_ground(scene):
+    """A model whose heights are 25 m off the survey: the ground of the model gives the offset, no marks needed."""
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    _ground(s.recon)
+    s.recon.frame = Frame(CRS, (E0, N0, 25.0))
+    dz, spread, n = s.height_offset()
+    assert n == 6 and abs(dz - 25.0) < 0.6 and spread < 0.6
+    near = _off(s, truth, "G2")
+    s.recon.points = np.zeros((0, 3))  # without the tie points the height offset stays in the predictions
+    s._height_cache = None
+    assert s.height_offset() is None
+    far = _off(s, truth, "G2")
+    assert max(near) < 2.0 and max(far) > 5 * max(near)
+
+
+def test_expected_area_and_mark_checks(scene):
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    s.recon.frame = Frame(CRS, (E0 + 2.0, N0 - 1.0, 0.0))  # photo GPS 2.2 m off
+    first = s.suggestions("G1")
+    assert all(x.radius and x.radius >= 6.0 for x in first)
+    assert all(np.hypot(*(np.asarray(x.uv) - truth[("G1", x.image)])) < x.radius for x in first
+               if ("G1", x.image) in truth)  # the true spot lies inside the expected area
+    imgs = [k[1] for k in truth if k[0] == "G1"]
+    s.set_mark("G1", imgs[0], truth[("G1", imgs[0])])
+    c = s.check_marks("G1")[imgs[0]]
+    assert c.source == "model" and not c.others and not c.flagged and c.deviation < c.radius
+    for img in imgs[1:3]:
+        s.set_mark("G1", img, truth[("G1", img)])
+    s.set_mark("G1", imgs[3], tuple(np.asarray(truth[("G1", imgs[3])]) + (40.0, 0.0)))  # another target
+    checks = s.check_marks("G1")
+    assert checks[imgs[3]].flagged and checks[imgs[3]].others and checks[imgs[3]].deviation > 35
+    assert not any(checks[i].flagged for i in imgs[:3])
+    assert all(checks[i].error is not None for i in imgs[:4])
+    e = s.expected("G1", imgs[3])
+    assert e.source == "marks" and np.hypot(*(np.asarray(e.uv) - truth[("G1", imgs[3])])) < 0.5
+
+
+def test_line_of_sight_after_one_mark(scene):
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    _ground(s.recon)
+    s.recon.frame = Frame(None)  # nothing places the point but the mark
+    imgs = [k[1] for k in truth if k[0] == "C1"]
+    assert s.epipolar("C1", imgs[1]) is None  # no mark yet
+    s.set_mark("C1", imgs[0], truth[("C1", imgs[0])])
+    for img in imgs[1:]:
+        line = s.epipolar("C1", img)
+        assert line is not None and len(line) >= 2
+        # distance of the true spot to the drawn line
+        a, b = line[:-1], line[1:]
+        ab = b - a
+        t = np.clip(np.sum((truth[("C1", img)] - a) * ab, axis=1) / np.maximum(np.sum(ab * ab, axis=1), 1e-12), 0, 1)
+        d = np.hypot(*(a + t[:, None] * ab - truth[("C1", img)]).T)
+        assert d.min() < 0.5
+    assert s.epipolar("C1", imgs[0]) is None  # not in the marked photo itself
+    s.set_mark("C1", imgs[1], truth[("C1", imgs[1])])
+    assert s.epipolar("C1", imgs[2]) is None  # two marks: the triangulated point takes over
+
+
+def test_similarity_after_three_marked_points(scene):
+    """Three points marked in two photos each give the transform that places the others."""
+    root, sc, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    s.recon.frame = Frame(CRS, (E0 + 3.0, N0 + 1.0, -2.0))
+    for name in ("G1", "G2", "G3"):
+        for img in [k[1] for k in truth if k[0] == name][:2]:
+            s.set_mark(name, img, truth[(name, img)])
+    X = s._model_xyz("G4")
+    Xc, sh, sv = s._correction("G4", X)
+    assert np.allclose(X, sc.gcp["G4"] - (3.0, 1.0, -2.0), atol=1e-3)
+    assert np.allclose(Xc, sc.gcp["G4"], atol=0.05) and sh < 0.2 and sv < 0.2
+    assert max(_off(s, truth, "G4")) < 0.5

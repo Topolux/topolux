@@ -2,7 +2,7 @@
 
 ## 1.23.1
 
-Control point files and runs that stop late.
+Control point files, runs that stop late and marking the control points.
 
 - **Column names:** the points file is read by the names in its first row,
   in any order and case: `name`, `label`, `id`, `point`, `gcp` for the name;
@@ -33,6 +33,43 @@ Control point files and runs that stop late.
   parts gives each part its photos' poses, cameras and tie points from that
   alignment (`[sfm] from_model`) instead of aligning each part again. A
   change to the control points file never invalidates the alignment.
+- **Features and matches kept:** when the alignment runs again with the same
+  photos and settings (after a cancel, a failed mapper or a failed later
+  step), the features and the matches of the last run are reused; a changed
+  photo or feature setting extracts again, a changed pair list matches
+  again.
+- **Mapper progress in the log:** the global mapper's steps (relative
+  poses, rotation averaging, track establishment, global positioning, each
+  bundle adjustment round, retriangulation) and the time each took are
+  logged as they happen; the incremental mapper logs the number of
+  registered photos.
+- **GPU solvers:** with a usable GPU, global positioning and bundle
+  adjustment ask COLMAP for its GPU solvers (`[sfm] use_gpu`); when the
+  COLMAP build has none, the log says once that these steps run on the CPU.
+- **One piece or parts:** the log says whether the block runs in one piece
+  or in parts and why (photos, estimated memory and the limit). A run that
+  stops for marking the control points aligns the whole block in one piece
+  and says that the later steps run in parts.
+- Earlier alignments stay up to date after the upgrade: the new settings
+  are left out of the step fingerprints while they keep their defaults.
+- **Expected area while marking:** the predicted position of a control
+  point shows as a dashed cross with a shaded circle sized from the
+  accuracy of the prediction (photo GPS, measured offsets or the marks), and
+  the photo opens zoomed on the whole area.
+- **Height offset before the first mark:** the height of the aligned model's
+  ground around the control points gives the vertical offset between the
+  photo GPS heights and the survey, and the predictions are corrected by it.
+- **Better predictions with each marked point:** points marked in two
+  photos give the offset of the model; three or more give a similarity
+  (offset, rotation, scale) for the remaining points.
+- **Line of sight after one mark:** the other photos show the line through
+  the first mark on which the point lies.
+- **Mark check:** each mark is compared with the prediction made without
+  it. The photo list shows the error of each mark in pixels and flags a mark
+  that disagrees with the others; the points table shows which point has
+  one.
+- **Overview:** a small view of the whole photo in the corner of the marking
+  view frames the part in view; a click moves there (O hides it).
 
 ## 1.23.0
 
