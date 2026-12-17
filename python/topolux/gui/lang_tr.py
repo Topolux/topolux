@@ -1008,8 +1008,7 @@ TR: dict[str, str] = {
     "The block needs more memory than allowed: cut it into overlapping parts":
         "Blok izin verilenden fazla bellek istiyor: örtüşen parçalara bölünür",
     "Process the parts": "Parçaları işleme",
-    "Every part from alignment to the products, one after another":
-        "Her parça, hizalamadan ürünlere kadar, sırayla işlenir",
+
     "Merge": "Birleştirme",
     "One DSM, DTM, orthomosaic and point cloud from all parts":
         "Tüm parçalardan tek DSM, DTM, ortofoto ve nokta bulutu",
@@ -1315,4 +1314,10 @@ TR: dict[str, str] = {
         "Bu nokta öteki işaretli noktalarla uyuşmuyor: onlara göre {d} uzakta. İşaretleri başka bir hedefte ya da "
         "başka bir noktanın adı altında olabilir.",
     "from your first mark": "ilk işaretinizden",
+    "Whole block": "Bütün blok",
+    "Alignment, georeferencing and adjustment of all photos on every control point":
+        "Bütün fotoğrafların bütün kontrol noktalarıyla hizalanması, jeoreferansı ve dengelenmesi",
+    "Every part to its products, one after another": "Her parça, ürünlerine kadar, sırayla işlenir",
+    "Clouds written": "Yazılan bulutlar",
+    "Keep working files of finished steps": "Biten adımların ara dosyalarını sakla",
 }

@@ -151,6 +151,59 @@ def test_pipeline_cache(tmp_path):
     assert Pipeline(cfg, [_A, _B]).upstream(["b"]) == ["a", "b"]
 
 
+class _Work(BaseStage):
+    """Leaves working files in ``work`` (or fails after writing them when ``fail`` is set)."""
+
+    name, provides, scratch = "w", ("z",), ("work",)
+    fail = False
+
+    def run(self, ctx):
+        out = ctx.stage_dir("w")
+        (out / "work").mkdir(exist_ok=True)
+        (out / "work" / "depth.bin").write_bytes(b"0" * 4096)
+        if type(self).fail:
+            raise RuntimeError("stopped")
+        p = out / "z.txt"
+        p.write_text("z")
+        return {"z": p}
+
+
+def test_working_files_go_once_the_stage_is_done(tmp_path, caplog):
+    import logging
+
+    cfg = Config(base_dir=tmp_path)
+    work = cfg.workdir / "w" / "work"
+    _Work.fail = True
+    with pytest.raises(RuntimeError):
+        Pipeline(cfg, [_Work]).run()
+    assert (work / "depth.bin").exists()  # kept after a failure: the next run resumes from them
+    _Work.fail = False
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        Pipeline(cfg, [_Work]).run()
+    assert not work.exists() and (cfg.workdir / "w" / "z.txt").exists()
+    assert "[w] working files removed (4.0 kB)" in caplog.text
+    # files left by an earlier release go on the next run, also when the stage is up to date
+    work.mkdir()
+    (work / "old.bin").write_bytes(b"1")
+    Pipeline(cfg, [_Work]).run()
+    assert not work.exists()
+    cfg.compute.keep_work = True  # kept on request
+    Pipeline(cfg, [_Work]).run(force=["w"])
+    assert (work / "depth.bin").exists()
+
+
+def test_disk_use(tmp_path):
+    from topolux.core.files import disk_use, format_bytes
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f").write_bytes(b"0" * 3000)
+    (tmp_path / "b" / "c").mkdir(parents=True)
+    (tmp_path / "b" / "c" / "g").write_bytes(b"0" * 5000)
+    assert disk_use(tmp_path) == [("b", 5000), ("a", 3000)] and disk_use(tmp_path, 1) == [("b", 5000)]
+    assert disk_use(tmp_path / "none") == []
+    assert [format_bytes(n) for n in (12, 2048, 3 * 2**20, 1.5 * 2**30)] == ["12 B", "2.0 kB", "3.0 MB", "1.5 GB"]
+
+
 def test_pipeline_missing_input(tmp_path):
     with pytest.raises(PipelineError, match="needs"):
         Pipeline(Config(base_dir=tmp_path), [_B])

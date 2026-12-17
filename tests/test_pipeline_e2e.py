@@ -150,17 +150,48 @@ def test_dtm_on_bare_ground(survey):
     assert (cls == 2).mean() > 0.95
 
 
-def test_copc_copies_of_the_clouds(survey):
+def test_copc_copies_of_the_clouds(survey, tmp_path):
+    from topolux.core.pipeline import Context
     from topolux.io.laz import read_laz
+    from topolux.stages.clouds import CloudsStage
 
     root, scene, project, ctx = survey
     assert "dense_las" in ctx.artifacts and "ground_las" in ctx.artifacts
+    # by default only the most complete cloud is copied: it holds every point of the others, with classes
+    final = "classified" if "classified_las" in ctx.artifacts else "ground"
+    copies = sorted(k for k in ctx.artifacts if k.endswith(("_copc", "_laz")))
+    assert copies == [f"{final}_copc"]
+    assert sorted(p.name for p in (project.config.workdir / "clouds").glob("*.laz")) == [f"{final}.copc.laz"]
+    # every cloud on request
+    cfg = project.config.model_copy(deep=True)
+    cfg.cloud.export = "all"
+    run = Context(cfg, tmp_path)
+    run.artifacts.update({k: ctx.artifacts[k] for k in ("oriented", "dense_las", "ground_las")})
+    out = CloudsStage().run(run)
     for src, name in (("dense_las", "dense_copc"), ("ground_las", "ground_copc")):
         xyz, rgb, cls = read_las(ctx.artifacts[src], with_classification=True)
-        got, grgb, gcls = read_laz(ctx.artifacts[name], with_classification=True)
-        assert ctx.artifacts[name].name.endswith(".copc.laz") and len(got) == len(xyz)
+        got, grgb, gcls = read_laz(out[name], with_classification=True)
+        assert out[name].name.endswith(".copc.laz") and len(got) == len(xyz)
         assert np.allclose(np.sort(got[:, 2]), np.sort(xyz[:, 2]), atol=0.0011)
         assert np.array_equal(np.bincount(gcls), np.bincount(cls))
+
+
+def test_cloud_files_log_what_was_written(survey, tmp_path, monkeypatch, caplog):
+    """A cloud too large for one COPC file is written as LAZ, and the log names the LAZ file."""
+    import logging
+
+    from topolux.core import memory
+    from topolux.core.pipeline import Context
+    from topolux.stages.clouds import CloudsStage
+
+    root, scene, project, ctx = survey
+    run = Context(project.config, tmp_path)
+    run.artifacts.update({k: ctx.artifacts[k] for k in ("oriented", "dense_las")})
+    monkeypatch.setattr(memory, "fits", lambda *a, **k: False)
+    with caplog.at_level(logging.INFO, logger="topolux"):
+        out = CloudsStage().run(run)
+    assert out["dense_laz"].name == "dense.laz" and "dense_copc" not in out
+    assert "cloud.las: written as dense.laz" in caplog.text and "copc: dense" not in caplog.text
 
 
 def test_tiled_ortho_matches_one_pass(survey):

@@ -37,7 +37,7 @@ def absolute_paths(cfg: Config) -> Config:
 
 
 def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = False, reuse: bool = False,
-          on_event=None, cancel=None) -> Path:
+          on_event=None, cancel=None, oriented=None) -> Path:
     """Cut the project into submodels; returns the folder with ``split.json``.
 
     The parent project's import stage runs first, for the camera positions
@@ -45,6 +45,11 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
     ``reuse``, an earlier split into the same submodels keeps the results of
     its submodels: only their project files are written again, so a changed
     setting reruns just the steps it affects.
+
+    ``oriented`` is the adjusted model of the whole block (the ``model`` folder of
+    its adjustment step): the submodels then take their photos' orientation from
+    it and start at the dense cloud, so every part has the same georeferencing,
+    from all control points together.
     """
     from topolux.api import Project
 
@@ -53,8 +58,10 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
     ctx = project.run(until="import", on_event=on_event, cancel=cancel)
     # the whole block is aligned already (e.g. to mark the control points): the submodels take their
     # photos' alignment from it instead of aligning again
-    aligned = (project.pipeline.current("sfm") or {}).get("sparse")
-    if aligned is not None:
+    aligned = None if oriented is not None else (project.pipeline.current("sfm") or {}).get("sparse")
+    if oriented is not None:
+        log.info("submodels take the adjusted orientation of the whole block in %s", oriented)
+    elif aligned is not None:
         log.info("submodels reuse the alignment of the whole block in %s", aligned)
     iset = ImageSet.load(ctx.artifact("images"))
     recs = sorted(iset.images.values(), key=lambda r: r.name)
@@ -105,7 +112,20 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
         sub.crs.target = target
         sub.compute.split = "off"  # a submodel never splits again
         sub.sfm.from_model = Path(aligned).resolve() if aligned is not None else None
+        if oriented is not None:
+            sub.sfm.from_model = Path(oriented).resolve()
+            sub.sfm.oriented = True
+            # the whole block was georeferenced and adjusted on every control point already
+            sub.control.file = None
+            sub.control.observations = None
         sub.control.pause = "never"  # the parent run already stopped for the marking if it had to
+        # the merge writes the project's COPC or LAZ file from the parts' LAS clouds, and with the whole
+        # block oriented the project report covers every part: the parts write neither
+        sub.cloud.formats = []
+        _drop(d / "out" / "clouds")
+        if oriented is not None:
+            sub.report.enabled = False
+            _drop(d / "out" / "report")
         if gnss_csv is not None:
             sub.positions.source = "file"
             sub.positions.file = Path(gnss_csv)
@@ -119,6 +139,12 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
     (out / "jobs.txt").write_text("".join(f"topolux run {e['dir']}/topolux.toml\n" for e in entries))
     log.info("split %d images into %d submodels in %s", len(recs), len(entries), out)
     return out
+
+
+def _drop(folder: Path) -> None:
+    """Remove files of a part that the merge or the project now writes (left by an earlier release)."""
+    if folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _write_if_changed(path: Path, text: str) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 
 import numpy as np
 
@@ -110,10 +111,17 @@ class SfmStage(BaseStage):
             raise PipelineError(f"the aligned model in {src} holds fewer than 2 of these photos")
         others = [m for m in (subset_model(o, images) for o in load_models(src)) if len(m.poses) >= 2]
         out = ctx.stage_dir(self.name)
+        work = out / "work"
+        if work.is_dir():  # the photos' own alignment from an earlier run (features, matches, models)
+            for old in work.iterdir():
+                if old.is_dir() and old.name != "model_txt":
+                    shutil.rmtree(old, ignore_errors=True)
+                elif old.is_file():
+                    old.unlink(missing_ok=True)
         model = out / "model"
         recon.save(model)
         models = save_models(out, recon, others, images)
-        engine_model = out / "work" / "model_txt"
+        engine_model = work / "model_txt"
         write_model_txt(recon, engine_model)
         info = {"colmap_model": str(engine_model), "models": len(models), "from_model": str(src)}
         reproj = summary(reprojection_errors(recon))
@@ -142,8 +150,6 @@ class SfmStage(BaseStage):
 def save_models(out, main, others, images) -> list[dict]:
     """Keep the further models next to the main one (``models/1``, ``models/2``...) and write
     ``models.json``: the photos of each model, per folder, and the photos in none."""
-    import shutil
-
     from topolux.sfm.blocks import describe
 
     d = out / "models"

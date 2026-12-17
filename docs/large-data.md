@@ -27,8 +27,40 @@ With `[compute] split = "auto"` (the default) a run first estimates the
 peak memory of the whole block from the number and size of the photos.
 When the estimate is above the limit, the run splits the block into
 overlapping parts that each fit, processes them one after another and
-merges their DSM, DTM, orthomosaic and clouds. The progress shows three
-steps: split, parts and merge. A block that fits always runs in one piece.
+merges their DSM, DTM, orthomosaic and clouds. A block that fits always runs
+in one piece.
+
+The alignment needs much less memory than the dense cloud. When the
+alignment of the whole block fits the limit, the run first aligns,
+georeferences and adjusts the whole block in one piece, on every control
+point together; the parts then take their photos' orientation from it and
+start at the dense cloud, so every part has the same georeferencing. The
+progress shows five steps:
+
+| Step | What it does | Where its results are |
+| --- | --- | --- |
+| orient | alignment, georeferencing and adjustment of the whole block | `sfm`, `georef`, `adjust` |
+| split | the parts and their project files | `submodels/split.json`, `submodels/sm_NNN/` |
+| submodels | every part from the dense cloud to its products, one after another | `submodels/sm_NNN/out/` |
+| merge | DSM, DTM, orthomosaic and point cloud of the block | `merged/` |
+| report | the quality report of the project: the accuracy of the whole block with the merged products | `report/` |
+
+When even the alignment of the whole block does not fit, the progress shows
+split, submodels and merge: every part is aligned, georeferenced and
+adjusted on its own, on the control points in its photos, and keeps its own
+report in `submodels/sm_NNN/out/report/`. The log says which of the two a
+run does.
+
+A part writes no point cloud files of its own and, with the whole block
+oriented, no report: the merge writes the cloud of the block as
+`[cloud] formats` asks (one `cloud.copc.laz` by default), and the project
+report covers every part. The mesh and the Gaussian splats stay in the
+parts (`submodels/sm_NNN/out/mesh`, `.../splat`).
+
+A run again works in place: only the steps whose settings or inputs changed
+run, in the whole block and in each part, and the merge is skipped when the
+parts' products did not change. A product turned on later (a mesh, say) is
+made once, in the same folders.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -76,6 +108,16 @@ python benchmarks/large_block.py --lines 20 --per-line 20 --split off --out bloc
 python benchmarks/large_block.py --lines 20 --per-line 20 --max-memory 2 --out block400
 ```
 
+## Disk use
+
+The dense step keeps its working files (undistorted photos, depth maps)
+while it runs, so that a run that stopped resumes from them; once the step
+is done they are removed (`[compute] keep_work = true` keeps them). Of the
+point clouds only the most complete one is written as COPC or LAZ
+(`[cloud] export`), and a merged cloud is kept in that file alone. At the
+end of every run the log gives the disk use of the work folder and its
+largest folders.
+
 ## Dense matching on the GPU
 
 With an NVIDIA GPU the SGM engine matches with its own census matcher in
@@ -85,8 +127,10 @@ GPU needs only the NVIDIA driver. See [dense matching](dense.md#census-sgm-on-th
 
 ## Point cloud files
 
-Every cloud (dense, ground, classified) is written as LAS chunk by chunk,
-and next to it, as `[cloud] formats` asks:
+Every cloud (dense, ground, classified) is written as LAS chunk by chunk.
+The most complete of them, the classified cloud when there is one, is also
+written in `<workdir>/clouds/` as `[cloud] formats` asks (`[cloud] export =
+"all"` writes every one):
 
 - `copc`: a Cloud Optimized Point Cloud (`.copc.laz`), an octree in one LAZ
   file that viewers and web maps read part by part. One COPC file sorts every

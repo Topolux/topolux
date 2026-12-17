@@ -251,6 +251,9 @@ class SfmSection(_Section):
     # instead of aligning again; a run in parts sets it for its submodels when the whole block is
     # already aligned
     from_model: Path | None = None
+    # the model in from_model is already georeferenced and adjusted (the whole block of a run in parts):
+    # georeferencing keeps its frame and its accuracy, and the adjustment is not repeated
+    oriented: bool = False
     # COLMAP program: "colmap" finds it (PATH, the copy Topolux downloaded, C:\COLMAP, ...);
     # a path or folder picks one. With none found, SfM runs through pycolmap.
     colmap: str = "colmap"
@@ -499,6 +502,10 @@ class CloudSection(_Section):
     # "copc" is a Cloud Optimized Point Cloud (.copc.laz) that QGIS, CloudCompare and web viewers
     # open at once and read by area and level of detail; "laz" is compressed LAS (.laz).
     formats: list[Literal["copc", "laz"]] = Field(default_factory=lambda: ["copc"])
+    # which clouds get these files: "final" only the most complete one (the classified cloud when
+    # there is one, else the cloud with the ground points, else the dense cloud; each holds the
+    # points of the one before it), "all" every one of them
+    export: Literal["final", "all"] = "final"
     max_points_per_node: int = 100_000  # COPC: about this many points in the deepest nodes
 
 
@@ -533,6 +540,10 @@ class ComputeSection(_Section):
     split: Literal["auto", "off"] = "auto"
     images_per_submodel: int = 0  # 0 = from the memory
     submodel_overlap: float = 50.0  # m
+    # keep the working files of finished steps (the undistorted photos and depth maps of the dense
+    # cloud); by default they are removed once the step is done and kept only after a failure or a
+    # cancel, so that the next run resumes from them
+    keep_work: bool = False
 
     @field_validator("threads", "images_per_submodel")
     @classmethod
@@ -661,7 +672,7 @@ class Config(_Section):
 QUIET_DEFAULTS: dict[str, dict[str, Any]] = {
     "project": {"extra_images": [], "skip_copies": True},
     "control": {"pause": "auto", "columns": None},
-    "sfm": {"from_model": None},
+    "sfm": {"from_model": None, "oriented": False},
     "dsm": {"area": "photos"},
 }
 

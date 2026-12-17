@@ -189,7 +189,7 @@ def cmd_run(a) -> int:
     if parts:
         print(f"ran in {parts['submodels']} parts: the block needs about {parts['estimate_gb']} GB, "
               f"{parts['budget_gb']} GB allowed ([compute] max_memory_gb)")
-    for k in ("report", "ortho", "dsm", "dense_las", "dense_copc"):
+    for k in ("report", "ortho", "dsm", "dense_las", "dense_copc", "dense_laz", "classified_copc", "ground_copc"):
         if k in ctx.artifacts:
             print(f"{k:10s} {ctx.artifacts[k]}")
     print(format_times(times, wall))

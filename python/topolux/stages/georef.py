@@ -18,7 +18,7 @@ from topolux.core.model import ControlSet, Reconstruction
 from topolux.core.pipeline import BaseStage, PipelineError
 from topolux.core.registry import STAGES
 from topolux.georef.solve import georeference
-from topolux.stages._util import write_json
+from topolux.stages._util import read_json, write_json
 from topolux.stages.sfm import load_models
 
 log = logging.getLogger(__name__)
@@ -84,6 +84,8 @@ class GeorefStage(BaseStage):
 
     def run(self, ctx):
         cfg = ctx.config
+        if cfg.sfm.oriented and cfg.sfm.from_model is not None:
+            return self._keep(ctx)
         recon = Reconstruction.load(ctx.artifact("sparse"))
         obs, dists, control = scale_inputs(cfg, ctx.artifacts)
         g = cfg.georef
@@ -147,4 +149,27 @@ class GeorefStage(BaseStage):
             ctx.metrics[self.name]["models_left_out"] = sum(1 for m in joined.joined if not m.get("joined"))
             ctx.metrics[self.name]["photos_left_out"] = len(joined.left_out)
         acc = write_json(out / "accuracy.json", report)
+        return {"georef": model, "accuracy": acc}
+
+    def _keep(self, ctx):
+        """The photos come from a model that is already georeferenced and adjusted (``sfm.oriented``, the
+        whole block of a run in parts): its frame and its accuracy stay as they are."""
+        from pathlib import Path
+
+        cfg = ctx.config
+        recon = Reconstruction.load(ctx.artifact("sparse"))
+        src = Path(cfg.resolve(cfg.sfm.from_model))
+        acc_src = src.parent / "accuracy.json"
+        report = dict(read_json(acc_src)) if acc_src.exists() else {"method": "kept"}
+        report["oriented_from"] = str(src)
+        out = ctx.stage_dir(self.name)
+        model = out / "model"
+        recon.save(model)
+        acc = write_json(out / "accuracy.json", report)
+        method = (report.get("georef") or {}).get("method") or report.get("method")
+        ctx.metrics[self.name] = {"method": method, "oriented_from": str(src),
+                                  **{k: report[k] for k in ("target_crs", "gcp_stats", "cp_stats", "check_stats")
+                                     if k in report}}
+        log.info("georeferencing and adjustment of %d photos taken from the whole block in %s",
+                 len(recon.poses), src)
         return {"georef": model, "accuracy": acc}

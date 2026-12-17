@@ -73,6 +73,7 @@ class DenseStage(BaseStage):
     requires = ("oriented", "accuracy_final")
     optional_requires = ("sfm_info",)
     provides = ("dense_cloud", "dense_las")
+    scratch = ("work",)  # undistorted photos, depth maps, the exported model
     config_sections = ("dense",)
 
     def enabled(self, cfg) -> bool:

@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
@@ -33,7 +34,7 @@ from topolux.core.events import (
     reset_progress_hook,
     set_progress_hook,
 )
-from topolux.core.files import replace_file
+from topolux.core.files import disk_bytes, format_bytes, replace_file
 from topolux.core.registry import STAGES
 
 log = logging.getLogger("topolux")
@@ -63,6 +64,10 @@ class BaseStage:
     provides: tuple[str, ...] = ()
     optional_requires: tuple[str, ...] = ()
     config_sections: tuple[str, ...] = ()
+    # folders in the stage's folder that hold working files only (no artifact points into them); they
+    # are removed once the stage is done unless [compute] keep_work, and kept after a failure or a
+    # cancel, so that a rerun resumes from them
+    scratch: tuple[str, ...] = ()
 
     def enabled(self, cfg: Config) -> bool:
         return True
@@ -215,6 +220,18 @@ class Pipeline:
                 raise PipelineError(f"unknown stage {n!r}; stages: {', '.join(self.order)}")
             add(n)
         return [n for n in self.order if n in need]
+
+    def _drop_scratch(self, stage) -> None:
+        """Remove the working files of a finished stage (``stage.scratch``) unless ``[compute] keep_work``."""
+        if getattr(self.config.compute, "keep_work", False):
+            return
+        for name in getattr(stage, "scratch", ()):
+            d = self.workdir / stage.name / name
+            if not d.is_dir():
+                continue
+            size = disk_bytes(d)
+            shutil.rmtree(d, ignore_errors=True)
+            log.info("[%s] working files removed (%s)", stage.name, format_bytes(size))
 
     # -- manifest --------------------------------------------------------
     @property
@@ -375,6 +392,7 @@ class Pipeline:
                     continue
                 if n not in force and prev and prev.get("fingerprint") == fp and outputs_ok:
                     log.info("[%s] up to date, skipped", n)
+                    self._drop_scratch(stage)
                     ctx.metrics[n] = prev.get("metrics", {})
                     ctx.emit("stage_skip", n, k / total, "up to date")
                     record(n, {a: Path(v) for a, v in prev["artifacts"].items()}, fp)
@@ -423,6 +441,7 @@ class Pipeline:
             }
             self._save_manifest(manifest)
             log.info("[%s] done in %.2f s", n, dt)
+            self._drop_scratch(stage)
             record(n, arts, fp)
             ctx.emit("stage_done", n, len(finished) / total, f"{dt:.1f} s", seconds=dt,
                      metrics=ctx.metrics.get(n, {}))
