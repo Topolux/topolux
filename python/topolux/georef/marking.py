@@ -19,7 +19,8 @@ which photos show it and where:
    and a first mark of the point itself moves it onto that line of sight.
 3. ``gps``: before any run, the photo positions, heights and gimbal angles
    of the EXIF/XMP tags give an approximate position in nadir photos, and the
-   horizontal distance ranks the photos.
+   horizontal distance ranks the photos. Without a usable height or gimbal
+   angle only the nearest photos are listed.
 
 Pixel coordinates have their origin at the top-left corner of the image,
 the same as in the observations file.
@@ -43,6 +44,7 @@ ROLES = ("gcp", "cp", "mtp")
 NADIR_PITCH = -60.0  # gimbal pitch (deg) up to which a photo counts as looking down
 MARK_WARN_PX = 4.0  # a mark further than this (and than the expected area) from its prediction is flagged
 GPS_SIGMA = 5.0  # m, horizontal accuracy of photo positions when the model stores none
+GPS_NEAREST = 20  # photos listed by distance alone when their tags give no footprint
 MIN_RADIUS_PX = 6.0  # smallest expected area drawn around a prediction
 RAY_POINTS = 12  # tie points closest to the line of sight of a single mark that give its depth
 RAY_MIN_POINTS = 6
@@ -523,7 +525,8 @@ class MarkingSession:
         lat0, lon0, h0 = llh
         k_lat = 111_320.0
         k_lon = 111_320.0 * math.cos(math.radians(lat0))
-        out = []
+        out: list[Suggestion] = []
+        loose: list[Suggestion] = []
         for p in self.photos.values():
             if p.name in skip or p.lat is None or p.lon is None:
                 continue
@@ -533,6 +536,8 @@ class MarkingSession:
             height = p.alt - h0 if p.alt is not None else None
             if height is None or height < 2.0:
                 height = p.rel_alt
+            if height is not None and height < 2.0:
+                height = None
             if (p.gimbal is not None and p.gimbal[1] <= NADIR_PITCH and height and height > 2.0 and p.focal_px
                     and p.width and p.height):
                 yaw = math.radians(p.gimbal[0])
@@ -549,8 +554,32 @@ class MarkingSession:
                 # oblique or no gimbal tags: keep photos whose ground footprint may hold the point
                 if dist > 1.5 * height * max(p.width, p.height) / (2 * p.focal_px):
                     continue
+            else:
+                # no height above the point: only the distance is known, so keep the nearest photos
+                loose.append(Suggestion(p.name, None, "gps", dist, None))
+                continue
             out.append(Suggestion(p.name, uv, "gps", dist, radius))
-        return out
+        loose.sort(key=lambda x: x.distance)
+        return out + loose[:GPS_NEAREST]
+
+    def gps_problem(self, point: str) -> str | None:
+        """Why the photo positions cannot suggest photos for ``point`` before an alignment, or None.
+
+        ``"tie"``: the point has no coordinates; ``"crs"``: its coordinates cannot be placed on the
+        earth (no or unknown coordinate system); ``"positions"``: no photo has a GPS position (after
+        :meth:`load_metadata`); ``"far"``: no photo position is near the point.
+        """
+        if point not in self.points:
+            return None
+        if not self.points[point].surveyed:
+            return "tie"
+        if self._lat_lon_h(point) is None:
+            return "crs"
+        if not any(p.lat is not None for p in self.photos.values()):
+            return "positions"
+        if not self._gps(point):
+            return "far"
+        return None
 
     def georef_sigma(self) -> tuple[float, float]:
         """Horizontal and vertical accuracy (m, one sigma) of the georeferencing of the aligned model.

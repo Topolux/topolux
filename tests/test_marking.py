@@ -374,3 +374,41 @@ def test_similarity_after_three_marked_points(scene):
     assert np.allclose(X, sc.gcp["G4"] - (3.0, 1.0, -2.0), atol=1e-3)
     assert np.allclose(Xc, sc.gcp["G4"], atol=0.05) and sh < 0.2 and sv < 0.2
     assert max(_off(s, truth, "G4")) < 0.5
+
+
+def test_gps_lists_only_the_nearest_photos_without_heights(tmp_path):
+    """Photo tags without a usable height or gimbal angle give the nearest photos only, not every photo."""
+    from topolux.core.model import ControlPoint
+    from topolux.georef import crs as crsmod
+    from topolux.georef.marking import GPS_NEAREST, _Photo
+
+    s = MarkingSession(tmp_path, crs="EPSG:32635")
+    s.points["G1"] = ControlPoint("G1", (500000.0, 4500000.0, 120.0))
+    s.points["T1"] = ControlPoint("T1", (None, None, None), role="mtp")
+    assert s.gps_problem("G1") == "positions"
+    lat0, lon0, _ = crsmod.transform(np.array([[500000.0, 4500000.0, 120.0]]), "EPSG:32635", "EPSG:4979")[0]
+    k = 1.0 / 111_320.0
+    for i in range(10):
+        for j in range(30):  # a grid of photos 20 m apart, the point near its middle
+            n = f"IMG_{i:02d}{j:02d}.JPG"
+            s.photos[n] = _Photo(n, tmp_path / n, 4000, 3000, lat0 + (i - 5) * 20 * k,
+                                 lon0 + (j - 15) * 20 * k / np.cos(np.radians(lat0)), alt=None, focal_px=3000.0)
+    sug = s.suggestions("G1")
+    assert len(sug) == GPS_NEAREST
+    assert sug[0].image == "IMG_0515.JPG" and all(x.uv is None for x in sug)
+    assert [x.distance for x in sug] == sorted(x.distance for x in sug)
+    assert s.gps_problem("G1") is None
+    assert s.gps_problem("T1") == "tie"
+    # a photo height below the point (other height reference) is not used as a flight height
+    for p in s.photos.values():
+        p.alt = 100.0
+    assert len(s.suggestions("G1")) == GPS_NEAREST
+    # with the flight height, the footprint of each photo decides
+    for p in s.photos.values():
+        p.alt = 220.0
+    near = s.suggestions("G1")
+    assert 0 < len(near) < 300 and all(x.distance < 1.5 * 100 * 4000 / 6000 for x in near)
+    s.points["G2"] = ControlPoint("G2", (600000.0, 4600000.0, 120.0))
+    assert s.gps_problem("G2") == "far"
+    s.crs = None
+    assert s.gps_problem("G1") == "crs"

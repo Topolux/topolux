@@ -179,7 +179,16 @@ points are measured in the photos.
 Where the expected positions come from:
 
 - before any processing, from the GPS position, height and gimbal angles of
-  each photo (drone photos looking down); expect tens of pixels of error;
+  each photo (drone photos looking down); expect tens of pixels of error.
+  Only the photos whose ground footprint can hold the point are listed,
+  nearest first; when the tags give no usable height or gimbal angle, the
+  20 nearest photos are listed without an expected position. The line above
+  the photo list says how the photos were found, says when the positions
+  are still being read, and says why, when the photo positions cannot place
+  a point (no coordinate system, no GPS positions, no photo near the point)
+  and every photo is listed. **All photos** lists every photo in any case.
+  Marking is quicker after the alignment: a run started before any mark
+  stops after the alignment for it;
 - after **Find the points in the photos**, which runs the steps up to
   georeferencing, from the aligned model. Photo GPS heights often differ
   from the heights of the survey by metres or tens of metres (barometric

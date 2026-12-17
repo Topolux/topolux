@@ -1165,3 +1165,32 @@ def test_control_page_names_a_point_that_does_not_fit(qapp, tmp_path):
     assert "another target" in page.table.item(row, 0).toolTip()
     assert "G2" in page.rmse.text()
     page.close()
+
+
+def test_photo_list_waits_for_the_photo_positions(qapp, tmp_path):
+    """While the photo tags are read before an alignment, only marked photos are listed, with a note."""
+    from concurrent.futures import Future
+
+    from topolux.core.model import ControlPoint
+    from topolux.georef.marking import MarkingSession, _Photo
+    from topolux.gui.control_page import ControlPage
+
+    page = ControlPage()
+    s = MarkingSession(tmp_path, crs="EPSG:32635")
+    s.points["G1"] = ControlPoint("G1", (500000.0, 4500000.0, 120.0))
+    for i in range(30):
+        n = f"IMG_{i:03d}.JPG"
+        s.photos[n] = _Photo(n, tmp_path / n)
+    s.marks[("G1", "IMG_007.JPG")] = (10.0, 20.0)
+    page.session = s
+    page._meta = Future()  # still reading
+    page.point = "G1"
+    page._fill_photos()
+    assert page.photos.count() == 1 and "Reading the positions of the 30 photos" in page.photo_note.text()
+    page.all_photos.setChecked(True)
+    assert page.photos.count() == 30
+    page.all_photos.setChecked(False)
+    page._meta.set_result(None)
+    page._poll_meta()
+    assert page._meta is None and page.photos.count() == 30
+    assert "no GPS positions" in page.photo_note.text()

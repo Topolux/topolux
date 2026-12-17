@@ -587,6 +587,9 @@ class ControlPage(QWidget):
         self.all_photos = Switch(tr("All photos"))
         self.all_photos.toggled.connect(lambda _: self._fill_photos())
         ic.header.addWidget(self.all_photos)
+        self.photo_note = label("", "muted", wrap=True)
+        self.photo_note.hide()
+        ic.add(self.photo_note)
         self.photos = QListWidget()
         self.photos.currentItemChanged.connect(self._photo_selected)
         ic.add(self.photos, 1)
@@ -896,12 +899,44 @@ class ControlPage(QWidget):
             return []
         marks = s.marks_of(self.point)
         rows = [(img, uv, None, "mark", None) for img, uv in sorted(marks.items())]
+        if self._reading() and not self.all_photos.isChecked():
+            return rows  # the photo positions are still being read: no list of every photo meanwhile
         sug = s.suggestions(self.point)
         rows += [(x.image, None, x.uv, x.source, x.radius) for x in sug]
         if self.all_photos.isChecked() or not sug:
             have = {r[0] for r in rows}
             rows += [(n, None, None, "", None) for n in sorted(s.photos) if n not in have]
         return rows
+
+    def _reading(self) -> bool:
+        """The photo tags are being read for the suggestions before an alignment."""
+        return self._meta is not None and self.session is not None and self.session.recon is None
+
+    def photo_note_text(self) -> str:
+        """How the photos of the selected point are found before an alignment ("" once aligned)."""
+        s = self.session
+        if s is None or s.recon is not None or self.point is None or self.point not in s.points:
+            return ""
+        p = self.point
+        later = tr("Processing stops after the alignment so you can mark the points with close expected "
+                   "positions; \"Find the points in the photos\" aligns them now.")
+        if self._reading():
+            return tr("Reading the positions of the {n} photos…", n=len(s.photos))
+        problem = s.gps_problem(p)
+        if problem == "tie":
+            return tr("{p} has no coordinates, so the photos that show it are found only after the alignment "
+                      "and your first mark. All photos are listed.", p=p) + " " + later
+        if problem == "crs":
+            return tr("The coordinate system of the points is not set, so the photo positions cannot place "
+                      "{p}. All photos are listed.", p=p) + " " + later
+        if problem == "positions":
+            return tr("The photos have no GPS positions, so they cannot be ranked for {p}. All photos are "
+                      "listed.", p=p) + " " + later
+        if problem == "far":
+            return tr("No photo position is near {p}: check its coordinates and their coordinate system. All "
+                      "photos are listed.", p=p) + " " + later
+        return tr("Before the alignment the photos are found from their GPS positions only, nearest first, and "
+                  "the dashed cross is a rough estimate.") + " " + later
 
     def _mark_checks(self) -> dict:
         s = self.session
@@ -919,6 +954,9 @@ class ControlPage(QWidget):
         self._checks = None
         rows = self._photo_rows()
         checks = self._mark_checks()
+        note = self.photo_note_text()
+        self.photo_note.setText(note)
+        self.photo_note.setVisible(bool(note))
         src_text = {"marks": tr("from your marks"), "ray": tr("from your first mark"),
                     "model": tr("from the aligned model"),
                     "gps": tr("from the photo GPS")}

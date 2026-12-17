@@ -1321,4 +1321,26 @@ TR: dict[str, str] = {
     "Clouds written": "Yazılan bulutlar",
     "Keep working files of finished steps": "Biten adımların ara dosyalarını sakla",
     "Photos aligned at once (0 = from the memory)": "Tek seferde hizalanan fotoğraf (0 = belleğe göre)",
+    "Before the alignment the photos are found from their GPS positions only, nearest first, and the dashed "
+    "cross is a rough estimate.":
+        "Hizalamadan önce fotoğraflar yalnızca GPS konumlarından bulunur, en yakını önce gelir; kesikli artı kaba "
+        "bir tahmindir.",
+    "No photo position is near {p}: check its coordinates and their coordinate system. All photos are listed.":
+        "{p} noktasının yakınında fotoğraf konumu yok: koordinatlarını ve koordinat sistemini denetleyin. Tüm "
+        "fotoğraflar listelendi.",
+    "Processing stops after the alignment so you can mark the points with close expected positions; \"Find the "
+    "points in the photos\" aligns them now.":
+        "İşlem hizalamadan sonra durur ve noktaları yakın tahminlerle işaretleyebilirsiniz; \"Noktaları "
+        "fotoğraflarda bul\" hizalamayı şimdi yapar.",
+    "Reading the positions of the {n} photos…": "{n} fotoğrafın konumları okunuyor…",
+    "The coordinate system of the points is not set, so the photo positions cannot place {p}. All photos are "
+    "listed.":
+        "Noktaların koordinat sistemi belirtilmemiş, bu yüzden fotoğraf konumları {p} noktasını yerleştiremiyor. Tüm "
+        "fotoğraflar listelendi.",
+    "The photos have no GPS positions, so they cannot be ranked for {p}. All photos are listed.":
+        "Fotoğrafların GPS konumu yok, bu yüzden {p} için sıralanamıyor. Tüm fotoğraflar listelendi.",
+    "{p} has no coordinates, so the photos that show it are found only after the alignment and your first mark. "
+    "All photos are listed.":
+        "{p} noktasının koordinatı yok, bu yüzden onu gösteren fotoğraflar ancak hizalamadan ve ilk işaretinizden "
+        "sonra bulunur. Tüm fotoğraflar listelendi.",
 }
