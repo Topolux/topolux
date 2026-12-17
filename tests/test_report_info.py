@@ -77,7 +77,7 @@ def test_processing_parameters_from_config_and_metrics():
                                  "dense": {"preset": "quality"}, "adjust": {"readout_ms": 30.0}})
     metrics = {"import": {"images": 86, "cameras": 1, "with_position": 86},
                "sfm": {"engine": "colmap", "mapper": "global_mapper", "pairing": "spatial", "pairs": 1200,
-                       "gpu": True},
+                       "verified_pairs": 1150, "cameras": 1, "gpu": True},
                "dense": {"engine": "sgm", "preset": "quality", "image_size": 2400, "pairs": 250, "points": 10},
                "dsm": {"resolution_m": 0.05}, "ortho": {"resolution_m": 0.05}}
     acc = {"gcp_stats": {"n": 5}, "cp_stats": {"n": 3}}
@@ -88,6 +88,8 @@ def test_processing_parameters_from_config_and_metrics():
     m = groups["Matching and alignment"]
     assert m["Mapper"] == "global_mapper" and m["Image pairs matched"] == "1200" and m["GPU"] == "yes"
     assert m["Neighbours per photo"] == "20"
+    assert m["Image pairs with verified matches"] == "1150"
+    assert m["One camera for all photos"] == "yes (all photos come from one camera)"
     assert groups["Georeferencing and bundle adjustment"]["Readout time (ms)"] == "30"
     d = groups["Dense matching"]
     assert d["Method"] == "sgm" and d["Preset"] == "quality" and d["Image size (px)"] == "2400"

@@ -60,7 +60,7 @@ class AdjustSettings:
     use_positions: bool | str = "auto"
     observation_sigma_px: float = 1.0
     gcp_sigma_px: float = 0.5
-    outlier_px: float = 4.0  # observations with a larger error are dropped between rounds
+    outlier_px: float = 4.0  # tie observations with a larger error are dropped between rounds
     position_outlier_sigma: float = 5.0  # positions further than this many sigma are switched off
     rounds: int = 2
     options: BundleOptions = field(default_factory=BundleOptions)
@@ -146,15 +146,33 @@ def positions_auto(recon: Reconstruction, control: ControlSet | None) -> tuple[b
     if sig_v <= RTK_SIGMA_V:
         return True, f"RTK/PPK-grade positions (median vertical sigma {sig_v:.2f} m)"
     names = {recon.images[i].name for i in ids}
-    n_gcp = 0
+    marked = []
     if control is not None:
         for n, pt in control.points.items():
-            if pt.role == "gcp" and sum(o.image in names for o in control.observations_of(n)) >= 2:
-                n_gcp += 1
+            if pt.role == "gcp" and pt.surveyed and sum(o.image in names for o in control.observations_of(n)) >= 2:
+                marked.append(n)
+    n_gcp = len(marked)
+    if n_gcp >= 3 and not _spread(recon, control, marked):
+        return True, f"the {n_gcp} measured GCPs lie nearly on one line and do not fix the model's tilt"
     if n_gcp >= 3:
         return False, (f"{n_gcp} GCPs fix the model; positions with a vertical sigma of {sig_v:.2f} m "
                        "would bias it")
     return True, f"fewer than three measured GCPs ({n_gcp})"
+
+
+SPREAD_MIN = 0.05  # smaller/larger horizontal extent of the GCPs below which they count as one line
+
+
+def _spread(recon: Reconstruction, control: ControlSet, names: list[str]) -> bool:
+    """Whether the GCPs span an area rather than a line (horizontal principal extents in the model frame)."""
+    if not recon.frame.is_georeferenced:
+        return True
+    ctrl = _control_in_frame(control, recon.frame)
+    xy = np.array([ctrl[n][:2] for n in names if n in ctrl], float)
+    if len(xy) < 3 or not np.all(np.isfinite(xy)):
+        return True
+    sv = np.linalg.svd(xy - xy.mean(axis=0), compute_uv=False)
+    return bool(sv[0] > 0 and sv[-1] / sv[0] >= SPREAD_MIN)
 
 
 def build_problem(recon: Reconstruction, control: ControlSet | None, s: AdjustSettings,
@@ -381,6 +399,19 @@ def _shutter_effect(p: BundleProblem, lay: _Layout) -> dict:
     return {"median_px": float(np.median(per)), "max_px": float(np.max(per))} if len(per) else {}
 
 
+def _log_far_marks(cur: BundleProblem, lay: _Layout, err: np.ndarray, control_obs: np.ndarray, limit: float,
+                   rnd: int, recon: Reconstruction, obs_image: np.ndarray) -> None:
+    """Name the control point marks whose error is above the outlier limit after a round (they stay in)."""
+    names = lay.gcp_names + lay.mtp_names
+    far = np.flatnonzero(control_obs & ~(err <= limit * cur.obs_sigma))
+    if not len(far):
+        return
+    shown = ", ".join(f"{names[int(cur.obs_point[o]) - lay.gcp_first]} in {recon.images[int(obs_image[o])].name} "
+                      f"{err[o]:.1f} px" for o in far[np.argsort(-err[far])][:8])
+    log.info("round %d: %d control point marks are more than %.1f px off (kept; check them if this stays after "
+             "the last round): %s", rnd, len(far), limit * float(np.median(cur.obs_sigma[far])), shown)
+
+
 def _drop_observations(prob: BundleProblem, keep: np.ndarray) -> BundleProblem:
     return prob.select_observations(keep)
 
@@ -425,9 +456,13 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
                  sm["final_cost"], sm["iterations"], sm["solver"], sm["termination"])
         if rnd == max(1, s.rounds) - 1:
             break
-        # outliers for the next round, starting from the adjusted state
+        # outliers for the next round, starting from the adjusted state. Control point marks (GCPs and
+        # manual tie points) are never dropped here: each one was placed by hand, and losing the marks of
+        # a GCP takes it out of the datum. Marks far off are named in the log instead.
         err = result.errors
-        bad_obs = ~(err <= s.outlier_px * cur.obs_sigma)
+        control_obs = cur.obs_point >= lay.gcp_first
+        bad_obs = ~(err <= s.outlier_px * cur.obs_sigma) & ~control_obs
+        _log_far_marks(cur, lay, err, control_obs, s.outlier_px, rnd + 1, recon, lay.obs_image[obs_keep])
         new_prob = result.problem
         changed = False
         if bad_obs.any():
@@ -450,6 +485,9 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
             break
         cur = new_prob
     assert result is not None
+    if rounds and rounds[-1].get("termination") == "max_iterations":
+        log.warning("the last adjustment round stopped at the iteration limit (%d) before it converged; raise "
+                    "adjust.max_iterations if the residuals below look wrong", s.options.max_iterations)
     out_p = result.problem
     rig_p = None
     if rig_m is not None:
@@ -753,18 +791,34 @@ def _write_back(recon, control, prob0, p, lay: _Layout, obs_keep, errors, pos_of
     if control is not None and control.points and recon.frame.is_georeferenced:
         ctrl = _control_in_frame(control, recon.frame)
         off = np.asarray(recon.frame.offset)
-        gcp_rows = []
+        rays = triangulate_control(out, control)
+        gcp_rows, gcp_unused = [], []
         for n_, name in enumerate(lay.gcp_names):
             j = lay.gcp_first + n_
-            d = p.X[j] - ctrl[name]
             sel = (prob0.obs_point == j) & obs_keep
             ej = errors[np.flatnonzero(sel[obs_keep])] if sel.any() else np.zeros(0)
+            used = int(sel.sum()) >= 2
+            if used:
+                d = p.X[j] - ctrl[name]
+                views, rep_px = int(sel.sum()), float(np.nanmean(ej)) if len(ej) else None
+            elif name in rays:
+                # not held by the adjustment: its own marks against the adjusted photos, like a check point
+                d = rays[name][0] - ctrl[name]
+                views, rep_px = int(rays[name][2]), float(np.mean(rays[name][1]))
+            else:
+                gcp_unused.append(name)
+                continue
             gcp_rows.append({"name": name, "dx": float(d[0]), "dy": float(d[1]), "dz": float(d[2]),
-                             "views": int(sel.sum()), "reproj_px": float(np.nanmean(ej)) if len(ej) else None,
+                             "views": views, "reproj_px": rep_px, "used": used,
                              **dict(zip("xyz", map(float, ctrl[name] + off)))})
         rep["gcp_residuals"] = gcp_rows
-        rep["gcp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in gcp_rows]))
-        rays = triangulate_control(out, control)
+        # only the GCPs the adjustment held count: a point without marks sits on its coordinates (zero residual)
+        rep["gcp_stats"] = residual_stats(np.array([[r["dx"], r["dy"], r["dz"]] for r in gcp_rows if r["used"]]))
+        not_used = [r["name"] for r in gcp_rows if not r["used"]] + gcp_unused
+        if not_used:
+            rep["gcp_not_used"] = not_used
+            log.warning("GCPs without marks in the adjustment: %s; their residuals are not in the GCP RMSE",
+                        ", ".join(not_used))
         free = [n for n in lay.gcp_names if n in rays]
         if len(free) >= 4:
             # the adjustment pulls every GCP onto its coordinates; the marks alone show which one disagrees

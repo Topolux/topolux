@@ -88,6 +88,7 @@ class SfmStage(BaseStage):
             "engine": cfg.sfm.backend,
             "images": len(images.images),
             "registered": len(recon.poses),
+            "cameras": len(recon.cameras),
             "points": int(len(recon.points)),
             "reprojection_px": reproj,
             "mean_track_length": float(tracks.mean()) if len(tracks) else 0.0,

@@ -307,13 +307,13 @@ class AdjustSection(_Section):
     # radial, tangential, all, none
     refine_intrinsics: list[str] = Field(default_factory=lambda: ["f", "pp", "k1", "k2", "k3", "p1", "p2"])
     # camera positions (GNSS/RTK) as weighted constraints: true, false or
-    # "auto" (left out when three or more GCPs are measured and the positions
+    # "auto" (left out when three or more GCPs, not on one line, are measured and the positions
     # are not RTK/PPK grade, because GNSS height offsets bend the model)
     use_positions: bool | Literal["auto"] = "auto"
     observation_sigma_px: float = 1.0  # tie point measurement sigma
     gcp_sigma_px: float = 0.5  # GCP image measurement sigma
     huber: float = 2.0  # robust loss threshold in sigma units; 0 = plain least squares
-    outlier_px: float = 4.0  # tie observations above this many sigma are dropped between rounds
+    outlier_px: float = 4.0  # tie observations above this many sigma are dropped between rounds (GCP marks stay)
     position_outlier_sigma: float = 5.0  # camera positions off by more sigma are switched off
     rounds: int = 2
     max_iterations: int = 50

@@ -265,14 +265,15 @@ def write_pdf(data: dict, path: Path) -> Path:
             hdr = ["Camera", ""] + list(INTR)
             rows = [hdr]
             for c in g["intrinsics"]:
-                for tag, label in (("before", "initial"), ("after", "final"), ("sigma", "sigma")):
+                for tag, label in (("before", "aligned"), ("after", "adjusted"), ("sigma", "sigma")):
                     if not c.get(tag):
                         continue
                     rows.append([c.get("label", "") if tag == "before" else "", label]
                                 + [_n(c[tag].get(k), 2 if k in INTR[:4] else 5) for k in INTR])
             cw = [26 * mm, 13 * mm] + [(width - 39 * mm) / len(INTR)] * len(INTR)
             story.append(table(rows, col_widths=cw))
-            story.append(P("fx, fy, cx, cy in pixels. Sigma is the standard deviation from the adjustment.", small))
+            story.append(P("fx, fy, cx, cy in pixels. Aligned: after the alignment (SfM), the start of the "
+                           "adjustment. Sigma is the standard deviation from the adjustment.", small))
             for c in g["intrinsics"]:
                 if c.get("high_correlation"):
                     pairs = ", ".join(f"{a} and {b} {r:+.2f}" for a, b, r in c["high_correlation"])
@@ -307,8 +308,12 @@ def write_pdf(data: dict, path: Path) -> Path:
     for key, title in (("gcp_residuals", "GCP residuals (m)"), ("cp_residuals", "Check point residuals (m)")):
         if g.get(key):
             story += [P(title, h3), table([["Point", "dX", "dY", "dZ", "Images", "Reprojection (px)"]] + [
-                [r["name"], _n(r["dx"]), _n(r["dy"]), _n(r["dz"]), str(r.get("views", "")), _n(r.get("reproj_px"), 2)]
+                [r["name"], _n(r["dx"]), _n(r["dy"]), _n(r["dz"]),
+                 str(r.get("views", "")) + ("" if r.get("used", True) else " (not held)"), _n(r.get("reproj_px"), 2)]
                 for r in g[key]])]
+    if g.get("gcp_not_used"):
+        story.append(P("Not held: the GCP had no marks in the adjustment; its residual comes from its marks against "
+                       "the adjusted photos and is not in the GCP RMSE.", small))
     figure("control", "GCPs (red) and check points (green): arrows show the horizontal error, grey bars the "
            "vertical error, both enlarged by the same factor.", 130 * mm)
     # -- processing ---------------------------------------------------------------------

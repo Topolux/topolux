@@ -612,7 +612,7 @@ class ColmapBackend:
                   match_gpu, x.get("matches_importer"), span=(0.3, 0.6))
         finally:
             restore_names(db, alias)
-        check_matches(db, len(ordered))
+        verified = check_matches(db, len(ordered))
         state["matches"] = match_key
         _write_state(state_path, state)
 
@@ -647,7 +647,8 @@ class ColmapBackend:
         if len(recons) > 1:
             log.info("the photos form %d separate models: %s photos", len(recons),
                      ", ".join(str(len(m.poses)) for m in recons))
-        return SfmResult(recons[0], {"colmap_model": model_dir, "pairs": int(len(pairs)), "pairing": pairing,
+        return SfmResult(recons[0], {"colmap_model": model_dir, "pairs": int(len(pairs)), "verified_pairs": verified,
+                                     "pairing": pairing,
                                      "mapper": mapper, "gpu": use_gpu, "colmap": str(r.exe),
                                      "models": len(recons)}, recons[1:])
 
@@ -738,19 +739,20 @@ def restore_names(db: Path, alias: dict[str, str]) -> None:
         con.executemany("UPDATE images SET name = ? WHERE name = ?", list(alias.items()))
 
 
-def check_matches(db: Path, n_images: int) -> None:
-    """Stop with a clear message when no image pair has verified matches."""
+def check_matches(db: Path, n_images: int) -> int | None:
+    """Number of image pairs with verified matches; stops with a clear message when there are none."""
     if not Path(db).is_file() or n_images < 2:
-        return
+        return None
     with closing(sqlite3.connect(db)) as con:
         try:
             (n,) = con.execute("SELECT COUNT(*) FROM two_view_geometries WHERE rows > 0").fetchone()
         except sqlite3.Error:
-            return
+            return None
     if n == 0:
         raise ColmapError(f"no two of the {n_images} images could be matched; the images need to overlap "
                           "(about two thirds), be sharp and show texture. The COLMAP log has the details.")
     log.info("%d image pairs have verified matches", n)
+    return int(n)
 
 
 def _models(sparse: Path) -> list[Path]:

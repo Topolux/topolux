@@ -142,11 +142,11 @@ are weighted by their sigmas; check points are never used.
 |-----|---------|---------|
 | `enabled` | `true` | |
 | `refine_intrinsics` | `["f", "pp", "k1", "k2", "k3", "p1", "p2"]` | Self-calibration. Groups: `f`, `pp`, `radial`, `tangential`, `all`, `none`. |
-| `use_positions` | `"auto"` | Camera positions as constraints: `true`, `false` or `"auto"`. Auto leaves them out when three or more GCPs are measured and the positions are not RTK/PPK grade (median vertical sigma above 0.3 m): a GNSS height offset of a few metres otherwise bends a nadir block through the focal length. The report still lists the cameras against the positions. |
+| `use_positions` | `"auto"` | Camera positions as constraints: `true`, `false` or `"auto"`. Auto leaves them out when three or more GCPs, spread over an area rather than along one line, are marked in two or more aligned photos and the positions are not RTK/PPK grade (median vertical sigma above 0.3 m): a GNSS height offset of a few metres otherwise bends a nadir block through the focal length. The report still lists the cameras against the positions. |
 | `observation_sigma_px` | 1.0 | Tie point measurement sigma. |
 | `gcp_sigma_px` | 0.5 | GCP measurement sigma. |
 | `huber` | 2.0 | Robust loss threshold (sigma); 0 = least squares. |
-| `outlier_px` | 4.0 | Tie observations above this many sigma are dropped between rounds. |
+| `outlier_px` | 4.0 | Tie observations above this many sigma are dropped between rounds. Control point marks (GCPs and manual tie points) are never dropped; marks above the limit are named in the log. |
 | `position_outlier_sigma` | 5.0 | Camera positions further off are switched off. |
 | `rounds` | 2 | Adjustment rounds with outlier removal. |
 | `max_iterations` | 50 | Levenberg-Marquardt iterations per round. |

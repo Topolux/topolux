@@ -1346,4 +1346,5 @@ TR: dict[str, str] = {
     "Most Gaussians (0 = from the GPU memory)": "En çok Gauss sayısı (0 = GPU belleğinden)",
     "Texture pixel size (m, 0 = ortho resolution)": "Doku piksel boyutu (m, 0 = ortofoto çözünürlüğü)",
     "Training image scale (0 = automatic)": "Eğitim görüntü ölçeği (0 = otomatik)",
+    "control, not held": "kontrol, dengelemede kullanılmadı",
 }
