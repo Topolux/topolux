@@ -3,8 +3,9 @@
 import numpy as np
 import pytest
 from topolux.core.model import Camera, ImageRecord, Pose, Reconstruction
+from topolux.splat.engines import SplatError
 from topolux.splat.gaussians import Gaussians, init_from_points, point_spacing, read_ply, write_ply
-from topolux.splat.views import iter_views, remap, undistort_maps
+from topolux.splat.views import AUTO_LONG_SIDE, MIN_LONG_SIDE, ViewSet, iter_views, plan_views, remap, undistort_maps
 
 
 def test_undistorted_view_is_pinhole(tmp_path):
@@ -72,8 +73,15 @@ class FakeTrainer:
 
     name = "fake_splat"
     seen = {}
+    out_of_memory = 0  # runs left that fail as if the GPU ran out of memory
+    tries = []
 
     def train(self, views, init, opt, progress=None):
+        shapes = [v.image.shape for v in views]
+        FakeTrainer.tries.append((len(shapes), shapes[0], opt.max_gaussians))
+        if FakeTrainer.out_of_memory > 0:
+            FakeTrainer.out_of_memory -= 1
+            raise SplatError("the GPU ran out of memory")
         FakeTrainer.seen = {"views": len(views), "shape": views[0].image.shape, "opt": opt}
         if progress:
             progress(1.0, "done")
@@ -120,6 +128,58 @@ threads = 2
     g = read_ply(tmp_path / "out" / "splat" / "splats.ply")
     assert len(g) == m["gaussians"] and g.sh_degree == 1
     assert (tmp_path / "out" / "splat" / "frame.json").exists()
+    # the GPU runs out of memory once: the step trains again on smaller views with fewer Gaussians
+    FakeTrainer.out_of_memory, FakeTrainer.tries = 1, []
+    ctx = topolux.Project(tmp_path).run(force=("splat",))
+    (n1, shape1, cap1), (n2, shape2, cap2) = FakeTrainer.tries
+    assert n1 == n2 == 4 and shape1 == (120, 160, 3) and shape2[0] < 120 and shape2[1] < 160
+    assert cap1 == 0 and cap2 >= m["initial_points"]
+    assert ctx.metrics["splat"]["image_size"] == [shape2[1], shape2[0]]
+    # it gives up after the retries, with the trainer's message
+    FakeTrainer.out_of_memory, FakeTrainer.tries = 9, []
+    with pytest.raises(Exception, match="ran out of memory"):
+        topolux.Project(tmp_path).run(force=("splat",))
+    assert len(FakeTrainer.tries) == 3
+
+
+def _wide_recon(n=50, w=8192, h=5460):
+    cam = Camera(1, "OPENCV", w, h, [7000.0, 7000.0, w / 2, h / 2, 0, 0, 0, 0])
+    recon = Reconstruction(cameras={1: cam})
+    for k in range(1, n + 1):
+        recon.images[k] = ImageRecord(k, f"i{k}.jpg", f"i{k}.jpg", 1, w, h)
+        recon.poses[k] = Pose(np.eye(3), np.array([k, 0.0, 0.0]))
+    return recon
+
+
+def test_view_plan_fits_the_memory_budget():
+    recon = _wide_recon()
+    p = plan_views(recon)  # automatic: long side about 1600 px, every image
+    assert max(p.size) == AUTO_LONG_SIDE and len(p.ids) == 50 and "automatic" in p.reason
+    assert p.nbytes == 50 * p.size[0] * p.size[1] * 4
+    p = plan_views(recon, 0.5)  # the setting
+    assert p.size == (4096, 2730) and p.reason == "splat.image_scale"
+    # a budget that holds half the views: the scale goes down, every image stays
+    full = plan_views(recon).nbytes
+    p = plan_views(recon, budget=full // 2)
+    assert len(p.ids) == 50 and p.nbytes <= full // 2 and max(p.size) >= MIN_LONG_SIDE
+    # a tiny budget: the smallest scale, then fewer images spread over the block
+    p = plan_views(recon, budget=full // 20)
+    assert max(p.size) == MIN_LONG_SIDE and 1 <= len(p.ids) < 50 and p.nbytes <= full // 20
+    assert p.ids[0] == 1 and p.ids[-1] == 50 and "image count" in p.reason
+    p = plan_views(recon, max_images=10)
+    assert len(p.ids) == 10 and p.total == 50
+    assert "10 of 50 images" in p.describe()
+
+
+def test_view_set_reads_lazily(tmp_path):
+    from PIL import Image
+
+    recon = _wide_recon(3, 64, 48)
+    for k in range(1, 4):
+        Image.fromarray(np.full((48, 64, 3), k * 40, np.uint8)).save(tmp_path / f"i{k}.jpg")
+    vs = ViewSet(recon, tmp_path, plan_views(recon, 0.5))
+    assert len(vs) == 3 and vs[2].image.shape == (24, 32, 3)
+    assert [int(v.image[12, 16, 0]) // 40 for v in vs] == [1, 2, 3]
 
 
 def test_gsplat_reports_missing_dependencies():

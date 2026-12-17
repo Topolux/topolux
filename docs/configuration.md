@@ -249,6 +249,7 @@ ASPRS classes for the dense cloud (`classify/cloud_classified.las`). See
 | `max_faces` | 1000000 | The mesh is reduced to stay below this. |
 | `texture` | `"views"` | `"views"` builds a texture atlas from the original images; `"none"` keeps vertex colours only. |
 | `texture_scale` | 0.5 | Images are decoded at this scale for the atlas. |
+| `texel_size` | 0 | Finest ground size of an atlas pixel in metres; pieces seen closer are scaled down to it. 0 = the orthophoto resolution (the DSM cell unless `ortho.resolution` is set). |
 | `page_size` | 4096 | Atlas page side in pixels. |
 | `poisson_depth` | 11 | Octree depth of the Poisson solver. |
 | `poisson_trim` | 7.0 | Trims low-density surface; higher removes more. |

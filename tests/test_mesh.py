@@ -7,7 +7,7 @@ from topolux import accel
 from topolux.accel import _numpy
 from topolux.core.model import Camera, ImageRecord, Reconstruction
 from topolux.mesh import mesh_from_dsm, read_obj, read_ply, texture_mesh, write_obj, write_ply
-from topolux.mesh.texture import connected_charts
+from topolux.mesh.texture import _boxes, _pieces, connected_charts
 from topolux.raster.grid import GridSpec
 
 NADIR = np.diag([1.0, -1.0, -1.0])
@@ -127,6 +127,20 @@ def _scene_recon(scene):
     return recon
 
 
+def _atlas_error(tex, mesh):
+    """Median colour error of the atlas sampled at face centres against the true ground colour."""
+    cen = mesh.vertices[mesh.faces].mean(1)
+    uvc = tex.uv.mean(1)
+    textured = np.nonzero(tex.page >= 0)[0]
+    errs = []
+    for f in textured[:: max(1, len(textured) // 400)]:
+        page = tex.pages[tex.page[f]]
+        ph, pw = page.shape[:2]
+        col = page[int((1 - uvc[f, 1]) * ph), int(uvc[f, 0] * pw)].astype(float)
+        errs.append(np.abs(col - texture(cen[f, 0], cen[f, 1])).mean())
+    return float(np.median(errs))
+
+
 def test_texture_atlas_reproduces_ground(tmp_path):
     scene = make_scene(tmp_path)
     recon = _scene_recon(scene)
@@ -137,19 +151,38 @@ def test_texture_atlas_reproduces_ground(tmp_path):
     tex = texture_mesh(mesh, recon, image_root=tmp_path / "images", image_scale=1.0, page_size=512)
     assert tex.info["textured_faces"] > 0.9 * mesh.n_faces
     assert tex.info["charts"] < tex.info["textured_faces"] / 5  # patches, not single faces
-    # sample the atlas at face centres and compare with the true ground colour
-    cen = mesh.vertices[mesh.faces].mean(1)
-    uvc = tex.uv.mean(1)
-    textured = np.nonzero(tex.page >= 0)[0]
-    errs = []
-    for f in textured[:: max(1, len(textured) // 400)]:
-        page = tex.pages[tex.page[f]]
-        ph, pw = page.shape[:2]
-        col = page[int((1 - uvc[f, 1]) * ph), int(uvc[f, 0] * pw)].astype(float)
-        errs.append(np.abs(col - texture(cen[f, 0], cen[f, 1])).mean())
-    assert np.median(errs) < 25
+    assert _atlas_error(tex, mesh) < 25
     write_obj(tmp_path / "out" / "mesh.obj", mesh, tex)
     assert (tmp_path / "out" / "mesh_texture_0.jpg").exists()
+    # a coarser texel size gives a smaller atlas of the same ground
+    coarse = texture_mesh(mesh, recon, image_root=tmp_path / "images", image_scale=1.0, page_size=512,
+                          texel_size=0.4)
+    pixels = sum(p.shape[0] * p.shape[1] for p in tex.pages)
+    assert sum(p.shape[0] * p.shape[1] for p in coarse.pages) < 0.6 * pixels
+    assert coarse.info["texel_size"] == 0.4
+    assert _atlas_error(coarse, mesh) < 35
+
+
+def test_winding_chart_is_cut_into_compact_pieces():
+    # one chart along a thin diagonal: its box is almost all empty
+    t = np.arange(400, dtype=float)
+    a = np.stack([t, t], 1)
+    faces_px = np.stack([a, a + [1.0, 0.0], a + [0.0, 1.0]], 1)
+    chart = np.zeros(len(t), np.int64)
+    k = np.ones(len(t))
+    piece = _pieces(chart, faces_px, k)
+    assert piece.max() > 0
+
+    def box_pixels(p):
+        lo, hi = _boxes(p, int(p.max()) + 1, faces_px)
+        return float(np.prod(np.maximum(hi - lo, 1.0), 1).sum())
+
+    assert box_pixels(piece) < 0.2 * box_pixels(chart)
+    # a compact chart stays whole
+    g = np.stack(np.meshgrid(np.arange(20.0), np.arange(20.0)), -1).reshape(-1, 2)
+    square = np.concatenate([np.stack([g, g + [1.0, 0.0], g + [0.0, 1.0]], 1),
+                             np.stack([g + [1.0, 0.0], g + [1.0, 1.0], g + [0.0, 1.0]], 1)])
+    assert _pieces(np.zeros(len(square), np.int64), square, np.ones(len(square))).max() == 0
 
 
 def test_colmap_poisson_engine(tmp_path):

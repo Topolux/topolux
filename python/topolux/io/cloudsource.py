@@ -375,8 +375,12 @@ def load_thinned(source: PointSource, bytes_per_point: float, what: str, share: 
     (surface reconstruction, Gaussian splats) takes the densest cloud the budget allows.
     """
     k = memory.count_for(bytes_per_point, share, minimum=10_000)
-    if max_points:
-        k = min(k, int(max_points))
+    if max_points and int(max_points) <= k:
+        k = int(max_points)
+        if source.n > k:  # the step's own setting, not the memory, sets the count
+            log.info("%s: using %d of %d points (%.0f %%), the setting's limit", what, k, source.n,
+                     100.0 * k / source.n)
+            return source.sample(k, with_rgb=True)
     if source.n <= k:
         return source.load()
     log.warning("%s: using %d of %d points (%.0f %%) to stay within the memory budget of %.1f GB",

@@ -14,7 +14,7 @@ import logging
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -43,13 +43,14 @@ class TrainOptions:
     device: str = "cuda"
     seed: int = 0
     scene_scale: float = 1.0
+    max_gaussians: int = 0  # densification stops here; 0 = from the free GPU memory
 
 
 @runtime_checkable
 class SplatBackend(Protocol):
     name: str
 
-    def train(self, views: list[View], init: Gaussians, opt: TrainOptions,
+    def train(self, views: Iterable[View], init: Gaussians, opt: TrainOptions,
               progress: Callable[[float, str], None] | None = None) -> Gaussians: ...
 
 
@@ -63,11 +64,20 @@ def in_process() -> bool:
         return False
 
 
-def _arrays(views: list[View], init: Gaussians):
-    g = {"means": init.means, "scales": init.scales, "quats": init.quats, "opacities": init.opacities,
-         "sh0": init.sh0, "shN": init.shN}
-    return ([v.image for v in views], [v.mask for v in views], [v.K for v in views],
-            [v.viewmat for v in views], g)
+def _gauss(init: Gaussians) -> dict:
+    return {"means": init.means, "scales": init.scales, "quats": init.quats, "opacities": init.opacities,
+            "sh0": init.sh0, "shN": init.shN}
+
+
+def _arrays(views, init: Gaussians):
+    """Images, masks, intrinsics and poses of ``views`` (read once: views may be decoded lazily)."""
+    images, masks, Ks, vms = [], [], [], []
+    for v in views:
+        images.append(v.image)
+        masks.append(v.mask)
+        Ks.append(v.K)
+        vms.append(v.viewmat)
+    return images, masks, Ks, vms, _gauss(init)
 
 
 def _gaussians(out: dict) -> Gaussians:
@@ -126,10 +136,10 @@ class GsplatTrainer:
             script = install.trainer_script()
         except InstallError as exc:
             raise SplatError(str(exc)) from exc
-        images, masks, Ks, vms, g = _arrays(views, init)
         with tempfile.TemporaryDirectory(prefix="topolux-splat-") as tmp:
             job, result = Path(tmp) / "job.npz", Path(tmp) / "result.npz"
-            gsplat_train.write_job(job, images, masks, Ks, vms, g, asdict(opt))
+            # the views go to the job file one at a time: only the trainer holds them all
+            gsplat_train.write_job(job, views, _gauss(init), asdict(opt))
             args = [str(rt.python), "-I", str(script), str(job), str(result)]
             log.info("training in the splatting Python: %s", rt.describe())
             code, error, tail = run_trainer(args, progress, popen)
@@ -218,9 +228,3 @@ def available() -> tuple[bool, str]:
         return False, str(exc)
     return False, (f"installs itself on first use for {gpu} ({install.SIZE_NOTE}); "
                    "to install it now: topolux setup splat")
-
-
-def warn_if_large(views: list[View], limit_gb: float = 8.0) -> None:
-    size = sum(v.image.nbytes for v in views) / 1e9
-    if size > limit_gb:
-        log.warning("training views take %.1f GB of memory; lower splat.image_scale", size)

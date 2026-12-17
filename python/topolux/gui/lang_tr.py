@@ -1343,4 +1343,7 @@ TR: dict[str, str] = {
     "All photos are listed.":
         "{p} noktasının koordinatı yok, bu yüzden onu gösteren fotoğraflar ancak hizalamadan ve ilk işaretinizden "
         "sonra bulunur. Tüm fotoğraflar listelendi.",
+    "Most Gaussians (0 = from the GPU memory)": "En çok Gauss sayısı (0 = GPU belleğinden)",
+    "Texture pixel size (m, 0 = ortho resolution)": "Doku piksel boyutu (m, 0 = ortofoto çözünürlüğü)",
+    "Training image scale (0 = automatic)": "Eğitim görüntü ölçeği (0 = otomatik)",
 }

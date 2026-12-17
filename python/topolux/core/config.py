@@ -476,6 +476,9 @@ class MeshSection(_Section):
     max_faces: int = 1_000_000  # the DSM mesh is thinned to stay below this
     texture: Literal["views", "none"] = "views"
     texture_scale: float = 0.5  # decode images at this scale for the atlas
+    # metres per atlas pixel at most as fine as this; 0 = the orthophoto resolution (the DSM cell
+    # unless ortho.resolution is set), so close or oblique views do not fill pages with detail
+    texel_size: float = 0.0
     page_size: int = 4096  # atlas page side in pixels
     poisson_depth: int = 11  # octree depth of the Poisson solver
     poisson_trim: float = 7.0  # trim low-density surface (higher removes more)
@@ -487,9 +490,12 @@ class SplatSection(_Section):
     backend: str = "gsplat"
     iterations: int = 7000  # 30000 for the best quality
     sh_degree: int = 3  # view-dependent colour: 0 (none) to 3
-    image_scale: float = 0.5  # training images at this scale of their size
-    max_images: int = 0  # 0 = all registered images
+    # training images at this scale of their size; 0 = automatic: long side about 1600 px. Either way
+    # the scale, and then the number of images, are lowered when the views do not fit the memory budget
+    image_scale: float = 0.0
+    max_images: int = 0  # 0 = all registered images (fewer when they do not fit the memory budget)
     max_points: int = 1_000_000  # starting Gaussians, sampled from the dense cloud
+    max_gaussians: int = 0  # densification stops at this many Gaussians; 0 = automatic from the GPU memory
     ssim_weight: float = 0.2
     densify: bool = True
     device: str = "cuda"
@@ -500,6 +506,13 @@ class SplatSection(_Section):
     def _sh(cls, v: int) -> int:
         if not 0 <= v <= 4:
             raise ValueError("sh_degree must be 0 to 4")
+        return v
+
+    @field_validator("image_scale")
+    @classmethod
+    def _scale(cls, v: float) -> float:
+        if not 0 <= v <= 1:
+            raise ValueError("image_scale must be 0 (automatic) to 1")
         return v
 
 

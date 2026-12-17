@@ -75,6 +75,85 @@ def iter_views(recon: Reconstruction, image_root: Path, scale: float = 0.5, ids=
         yield View(rec.name, img_u, K, vm, mask)
 
 
+AUTO_LONG_SIDE = 1600  # long side of the training images in pixels when image_scale is 0 (automatic)
+MIN_LONG_SIDE = 800  # the memory budget lowers the scale down to this, then the number of images
+BYTES_PER_PIXEL = 4  # RGB and the coverage mask, uint8 and bool
+
+
+@dataclass
+class ViewPlan:
+    ids: list[int]  # images to train on, spread over the block
+    scale: float  # of the image size
+    size: tuple[int, int]  # (width, height) of the largest training image
+    total: int  # registered images
+    nbytes: int  # memory the views take
+    reason: str  # what decided the scale and the count
+
+    def describe(self) -> str:
+        return (f"training on {len(self.ids)} of {self.total} images at {self.size[0]} x {self.size[1]} px "
+                f"(scale {self.scale:.3g}, {self.nbytes / 2**30:.1f} GB): {self.reason}")
+
+
+def _spread(ids: list[int], n: int) -> list[int]:
+    if n >= len(ids):
+        return list(ids)
+    return [ids[i] for i in np.linspace(0, len(ids) - 1, max(n, 1)).round().astype(int)]
+
+
+def plan_views(recon: Reconstruction, scale: float = 0.0, max_images: int = 0, budget: int = 0,
+               ids=None) -> ViewPlan:
+    """Pick the scale and the images so the views fit ``budget`` bytes.
+
+    ``scale`` 0 trains at a long side of :data:`AUTO_LONG_SIDE` px. When the
+    views do not fit, the scale is lowered first, down to a long side of
+    :data:`MIN_LONG_SIDE` px, then images are left out evenly over the block.
+    """
+    ids = list(ids if ids is not None else recon.registered_ids)
+    total = len(ids)
+    if max_images and len(ids) > max_images:
+        ids = _spread(ids, max_images)
+    w = max((recon.cameras[recon.images[i].camera_id].width for i in ids), default=1)
+    h = max((recon.cameras[recon.images[i].camera_id].height for i in ids), default=1)
+    long = max(w, h, 1)
+    if scale and scale > 0:
+        s, reason = min(float(scale), 1.0), "splat.image_scale"
+    else:
+        s, reason = min(1.0, AUTO_LONG_SIDE / long), f"automatic, long side about {AUTO_LONG_SIDE} px"
+
+    def nbytes(sc: float, n: int) -> int:
+        return int(n * round(w * sc) * round(h * sc) * BYTES_PER_PIXEL)
+
+    if budget > 0 and ids and nbytes(s, len(ids)) > budget:
+        floor = min(s, MIN_LONG_SIDE / long)
+        fit = s * (budget / nbytes(s, len(ids))) ** 0.5
+        if fit >= floor:
+            s = fit
+            reason = f"scale lowered to fit the memory budget of {budget / 2**30:.1f} GB"
+        else:
+            s = floor
+            n = max(int(budget // max(nbytes(s, 1), 1)), 1)
+            ids = _spread(ids, n)
+            reason = f"scale and image count lowered to fit the memory budget of {budget / 2**30:.1f} GB"
+    size = (max(1, round(w * s)), max(1, round(h * s)))
+    return ViewPlan(ids, s, size, total, nbytes(s, len(ids)), reason)
+
+
+class ViewSet:
+    """The training views of a plan, decoded one at a time each time they are read."""
+
+    def __init__(self, recon: Reconstruction, image_root: Path, plan: ViewPlan):
+        self.recon, self.image_root, self.plan = recon, image_root, plan
+
+    def __len__(self) -> int:
+        return len(self.plan.ids)
+
+    def __iter__(self):
+        return iter_views(self.recon, self.image_root, self.plan.scale, self.plan.ids)
+
+    def __getitem__(self, k: int) -> View:
+        return next(iter_views(self.recon, self.image_root, self.plan.scale, [self.plan.ids[k]]))
+
+
 def scene_scale(recon: Reconstruction) -> float:
     """Radius of the camera centres around their mean (1.1 x the largest distance)."""
     c = recon.centers()
