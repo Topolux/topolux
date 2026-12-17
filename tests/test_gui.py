@@ -177,8 +177,11 @@ def test_control_page_marks_points(qapp, tmp_path):
     assert win.project.config.control.file.name == "control_points.csv"
     assert (tmp_path / "control_points.csv").is_file()
     assert 'file = "control_points.csv"' in (tmp_path / "topolux.toml").read_text()
-    # no GPS tags in these photos: before aligning, every photo is listed without an expected position
+    # no GPS tags in these photos: before aligning, every photo is listed without an expected position,
+    # and the line above the list says why
+    page.wait_metadata()
     assert page.photos.count() == 9 and not page.view.guess.isVisible()
+    assert "no GPS positions" in page.photo_note.text() and page.photo_note.isVisibleTo(page)
     page.align_btn.click()
     assert win.job is not None and win.run_until == "georef"
     assert _wait(qapp, lambda: win.job is None)
@@ -188,6 +191,7 @@ def test_control_page_marks_points(qapp, tmp_path):
                                                               crs=CRS).observations}
     page.select_point("G1")
     assert page.point == "G1" and page.view.guess.isVisible()
+    assert not page.photo_note.isVisibleTo(page)
     for _ in range(2):
         img = page.image
         g = page.view.guess.pos()

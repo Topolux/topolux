@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.24.1
+
+Fewer photos to look through when marking a point before the alignment.
+
+- **Nearest photos only:** before the alignment, a point lists only the
+  photos whose ground footprint can hold it, nearest first. When the photo
+  tags give no usable height above the point or no gimbal angle, the 20
+  nearest photos are listed instead of every photo; **All photos** still
+  lists them all.
+- **While the tags are read:** the photo list waits until the positions of
+  the photos are read, instead of showing every photo unranked meanwhile.
+- **Why a list is long:** a line above the photo list says how its photos
+  were found, and why every photo is listed when the photo positions cannot
+  place the point (no coordinate system, no GPS positions in the photos, no
+  photo near the point, or a tie point without coordinates). It also says
+  that a run started before any mark stops after the alignment for marking.
+
 ## 1.24.0
 
 One adjustment of the whole block also when its alignment does not fit the memory.
