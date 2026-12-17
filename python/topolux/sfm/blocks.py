@@ -15,6 +15,10 @@ main model's frame:
 A joined model's photos, cameras and tie points are added to the main model;
 the adjustment then refines them together. A model that cannot be placed is
 reported, with its photos, and left out.
+
+The parts of one block that was aligned part by part (:mod:`topolux.sfm.parts`)
+are joined earlier, in the SfM step, by the photos they share
+(:func:`join_parts`).
 """
 
 from __future__ import annotations
@@ -197,3 +201,184 @@ def join_models(main: Reconstruction, others: list[Reconstruction], marks: Contr
                     k + 1, len(names), ", ".join(entries[k]["folders"]), MIN_SHARED, MIN_SHARED)
     out.joined = [entries[k] for k in sorted(entries)]
     return out
+
+
+# --------------------------------------------------------------------------
+# parts of one block, aligned one after another and joined by the photos they share
+
+MIN_SHARED_PHOTOS = 3
+# largest RMS of the shared photos' camera centres after the fit, as a share of their spread
+MAX_PART_RMS = 0.05
+SAME_POINT = 10.0  # a shared tie point is one point within this many times the median distance after the fit
+
+
+def _keys(xy: np.ndarray) -> np.ndarray:
+    """A key per keypoint: its position rounded to half a pixel (the same photo gives the same keypoints)."""
+    q = np.round(np.asarray(xy, np.float64) * 2.0).astype(np.int64)
+    return q[:, 0] * 1_000_003 + q[:, 1]
+
+
+def shared_tracks(main: Reconstruction, other: Reconstruction, ids) -> tuple[np.ndarray, np.ndarray]:
+    """Point ids of ``other`` and of ``main`` that are the same keypoint of a photo both models hold."""
+    a_ids, b_ids = [], []
+    for i in ids:
+        oa, ob = main.observations.get(i), other.observations.get(i)
+        if oa is None or ob is None:
+            continue
+        ma, mb = oa.point_ids >= 0, ob.point_ids >= 0
+        ka, kb = _keys(oa.xy[ma]), _keys(ob.xy[mb])
+        common, ia, ib = np.intersect1d(ka, kb, return_indices=True)
+        if len(common):
+            a_ids.append(oa.point_ids[ma][ia])
+            b_ids.append(ob.point_ids[mb][ib])
+    if not a_ids:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    b, a = np.concatenate(b_ids), np.concatenate(a_ids)
+    # one partner per point of the other model: the first one found
+    b, first = np.unique(b, return_index=True)
+    return b, a[first]
+
+
+def fit_parts(main: Reconstruction, other: Reconstruction) -> dict | None:
+    """Similarity from ``other`` to ``main`` by the photos both hold: their camera centres and the tie
+    points seen in them, outliers left out. None when the two share too few photos or do not agree."""
+    ids = sorted(set(main.poses) & set(other.poses))
+    if len(ids) < MIN_SHARED_PHOTOS:
+        return None
+    ca, cb = main.centers(ids), other.centers(ids)
+    pb, pa = shared_tracks(main, other, ids)
+    ia, ib = main.point_index(pa), other.point_index(pb)
+    ok = (ia >= 0) & (ib >= 0)
+    pa, pb, ia, ib = pa[ok], pb[ok], ia[ok], ib[ok]
+    src = np.concatenate([cb, other.points[ib]]) if len(ib) else cb
+    dst = np.concatenate([ca, main.points[ia]]) if len(ia) else ca
+    fit = _fit(src, dst)
+    if fit is None:
+        return None
+    T = fit[0]
+    keep = np.ones(len(src), bool)
+    for _ in range(3):  # leave out tie points that the two parts placed differently
+        r = np.linalg.norm(T.apply(src) - dst, axis=1)
+        limit = max(3.0 * float(np.median(r[keep])), 1e-9)
+        keep = r <= limit
+        keep[: len(ids)] = True  # the camera centres always count
+        if keep.sum() < MIN_SHARED:
+            return None
+        T = umeyama(src[keep], dst[keep])
+    spread = float(np.sqrt(((ca - ca.mean(axis=0)) ** 2).sum(axis=1).mean()))
+    rms = float(np.sqrt(((T.apply(cb) - ca) ** 2).sum(axis=1).mean()))
+    rel = rms / spread if spread > 0 else np.inf
+    if not np.isfinite(rel) or rel > MAX_PART_RMS:
+        log.warning("the %d photos two parts share are placed differently in them (%.1f %% of their spread)",
+                    len(ids), 100 * rel)
+        return None
+    # a tie point both parts found at the same keypoint of a shared photo is one point; only one placed far
+    # off (a wrong match in one of the parts) stays apart
+    r = np.linalg.norm(T.apply(src) - dst, axis=1)
+    same = r[len(ids):] <= SAME_POINT * max(float(np.median(r[keep])), 1e-9)
+    return {"T": T, "photos": len(ids), "points": int(same.sum()), "relative_rms": rel,
+            "same": dict(zip(pb[same].tolist(), pa[same].tolist()))}
+
+
+def merge_part(main: Reconstruction, other: Reconstruction, T: Similarity, same: dict[int, int]) -> Reconstruction:
+    """``main`` with the photos and tie points of the part ``other`` (moved by ``T``).
+
+    A tie point of ``other`` that is the same keypoint of a shared photo as a point of ``main``
+    (``same``: its id -> the id in ``main``) becomes that point, so the photos of both parts observe
+    one point; the other tie points are added, and their keypoints in the shared photos are linked."""
+    moved = other.transform(T.s, T.R, T.t, main.frame)
+    first = int(main.point_ids.max()) + 1 if len(main.point_ids) else 0
+    add = ~np.isin(moved.point_ids, np.fromiter(same, np.int64, len(same)))
+    new_old = moved.point_ids[add]
+    new_ids = np.arange(first, first + len(new_old), dtype=np.int64)
+    keys = np.concatenate([np.fromiter(same, np.int64, len(same)), new_old])
+    vals = np.concatenate([np.fromiter(same.values(), np.int64, len(same)), new_ids])
+    order = np.argsort(keys, kind="stable")
+    keys, vals = keys[order], vals[order]
+
+    def remap(pids: np.ndarray) -> np.ndarray:
+        pids = np.asarray(pids, np.int64)
+        out = np.full(len(pids), -1, np.int64)
+        if not len(keys):
+            return out
+        pos = np.clip(np.searchsorted(keys, pids), 0, len(keys) - 1)
+        hit = (pids >= 0) & (keys[pos] == pids)
+        out[hit] = vals[pos[hit]]
+        return out
+
+    cameras = dict(main.cameras)
+    images = dict(main.images)
+    poses = dict(main.poses)
+    obs = dict(main.observations)
+    for i, im in moved.images.items():
+        images.setdefault(i, im)
+    for i in moved.poses:
+        o = moved.observations.get(i)
+        if i not in main.poses:
+            cid = moved.images[i].camera_id
+            cameras.setdefault(cid, moved.cameras[cid])
+            images[i] = moved.images[i]
+            poses[i] = moved.poses[i]
+            if o is not None:
+                obs[i] = Observations(o.xy, remap(o.point_ids))
+            continue
+        # a photo of both parts: its keypoints that only the other part triangulated join the new points
+        if o is None or i not in obs:
+            continue
+        mine = obs[i]
+        theirs = remap(o.point_ids)
+        new = np.isin(theirs, new_ids)
+        if not new.any():
+            continue
+        pids = mine.point_ids.copy()
+        oxy, oid = o.xy[new], theirs[new]
+        _, im, it = np.intersect1d(_keys(mine.xy), _keys(oxy), return_indices=True)
+        free = pids[im] < 0  # a keypoint the main part did not triangulate takes the new point
+        pids[im[free]] = oid[it[free]]
+        extra = np.ones(len(oid), bool)
+        extra[it] = False  # a keypoint the main part does not hold at all is added
+        obs[i] = Observations(np.concatenate([mine.xy, oxy[extra]]), np.concatenate([pids, oid[extra]]))
+    return Reconstruction(
+        cameras, images, poses,
+        np.concatenate([main.point_ids, new_ids]).astype(np.int64),
+        np.concatenate([main.points, moved.points[add]]),
+        np.concatenate([main.colors, moved.colors[add]]) if len(moved.colors) else main.colors,
+        np.concatenate([main.errors, moved.errors[add]]) if len(moved.errors) else main.errors,
+        obs, main.frame,
+    )
+
+
+def join_parts(parts: list[Reconstruction]) -> tuple[Reconstruction, list[dict], list[int]]:
+    """Join the models of overlapping parts of one block into one model, starting from the largest and
+    adding each time the part that shares the most photos with what is joined so far.
+
+    Returns the joined model, one entry per part and the parts that could not be joined (by index)."""
+    order = sorted(range(len(parts)), key=lambda k: -len(parts[k].poses))
+    entries = {k: {"part": k + 1, "photos": len(parts[k].poses)} for k in order}
+    start = order[0]
+    joined = parts[start]
+    entries[start]["joined"] = True
+    todo = order[1:]
+    while todo:
+        best = max(todo, key=lambda k: len(set(joined.poses) & set(parts[k].poses)))
+        tried = [best] + [k for k in todo if k != best]
+        done = None
+        for k in tried:
+            fit = fit_parts(joined, parts[k])
+            if fit is None:
+                continue
+            joined = merge_part(joined, parts[k], fit["T"], fit["same"])
+            entries[k].update(joined=True, shared_photos=fit["photos"], shared_points=fit["points"],
+                              relative_rms=round(fit["relative_rms"], 5))
+            log.info("part %d (%d photos) joined by %d shared photos and %d tie points", k + 1,
+                     len(parts[k].poses), fit["photos"], fit["points"])
+            done = k
+            break
+        if done is None:
+            break
+        todo.remove(done)
+    for k in todo:
+        entries[k]["joined"] = False
+        log.warning("part %d (%d photos) shares too few photos with the other parts to be joined; it is "
+                    "placed by its camera positions or control points if it can be", k + 1, len(parts[k].poses))
+    return joined, [entries[k] for k in sorted(entries)], todo

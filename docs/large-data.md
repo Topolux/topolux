@@ -30,11 +30,10 @@ overlapping parts that each fit, processes them one after another and
 merges their DSM, DTM, orthomosaic and clouds. A block that fits always runs
 in one piece.
 
-The alignment needs much less memory than the dense cloud. When the
-alignment of the whole block fits the limit, the run first aligns,
-georeferences and adjusts the whole block in one piece, on every control
-point together; the parts then take their photos' orientation from it and
-start at the dense cloud, so every part has the same georeferencing. The
+The run first aligns, georeferences and adjusts the whole block as one
+block, on every control and check point together; the parts then take their
+photos' orientation from it and start at the dense cloud, so every part has
+the same georeferencing and the accuracy covers the whole block. The
 progress shows five steps:
 
 | Step | What it does | Where its results are |
@@ -45,11 +44,38 @@ progress shows five steps:
 | merge | DSM, DTM, orthomosaic and point cloud of the block | `merged/` |
 | report | the quality report of the project: the accuracy of the whole block with the merged products | `report/` |
 
-When even the alignment of the whole block does not fit, the progress shows
-split, submodels and merge: every part is aligned, georeferenced and
-adjusted on its own, on the control points in its photos, and keeps its own
-report in `submodels/sm_NNN/out/report/`. The log says which of the two a
-run does.
+### Alignment in parts
+
+The alignment needs much less memory than the dense cloud, but a very
+large block can exceed the limit even there:
+
+    alignment = 0.5 GB + photos x features x 1250 B
+
+(about 6 GB for 600 photos of 20 MP). The SfM step then aligns the block
+in overlapping parts and joins them into one model before anything else
+uses it, in the one-piece run and in the run in parts alike:
+
+1. the photos are cut into parts by their camera positions (in name order
+   when most photos have none); neighbouring parts share the photos within
+   `[compute] submodel_overlap` of their border, and the border is widened
+   when a part would share too few;
+2. every part is aligned on its own, in `sfm/work/part_NNN/`;
+3. the parts are joined, largest first, by the photos they share: the
+   camera centres of those photos and the tie points seen in them give the
+   similarity between two parts (tie points placed differently are left
+   out), and a tie point both parts found at the same keypoint of a shared
+   photo becomes one point observed by the photos of both parts;
+4. the joined model is georeferenced and adjusted as one block, on all
+   control and check points together, and its accuracy goes in the report.
+
+`sfm/work/parts.json` lists the parts, the photos and tie points each one
+was joined by, and how well the shared photos agreed. A part that shares too
+few photos with the others is kept as a further model and placed by its
+camera positions or control points, like any separate model (see [every
+aligned part is kept](mixed-photos.md#every-aligned-part-is-kept)); the log
+names it. `[sfm] images_per_part` sets
+the photos aligned at once (0 = from the memory limit); `[compute] split =
+"off"` always aligns the whole block at once.
 
 A part writes no point cloud files of its own and, with the whole block
 oriented, no report: the merge writes the cloud of the block as

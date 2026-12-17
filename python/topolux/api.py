@@ -89,13 +89,13 @@ class Project:
             est, bud = parts.estimate / 2**30, parts.budget / 2**30
             if reason:
                 # the control points are marked on one alignment of the whole block; the parts reuse it
-                log.info("the whole block of %d photos is aligned in one piece so the control points can be "
+                log.info("the whole block of %d photos is aligned as one model so the control points can be "
                          "marked; the run stops after the alignment", parts.images)
                 if parts.per_part:
-                    then = ("the whole block is then adjusted on all control points together and the parts "
-                            "start at the dense cloud" if parts.orient_whole else "the parts reuse this alignment")
                     log.info("after the marking the later steps run in parts of about %d photos (%s: about "
-                             "%.1f GB needed, %.1f GB allowed); %s", parts.per_part, parts.reason, est, bud, then)
+                             "%.1f GB needed, %.1f GB allowed); the whole block is first adjusted on all control "
+                             "points together and the parts start at the dense cloud", parts.per_part,
+                             parts.reason, est, bud)
             elif parts.per_part:
                 log.info("the block of %d photos runs in parts of about %d photos (%s: about %.1f GB needed, "
                          "%.1f GB allowed)", parts.images, parts.per_part, parts.reason, est, bud)

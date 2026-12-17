@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.24.0
+
+One adjustment of the whole block also when its alignment does not fit the memory.
+
+- **Alignment in parts, joined into one model:** when aligning all photos of
+  a block at once needs more memory than `[compute] max_memory_gb` allows,
+  the SfM step aligns the block in overlapping parts, cut by the camera
+  positions (in name order without positions), and joins them into one
+  model by the photos they share. The camera centres of the shared photos
+  and the tie points seen in them give the similarity between two parts,
+  with outliers left out; a tie point both parts found at the same keypoint
+  of a shared photo becomes one point, observed by the photos of both
+  parts. The border shared by neighbouring parts widens when a part would
+  share too few photos.
+- **One adjustment and one report for every block size:** the joined model
+  is georeferenced and adjusted as one block, on all control and check
+  points together with their roles, and a run in parts takes its
+  orientation from it as from a block aligned at once. The control and
+  check points are no longer divided between parts, and the project report
+  holds the accuracy of the whole block in every case.
+- **Settings:** `[sfm] images_per_part` sets the photos aligned at once
+  (0 = from the memory limit); `[compute] split = "off"` always aligns the
+  whole block at once. `sfm/work/parts.json` lists the parts, the photos and
+  tie points each was joined by and how well they agreed. A part that shares
+  too few photos is kept as a further model and placed by its camera
+  positions or control points.
+
 ## 1.23.3
 
 One adjustment of the whole block when it runs in parts, one project report, and less disk use.

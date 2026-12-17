@@ -97,6 +97,11 @@ def report_progress(fraction: float | None = None, message: str = "") -> None:
         hook(fraction, message)
 
 
+def progress_hook():
+    """The hook :func:`report_progress` calls now (None outside a running stage)."""
+    return _progress.get()
+
+
 def set_progress_hook(hook):
     """Install ``hook`` for :func:`report_progress`; returns a token for :func:`reset_progress_hook`."""
     return _progress.set(hook)

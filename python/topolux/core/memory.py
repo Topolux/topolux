@@ -350,7 +350,8 @@ def estimate_peak(n_images: int, width: int, height: int, dense, max_features: i
     return BASE_BYTES + n_images * per_image_bytes(width, height, dense, max_features)
 
 
-def alignment_peak(n_images: int, width: int, height: int, max_features: int = 8192) -> int:
+def alignment_peak(n_images: int, width: int, height: int, max_features: int = 8192,
+                   image_size: int = SFM_IMAGE_SIZE) -> int:
     """Rough peak memory in bytes of aligning and adjusting ``n_images`` photos of this size in one block:
     :func:`estimate_peak` without the dense cloud."""
-    return BASE_BYTES + n_images * features_per_image(width, height, max_features) * BYTES_PER_FEATURE
+    return BASE_BYTES + n_images * features_per_image(width, height, max_features, image_size) * BYTES_PER_FEATURE

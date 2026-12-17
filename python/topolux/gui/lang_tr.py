@@ -1320,4 +1320,5 @@ TR: dict[str, str] = {
     "Every part to its products, one after another": "Her parça, ürünlerine kadar, sırayla işlenir",
     "Clouds written": "Yazılan bulutlar",
     "Keep working files of finished steps": "Biten adımların ara dosyalarını sakla",
+    "Photos aligned at once (0 = from the memory)": "Tek seferde hizalanan fotoğraf (0 = belleğe göre)",
 }

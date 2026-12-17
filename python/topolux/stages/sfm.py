@@ -63,7 +63,19 @@ class SfmStage(BaseStage):
                 log.warning("no masks found in %s", cfg.project.masks)
                 masks = None
         kw = {"masks": masks} if masks is not None else {}
-        res = engine.run(images, image_root(cfg), out / "work", cfg.sfm, ctx.threads, **kw)
+        from topolux.sfm.parts import align_in_parts, part_size
+
+        per = part_size(cfg, images)
+        if per:  # too large for the memory at once: aligned in parts joined into one model
+            res = align_in_parts(engine, images, image_root(cfg), out / "work", cfg, ctx.threads, per, **kw)
+            if res.info.get("colmap_model"):  # the engine's model, for the dense step: the joined one
+                from topolux.sfm.colmap_model import write_model_txt
+
+                engine_model = out / "work" / "model_txt"
+                write_model_txt(res.recon, engine_model)
+                res.info["colmap_model"] = str(engine_model)
+        else:
+            res = engine.run(images, image_root(cfg), out / "work", cfg.sfm, ctx.threads, **kw)
         recon = res.recon
         if len(recon.poses) < 2:
             raise PipelineError("SfM registered fewer than 2 images")

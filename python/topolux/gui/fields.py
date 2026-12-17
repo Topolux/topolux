@@ -84,6 +84,7 @@ LABELS = {("project", "images"): "Images folder", ("project", "workdir"): "Outpu
           ("rig", "rotation_sigma_deg"): "Rotation sigma (deg)", ("rig", "offset_sigma_m"): "Offset sigma (m)",
           ("rig", "sensors"): "Cameras of the rig",
           ("compute", "max_memory_gb"): "Memory limit (GB, 0 = 75 % of the RAM)",
+          ("sfm", "images_per_part"): "Photos aligned at once (0 = from the memory)",
           ("compute", "split"): "Large blocks in parts", ("compute", "images_per_submodel"):
               "Photos per part (0 = from the memory)", ("compute", "submodel_overlap"): "Overlap of the parts (m)",
           ("dense", "sgm_matcher"): "SGM matcher", ("cloud", "formats"): "Cloud formats",
