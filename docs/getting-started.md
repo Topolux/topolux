@@ -34,6 +34,11 @@ cd survey
 topolux run
 ```
 
+Before the first step, `topolux run` reads the input files (photo
+positions, control points, GNSS files) and stops at once with the list of
+problems when one cannot be read, so no time is spent on steps that would
+fail later.
+
 With control points, `topolux run` stops after the alignment while the
 points are not yet marked in two photos each (mark them on the **Points**
 page, or give `--observations`), and the next `topolux run` goes on from

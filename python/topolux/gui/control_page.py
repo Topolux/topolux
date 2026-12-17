@@ -343,6 +343,11 @@ class ControlPage(QWidget):
         self.tie_btn = button(tr("New tie point"), "flat", "target", self.add_tie_point,
                               tr("A point without coordinates that you mark in several photos to tie them "
                                  "together (MTP), for photos the matching left loose"))
+        self.columns_btn = button(tr("Choose columns…"), "primary", "sliders", self.pick_columns,
+                                  tr("Say which column of the points file holds the name and each coordinate"))
+        self.columns_btn.hide()
+        self._columns_file: Path | None = None
+        head.addWidget(self.columns_btn)
         head.addWidget(self.import_btn)
         head.addWidget(self.new_btn)
         head.addWidget(self.tie_btn)
@@ -498,16 +503,23 @@ class ControlPage(QWidget):
             if self.session is not None and self.session.dirty:
                 self.save()
             try:
+                self._columns_file = None
                 self.session = MarkingSession.open(
                     self._image_root(cfg, self.outputs), self._path(cfg, cfg.control.file),
                     self._path(cfg, cfg.control.observations), self.control_crs(cfg),
-                    model_dir=data.model_dir(self.outputs))
+                    model_dir=data.model_dir(self.outputs), columns=cfg.control.columns)
             except Exception as exc:  # noqa: BLE001 - a broken file is shown, not raised
-                log.warning("cannot read the control points: %s", exc)
                 from topolux.georef.marking import MarkingSession as MS
+                from topolux.io.control import ColumnsError
 
+                log.warning("cannot read the control points: %s", exc)
                 self.session = MS.open(self._image_root(cfg, self.outputs), model_dir=data.model_dir(self.outputs))
-                self.sub.setText(tr("Could not read the control points: {e}", e=exc))
+                if isinstance(exc, ColumnsError):
+                    self._columns_file = self._path(cfg, cfg.control.file)
+                    self.sub.setText(tr("Topolux could not tell the columns of {f} apart. Choose which column "
+                                        "holds the name and each coordinate.", f=self._columns_file.name))
+                else:
+                    self.sub.setText(tr("Could not read the control points: {e}", e=exc))
             self._image_cache = None
             self._start_meta()
         self._fill_points()
@@ -920,8 +932,21 @@ class ControlPage(QWidget):
         self.save()
         self._fill_points()
 
-    def import_points(self, path=None, crs: str | None = None):
-        """Read points from a file; asks for the file and its coordinate system when not given."""
+    def pick_columns(self):
+        """The project's points file has columns Topolux cannot name: ask for them and import the points."""
+        if self._columns_file is None or self.cfg is None or self.running:
+            return
+        path = self._columns_file
+        self.import_points(path, ask=True)
+        if self.session is not None and self.session.points:
+            self._columns_file = None
+            self._update()
+
+    def import_points(self, path=None, crs: str | None = None, ask: bool = False, columns=None):
+        """Read points from a file; asks for the file, its columns when the header cannot be read, and its
+        coordinate system when not given (``ask``: ask for the system of a given file too)."""
+        from topolux.io.control import ColumnsError, read_control
+
         if self.cfg is None or self.running:
             return
         if path is None:
@@ -929,11 +954,24 @@ class ControlPage(QWidget):
                                                   tr("Point files (*.csv *.txt);;All files (*)"))
             if not path:
                 return
-            crs = self._ask_crs(path)
+            ask = True
+        if columns is None:
+            try:
+                read_control(path, None)
+            except ColumnsError:
+                from topolux.gui.columns import ask_columns
+
+                columns = ask_columns(self, path)
+                if columns is None:
+                    return
+            except Exception:  # noqa: BLE001 - reported below by the import itself
+                pass
+        if ask:
+            crs = self._ask_crs(path, columns)
             if crs is False:
                 return
         try:
-            n = self.session.import_points(path, crs=crs or None)
+            n = self.session.import_points(path, crs=crs or None, columns=columns)
         except Exception as exc:  # noqa: BLE001 - shown to the user
             QMessageBox.warning(self, "Topolux", tr("Could not read the points:\n{e}", e=exc))
             return
@@ -943,7 +981,7 @@ class ControlPage(QWidget):
         self._fill_points()
         self.sub.setText(tr("{n} points read from {f}.", n=n, f=Path(path).name) + " " + self.sub.text())
 
-    def _ask_crs(self, path):
+    def _ask_crs(self, path, columns=None):
         """The coordinate system of a points file: a guess from the photo positions, confirmed by the user."""
         from topolux.gui import scan
         from topolux.gui.crs import CrsDialog
@@ -952,7 +990,7 @@ class ControlPage(QWidget):
         guess = None
         lat = lon = None
         try:
-            pts = read_control(path, None).points
+            pts = read_control(path, None, columns=columns).points
             self.wait_metadata(10)
             gps = [(p.lat, p.lon) for p in self.session.photos.values() if p.lat is not None]
             if gps:
@@ -1005,6 +1043,8 @@ class ControlPage(QWidget):
         self.continue_btn.setEnabled(not self.running)
         self.split.setVisible(has)
         self.import_btn.setEnabled(self.cfg is not None and not self.running)
+        self.columns_btn.setVisible(self._columns_file is not None and self.cfg is not None)
+        self.columns_btn.setEnabled(not self.running)
         self.tie_btn.setEnabled(self.cfg is not None and s is not None and not self.running)
         self.new_btn.setEnabled(self.cfg is not None and s is not None and not self.running)
         aligned = s is not None and s.recon is not None

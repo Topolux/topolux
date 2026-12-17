@@ -76,13 +76,13 @@ class MarkingSession:
     # -- building ------------------------------------------------------------------
     @classmethod
     def open(cls, image_dir, points_file=None, observations_file=None, crs: str | None = None,
-             model_dir=None, image_names=None) -> "MarkingSession":
+             model_dir=None, image_names=None, columns=None) -> "MarkingSession":
         s = cls(Path(image_dir), crs=crs)
         if points_file and Path(points_file).is_file():
             from topolux.io.control import read_control
 
             cs = read_control(points_file, observations_file if observations_file and Path(
-                observations_file).is_file() else None, crs=crs)
+                observations_file).is_file() else None, crs=crs, columns=columns)
             s.points = dict(cs.points)
             s.crs = cs.crs or crs
             s._add_observations(cs.observations)
@@ -243,11 +243,14 @@ class MarkingSession:
         self.dirty = True
         return new
 
-    def import_points(self, path, crs: str | None = None, fmt: str = "auto") -> int:
-        """Add or replace points from a file; marks of points that stay are kept. Returns the count read."""
+    def import_points(self, path, crs: str | None = None, fmt: str = "auto", columns=None) -> int:
+        """Add or replace points from a file; marks of points that stay are kept. Returns the count read.
+
+        ``columns`` names the field of each column when the file's header cannot be read
+        (see :func:`topolux.io.control.read_points_csv`)."""
         from topolux.io.control import read_control
 
-        cs = read_control(path, None, fmt, crs=crs)
+        cs = read_control(path, None, fmt, crs=crs, columns=columns)
         if cs.crs:
             self.crs = cs.crs
         elif crs:

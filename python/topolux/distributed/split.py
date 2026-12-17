@@ -51,6 +51,11 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
     project = config if isinstance(config, Project) else Project(config)
     cfg = project.config
     ctx = project.run(until="import", on_event=on_event, cancel=cancel)
+    # the whole block is aligned already (e.g. to mark the control points): the submodels take their
+    # photos' alignment from it instead of aligning again
+    aligned = (project.pipeline.current("sfm") or {}).get("sparse")
+    if aligned is not None:
+        log.info("submodels reuse the alignment of the whole block in %s", aligned)
     iset = ImageSet.load(ctx.artifact("images"))
     recs = sorted(iset.images.values(), key=lambda r: r.name)
     with_pos = [r for r in recs if r.prior is not None]
@@ -99,6 +104,8 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
         sub.project.image_list = d / "images.txt"
         sub.crs.target = target
         sub.compute.split = "off"  # a submodel never splits again
+        sub.sfm.from_model = Path(aligned).resolve() if aligned is not None else None
+        sub.control.pause = "never"  # the parent run already stopped for the marking if it had to
         if gnss_csv is not None:
             sub.positions.source = "file"
             sub.positions.file = Path(gnss_csv)

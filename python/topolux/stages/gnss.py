@@ -73,6 +73,12 @@ class GnssStage(BaseStage):
         files = [g.rover_obs, g.base_obs, g.antex, g.config, *g.nav, *g.products, *g.events]
         return file_signature(*(cfg.resolve(f) for f in files if f is not None))
 
+    def check(self, cfg) -> list[str]:
+        g = cfg.gnss
+        files = [g.rover_obs, g.base_obs, g.antex, g.config, *g.nav, *g.products, *g.events]
+        return [f"{cfg.resolve(f)} does not exist" for f in files
+                if f is not None and "*" not in str(f) and not cfg.resolve(f).exists()]
+
     def run(self, ctx):
         cfg = ctx.config
         g = cfg.gnss

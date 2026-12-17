@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.23.1
+
+Control point files and runs that stop late.
+
+- **Column names:** the points file is read by the names in its first row,
+  in any order and case: `name`, `label`, `id`, `point`, `gcp` for the name;
+  `x`, `easting`, `east`, `e`; `y`, `northing`, `north`, `n`; `z`, `height`,
+  `elevation`, `h`, `alt`; `lat`, `latitude`; `lon`, `long`, `longitude`;
+  accuracy and role columns likewise. Units in the names (`X [m]`, `Z_m`)
+  are ignored.
+- **Any layout:** commas, semicolons, tabs or spaces between the columns, a
+  decimal comma, a byte order mark, Windows line ends and 8-bit Windows
+  text are read. A file without a header row is read as `name, x, y, z`
+  (or `x, y, z`).
+- **Degrees or metres:** latitude and longitude columns give geographic
+  points (latitude, longitude, height; WGS 84 unless the file's system is
+  geographic). When such columns hold projected values, the values are
+  used as easting and northing and the log warns. Projected values with a
+  geographic system set are an error.
+- **Column picker:** when the names cannot be matched, the control points
+  page and the new project wizard show the first rows of the file and ask
+  which column holds the name and each coordinate. The choice is kept as
+  `[control] columns`.
+- **Checks before the run:** photo positions, control points, scale
+  observations and GNSS files are read before the first step; a run with a
+  file it cannot use stops at once and lists every problem
+  (`Project.check_inputs`). The control points error names the columns it
+  found and the names it accepts.
+- **No second alignment in parts:** when the whole block is aligned (for
+  example after the run stopped for marking the control points), a run in
+  parts gives each part its photos' poses, cameras and tie points from that
+  alignment (`[sfm] from_model`) instead of aligning each part again. A
+  change to the control points file never invalidates the alignment.
+
 ## 1.23.0
 
 Seamline editing for the orthomosaic.

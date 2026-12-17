@@ -83,7 +83,8 @@ def survey_project(cfg: Config) -> scan.SurveyScan:
             from topolux.io.control import read_control
 
             f = Path(cfg.control.file)
-            pts = read_control(f if f.is_absolute() else cfg.base_dir / f, None, cfg.control.format).points
+            pts = read_control(f if f.is_absolute() else cfg.base_dir / f, None, cfg.control.format,
+                               columns=cfg.control.columns).points
             s.n_gcp = sum(p.role == "gcp" for p in pts.values())
             s.n_cp = sum(p.role == "cp" for p in pts.values())
             s.control_crs = scan.guess_control_crs([p.xyz for p in pts.values() if p.surveyed], s.gps)

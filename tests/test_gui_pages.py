@@ -1019,3 +1019,47 @@ def test_control_points_typed_and_edited_in_the_table(qapp, tmp_path):
     assert rows["K2"]["role"] == "cp"
     with open(tmp_path / "control_marks.csv") as fh:
         assert [r["point"] for r in csv.DictReader(fh)] == ["BM1"]
+
+
+def test_columns_dialog_and_control_page_column_pick(qapp, tmp_path, monkeypatch):
+    """A points file whose header Topolux cannot read: the page offers the column picker."""
+    from topolux.core.config import load_config
+    from topolux.gui import columns as colmod
+    from topolux.gui.control_page import ControlPage
+
+    known = tmp_path / "known.csv"
+    known.write_text("Label,Longitude,Latitude,Elevation\n1,412345.67,4567890.13,45.32\n")
+    dlg = colmod.ColumnsDialog(None, known)
+    assert dlg.fields() == ["name", "lon", "lat", "z"] and dlg.ok.isEnabled()
+    dlg.boxes[2].setCurrentIndex([f for f, _ in colmod.CHOICES].index("lon"))
+    assert not dlg.ok.isEnabled() and dlg.note.text()
+    dlg.accept()
+    assert dlg.columns is None
+    assert colmod.problem(["name", "", "", "z"]) is not None and colmod.problem(["x", "y", "z"]) is None
+
+    (tmp_path / "images").mkdir()
+    (tmp_path / "pts.csv").write_text("naam;oost;noord;hoogte\nA;452100,5;4280200,25;1105,3\nB;452150;4280250;1101\n")
+    (tmp_path / "topolux.toml").write_text('[project]\nimages = "images"\n[crs]\ntarget = "EPSG:5256"\n'
+                                           '[control]\nfile = "pts.csv"\ncrs = "EPSG:5256"\n')
+    cfg = load_config(tmp_path / "topolux.toml")
+    page = ControlPage()
+    page.set_project(cfg, reload=False)
+    assert not page.columns_btn.isHidden()
+    monkeypatch.setattr(colmod, "ask_columns", lambda parent, path, message=None: ["name", "x", "y", "z"])
+    monkeypatch.setattr(page, "_ask_crs", lambda path, columns=None: "EPSG:5256")
+    page.pick_columns()
+    assert set(page.session.points) == {"A", "B"}
+    assert page.session.points["A"].xyz[0] == pytest.approx(452100.5)
+    assert page.columns_btn.isHidden()
+
+
+def test_wizard_keeps_control_columns(sample, tmp_path):
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    import topolux
+    from topolux.gui.wizard import create_project
+
+    pts = tmp_path / "pts.csv"
+    pts.write_text("naam,oost,noord,hoogte\nA,1,2,3\n")
+    p = create_project(tmp_path / "proj", sample / "images", "Demo", crs="EPSG:5254", control=pts,
+                       control_columns=["name", "x", "y", "z"])
+    assert topolux.Project(p).config.control.columns == ["name", "x", "y", "z"]

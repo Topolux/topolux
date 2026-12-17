@@ -97,7 +97,8 @@ for every key.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `file` | | Points: `name, x, y, z [, sx, sy, sz, role]`; `role` is `gcp` or `cp`. |
+| `file` | | Points: `name, x, y, z [, sx, sy, sz, role]`; `role` is `gcp` or `cp`. Columns are found by their names in the first row, in any order and case (for example `Label`, `Point ID`, `Easting`, `Northing`, `Elevation`, `Lat`, `Long`). Commas, semicolons, tabs or spaces separate the columns, a decimal comma is read, and a file without a header row is read as `name, x, y, z` (or `x, y, z` with three columns). Latitude and longitude columns are read as degrees; when such columns hold metres, the values are taken as easting and northing and the run log says so. |
+| `columns` | | The field of each column when the header names are not known: a list of `name`, `x`, `y`, `z`, `lat`, `lon`, `sx`, `sy`, `sz`, `role` or `""` (column not used), for example `["name", "x", "y", "z"]`. The control points page and the new project wizard ask for it when needed. |
 | `observations` | | Image measurements: `point, image, u, v` (pixels). |
 | `format` | `"auto"` | Reader plugin name (`gcp_list.txt` is read too). |
 | `crs` | target CRS | CRS of the points. |
@@ -120,6 +121,7 @@ for every key.
 | `loop_closure` | `true` | Sequential: also match frames that look alike, so a walk back past the start closes the loop. |
 | `use_gpu` | `"auto"` | `auto`, `yes` or `no`. |
 | `extra_args` | | Extra COLMAP options per command. |
+| `from_model` | | Take the photos' alignment from this aligned model (a `sfm/model` folder) instead of aligning again. A run in parts sets it for each part when the whole block is already aligned, for example after the run stopped for marking the control points. |
 
 ## `[georef]`
 

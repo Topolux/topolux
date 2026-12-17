@@ -1248,4 +1248,31 @@ TR: dict[str, str] = {
     "now": "şu an",
     "{d} from the photo centre": "fotoğraf merkezinden {d}",
     "Photo of each orthomosaic cell (GeoTIFF)": "Ortofoto hücrelerinin kaynak fotoğrafı (GeoTIFF)",
+    "Point name": "Nokta adı",
+    "X / Easting": "X / Doğu",
+    "Y / Northing": "Y / Kuzey",
+    "Z / Height": "Z / Yükseklik",
+    "Latitude": "Enlem",
+    "Longitude": "Boylam",
+    "Accuracy X": "X doğruluğu",
+    "Accuracy Y": "Y doğruluğu",
+    "Accuracy Z": "Z doğruluğu",
+    "Role (GCP, check point)": "Görev (YKN, denetim noktası)",
+    "A first row with column names is skipped by itself.": "Sütun adlarını taşıyan ilk satır kendiliğinden atlanır.",
+    "Choose columns…": "Sütunları seç…",
+    "Choose the columns of X, Y and Z (or latitude, longitude and height).":
+        "X, Y ve Z sütunlarını (ya da enlem, boylam ve yüksekliği) seçin.",
+    "Columns of the points file": "Nokta dosyasının sütunları",
+    "Could not read the control points:\n{e}": "Kontrol noktaları okunamadı:\n{e}",
+    "Each choice can be used once: {c}": "Her seçenek bir kez kullanılabilir: {c}",
+    "Say which column of the points file holds the name and each coordinate":
+        "Nokta dosyasında adın ve her koordinatın hangi sütunda olduğunu belirtin",
+    "Topolux could not tell the columns of {f} apart from their names. Choose what each column holds; the first "
+    "rows of the file are shown below.":
+        "Topolux, {f} dosyasının sütunlarını adlarından ayırt edemedi. Her sütunda ne olduğunu seçin; dosyanın ilk "
+        "satırları aşağıda gösteriliyor.",
+    "Topolux could not tell the columns of {f} apart. Choose which column holds the name and each coordinate.":
+        "Topolux, {f} dosyasının sütunlarını ayırt edemedi. Adın ve her koordinatın hangi sütunda olduğunu seçin.",
+    "Use these columns": "Bu sütunları kullan",
+    "Which column holds what?": "Hangi sütunda ne var?",
 }

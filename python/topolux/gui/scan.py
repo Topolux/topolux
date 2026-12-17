@@ -322,11 +322,11 @@ def guess_control_crs(points, gps: list[tuple[float, float]], max_distance: floa
     return best
 
 
-def control_crs(points_file: Path, gps: list[tuple[float, float]]) -> str | None:
+def control_crs(points_file: Path, gps: list[tuple[float, float]], columns=None) -> str | None:
     try:
         from topolux.io.control import read_points_csv
 
-        pts = read_points_csv(points_file)
+        pts = read_points_csv(points_file, columns)
     except Exception:  # noqa: BLE001
         return None
     return guess_control_crs([p.xyz for p in pts.values()], gps)

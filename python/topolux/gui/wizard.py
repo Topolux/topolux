@@ -43,12 +43,15 @@ def create_project(folder: Path, images: Path | None, name: str, crs: str | None
                    control: Path | None = None, observations: Path | None = None, preset: str | None = None,
                    outputs: dict[str, bool] | None = None, overwrite: bool = False,
                    control_crs: str | None = None, mode: str = "aerial", videos: list[Path] | None = None,
-                   scenario: SC.Scenario | None = None) -> Path:
+                   scenario: SC.Scenario | None = None, control_columns: list[str] | None = None) -> Path:
     """Write ``topolux.toml`` in ``folder`` with the wizard's choices; returns its path.
 
     ``scenario``: set the project up for that kind of work first; ``mode``, ``preset`` and
     ``outputs`` then change only what differs from it. ``preset``: quality, ``balanced`` (or the
     scenario's) when not given.
+
+    ``control_columns``: the field of each column of the control points file, when its header has
+    no names Topolux knows (``[control] columns``).
 
     ``videos``: video files picked one by one. Their key frames go to ``images``
     (``<folder>/images`` when no photo folder is given).
@@ -84,6 +87,8 @@ def create_project(folder: Path, images: Path | None, name: str, crs: str | None
         cfg = F.with_value(cfg, "video.files", [rel(v) for v in videos])
     if control is not None and control_crs and control_crs != crs:
         cfg = F.with_value(cfg, "control.crs", control_crs)
+    if control is not None and control_columns:
+        cfg = F.with_value(cfg, "control.columns", list(control_columns))
     for sec, on in (outputs or {}).items():
         cfg = presets.set_output(cfg, sec, on)
     proj.config = cfg
@@ -710,10 +715,16 @@ class NewProjectWizard(QDialog):
             p = Path(t)
             return p if p.is_absolute() else (row.base / p)
 
+        control, columns = path_of(self.gcp), None
+        if control is not None:
+            columns = self._check_control(control, path_of(self.obs))
+            if columns is False:
+                return
         args = dict(folder=folder, images=None if explicit else self.images, name=name, crs=self.crs.value(),
-                    control=path_of(self.gcp), observations=path_of(self.obs), preset=self.preset(),
+                    control=control, observations=path_of(self.obs), preset=self.preset(),
                     outputs=self.outputs(), control_crs=self.control_crs, mode=self.mode,
-                    videos=self.video_files if explicit else None, scenario=self.scenario)
+                    videos=self.video_files if explicit else None, scenario=self.scenario,
+                    control_columns=columns)
         try:
             self.project_path = create_project(**args)
         except FileExistsError as exc:
@@ -732,6 +743,33 @@ class NewProjectWizard(QDialog):
             return
         self.start_now = self.start_box.isChecked()
         self.accept()
+
+    def _check_control(self, points: Path, observations: Path | None):
+        """Read the control files before the project is made, so a file Topolux cannot read is caught now
+        and not after the photos are aligned. Returns the chosen columns (None: the header was enough),
+        or False to stay in the wizard."""
+        from topolux.io.control import ColumnsError, read_control
+
+        columns = None
+        for _ in range(2):
+            try:
+                read_control(points, observations if observations and observations.is_file() else None,
+                             columns=columns)
+                break
+            except ColumnsError:
+                if columns is not None:
+                    break
+                from topolux.gui.columns import ask_columns
+
+                columns = ask_columns(self, points)
+                if columns is None:
+                    return False
+                if self.control_crs is None and self.survey is not None:
+                    self.control_crs = scan.control_crs(points, self.survey.gps, columns)
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                QMessageBox.warning(self, "Topolux", tr("Could not read the control points:\n{e}", e=exc))
+                return False
+        return columns
 
     def done(self, r):  # noqa: D102
         self.timer.stop()

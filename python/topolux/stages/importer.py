@@ -298,6 +298,24 @@ class ImportStage(BaseStage):
         return file_signature(*project_images(cfg), cfg.resolve(cfg.positions.file),
                               cfg.resolve(cfg.project.image_list))
 
+    def check(self, cfg) -> list[str]:
+        out = []
+        lst = cfg.project.image_list
+        if lst is not None and not cfg.resolve(lst).is_file():
+            out.append(f"the photo list {cfg.resolve(lst)} does not exist")
+        pos = cfg.positions
+        if pos.source == "file":
+            if pos.file is None:
+                out.append('positions.source is "file" but positions.file is not set')
+            elif not cfg.resolve(pos.file).is_file():
+                out.append(f"the positions file {cfg.resolve(pos.file)} does not exist")
+            else:
+                try:
+                    read_positions(cfg.resolve(pos.file), pos.format, pos.crs)
+                except Exception as exc:  # noqa: BLE001 - reported before the run starts
+                    out.append(str(exc))
+        return out
+
     def run(self, ctx):
         cfg = ctx.config
         root = cfg.image_dir
