@@ -1314,4 +1314,5 @@ TR: dict[str, str] = {
     "or under another point's name.":
         "Bu nokta öteki işaretli noktalarla uyuşmuyor: onlara göre {d} uzakta. İşaretleri başka bir hedefte ya da "
         "başka bir noktanın adı altında olabilir.",
+    "from your first mark": "ilk işaretinizden",
 }

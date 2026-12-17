@@ -12,6 +12,11 @@ Control points that do not fit and a clearer georeferencing log.
   place it, in the line under the table, in the log, and as `gcp_check` in
   the georeferencing and adjustment reports. Without such a check, a
   7-parameter fit spreads the error of one wrong point over all points.
+- **Predictions after the first mark:** once a point is marked in one
+  photo, the other photos are predicted where the line of sight through
+  that mark meets the aligned model, and the photo list is ranked again
+  from there. The prediction no longer depends on the georeferencing or on
+  the photo heights, so the next photos open on the same target.
 - **Predictions:** the transform that places the surveyed points in the
   model after three or more marked points leaves out a point that does not
   fit the others.

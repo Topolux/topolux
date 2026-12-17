@@ -11,8 +11,10 @@ in the photo places the mark; the next photo opens by itself.
 
 Before any processing the predictions come from the GPS position, height and
 gimbal angles of each photo; after "Find the points in the photos" (the
-pipeline up to georeferencing) they come from the aligned model, and once a
-point is marked in two photos from the triangulated point itself.
+pipeline up to georeferencing) they come from the aligned model. After the
+first mark of a point they come from where its line of sight meets the
+aligned model, and once it is marked in two photos from the triangulated
+point itself.
 
 Every change is written to the project's control files at once.
 """
@@ -917,7 +919,8 @@ class ControlPage(QWidget):
         self._checks = None
         rows = self._photo_rows()
         checks = self._mark_checks()
-        src_text = {"marks": tr("from your marks"), "model": tr("from the aligned model"),
+        src_text = {"marks": tr("from your marks"), "ray": tr("from your first mark"),
+                    "model": tr("from the aligned model"),
                     "gps": tr("from the photo GPS")}
         pick = None
         for img, mark, guess, src, radius in rows:

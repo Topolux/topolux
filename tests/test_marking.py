@@ -4,7 +4,7 @@ import csv
 
 import numpy as np
 import pytest
-from synthetic import BROWN, CRS, E0, N0, H, W, make_scene
+from synthetic import BROWN, CRS, E0, N0, H, W, make_scene, terrain
 from topolux.core.model import Camera, Frame, ImageRecord, Reconstruction
 from topolux.georef.marking import MarkingSession
 from topolux.io.control import read_control, read_observations_csv
@@ -78,6 +78,52 @@ def test_one_mark_corrects_a_shifted_model(scene):
     near = [np.hypot(*(np.asarray(x.uv) - truth[("C1", x.image)])) for x in s.suggestions("C1")
             if ("C1", x.image) in truth]
     assert min(far) > 5 and max(near) < max(far) / 3
+
+
+def _with_ground(s, step=0.5):
+    """Give the aligned model tie points on the scene's ground."""
+    g = np.arange(-15.0, 45.0, step)
+    x, y = np.meshgrid(g, g)
+    s.recon.points = np.c_[x.ravel(), y.ravel(), terrain(x, y).ravel()]
+    s._height_cache = None
+
+
+@pytest.mark.parametrize("frame", [Frame(CRS, (E0 + 18.0, N0 - 12.0, -25.0)), Frame(None)])
+def test_one_mark_follows_its_line_of_sight_to_the_ground(scene, frame):
+    """After one mark the other photos are predicted where its line of sight meets the model.
+
+    This does not depend on the georeferencing: a model placed tens of metres off
+    by the photo GPS, or not georeferenced at all, gives the same predictions.
+    """
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    _with_ground(s)
+    s.recon.frame = frame
+    imgs = [k[1] for k in truth if k[0] == "G2"]
+    s.set_mark("G2", imgs[-1], truth[("G2", imgs[-1])])
+    sug = s.suggestions("G2")
+    assert sug and all(x.source == "ray" for x in sug)
+    got = {x.image for x in sug}
+    assert set(imgs[:-1]) <= got and imgs[-1] not in got
+    for x in sug:
+        if ("G2", x.image) in truth:
+            err = np.hypot(*(np.asarray(x.uv) - truth[("G2", x.image)]))
+            assert err < 1.0 and err < x.radius
+    # a second mark then triangulates the point
+    s.set_mark("G2", imgs[0], truth[("G2", imgs[0])])
+    assert all(x.source == "marks" for x in s.suggestions("G2"))
+
+
+def test_a_mark_on_another_target_is_flagged_against_the_first(scene):
+    root, _, truth = scene
+    s = MarkingSession.open(root / "images", root / "gcp.csv", None, CRS, model_dir=root / "model")
+    _with_ground(s)
+    s.recon.frame = Frame(CRS, (E0 + 18.0, N0 - 12.0, -25.0))
+    imgs = [k[1] for k in truth if k[0] == "G2"]
+    s.set_mark("G2", imgs[0], truth[("G2", imgs[0])])
+    s.set_mark("G2", imgs[1], truth[("G2", imgs[1])] + np.array([30.0, -20.0]))
+    checks = s.check_marks("G2")
+    assert any(c.flagged for c in checks.values())
 
 
 def test_marked_points_measure_the_model_offset(scene):
