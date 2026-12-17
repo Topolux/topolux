@@ -40,7 +40,6 @@ Control points that do not fit and a clearer georeferencing log.
   search indexer) holds open for a moment right after it is written no
   longer stops the run with "Access is denied"; the write is tried again.
 
-
 ## 1.23.1
 
 Control point files, runs that stop late and marking the control points.
