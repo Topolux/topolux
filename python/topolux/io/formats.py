@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from topolux.core.files import replace_file
+
 log = logging.getLogger(__name__)
 
 HEIF_EXTENSIONS = (".heic", ".heif", ".hif")
@@ -137,7 +139,7 @@ def convert_to_jpeg(src: str | Path, dst: str | Path, quality: int = 95) -> Path
     except TypeError:  # older Pillow without the xmp argument
         kw.pop("xmp", None)
         im.save(tmp, "JPEG", **kw)
-    tmp.replace(dst)
+    replace_file(tmp, dst)
     return dst
 
 

@@ -36,6 +36,10 @@ Control points that do not fit and a clearer georeferencing log.
   control points file (`EPSG4326`, `epsg_32635`, `EPSG:5254`) is offered
   first when the points fit it, and the log warns when the file is read in
   another system.
+- **Windows:** a result file that another program (a virus scanner, a
+  search indexer) holds open for a moment right after it is written no
+  longer stops the run with "Access is denied"; the write is tried again.
+
 
 ## 1.23.1
 

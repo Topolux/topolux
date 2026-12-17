@@ -30,6 +30,7 @@ import numpy as np
 
 from topolux import accel
 from topolux.core.camera import project
+from topolux.core.files import replace_file
 
 EDITS_FILE = "ortho_edits.geojson"
 SOURCES_FILE = "ortho_sources.tif"
@@ -129,7 +130,7 @@ def write_edits(path, edits: list[SourceEdit], crs: str | None = None) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    replace_file(tmp, p)
     return p
 
 

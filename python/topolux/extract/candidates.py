@@ -10,11 +10,12 @@ them again.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+from topolux.core.files import replace_file
 
 STATUSES = ("pending", "accepted", "rejected")
 
@@ -87,7 +88,7 @@ class CandidateStore:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"version": 1, "crs": self.crs,
                                    "candidates": [c.to_dict() for c in self.items]}))
-        os.replace(tmp, self.path)
+        replace_file(tmp, self.path)
 
     def set_status(self, ids, status: str) -> list[Candidate]:
         if status not in STATUSES:
