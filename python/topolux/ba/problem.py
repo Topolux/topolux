@@ -192,7 +192,8 @@ class BundleOptions:
     function_tolerance: float = 1e-7
     parameter_tolerance: float = 1e-9
     dense_max_dim: int = 1500
-    pcg_max_iterations: int = 300
+    # conjugate gradient steps per linear solve; 0 = the size of the reduced system (500 to 10000)
+    pcg_max_iterations: int = 0
     pcg_tolerance: float = 1e-6
 
 

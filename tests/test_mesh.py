@@ -88,6 +88,32 @@ def test_face_views_native_matches_numpy():
         assert np.allclose(uv1[both], uv2[both], atol=1e-3)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "native"])
+def test_folded_lens_model_sees_no_far_faces(backend):
+    # 1 - 0.3 r^2 turns r * radial back at r = 1.054: ground far off the axis would fold into the frame
+    if backend == "native" and not accel.native_available():
+        pytest.skip("compiled core not built")
+    from topolux import _core
+    from topolux.core.camera import monotonic_r2, project
+
+    brown = PIN.copy()
+    brown[4] = -0.3
+    assert abs(monotonic_r2(brown) - 1.0 / 0.9) < 0.01
+    center = np.array([100.0, 100.0, 10.0])
+    t = -NADIR @ center
+    uv, _ = project(np.array([[105.0, 100.0, 0.0], [115.0, 100.0, 0.0]]), NADIR, t, brown)
+    assert np.isfinite(uv[0]).all() and np.isnan(uv[1]).all()  # r = 0.5 and r = 1.5 (folds to 49 px)
+    mesh = mesh_from_dsm(np.zeros((200, 200), np.float32), GridSpec(0.0, 200.0, 1.0, 200, 200))
+    fn = _numpy.face_views if backend == "numpy" else _core.face_views
+    s = np.zeros(mesh.n_faces, np.float32)
+    uvs = np.zeros((mesh.n_faces, 6), np.float32)
+    fn(mesh.vertices, mesh.faces, brown, NADIR, t, 400, 400, s, uvs, 1.0, 0.01, 0.0)
+    c = mesh.vertices[mesh.faces].mean(1)
+    r = np.hypot(c[:, 0] - center[0], c[:, 1] - center[1]) / center[2]
+    assert (s[r < 0.6] > 0).all()
+    assert (s[r > 1.1] == 0).all()
+
+
 def test_ply_and_obj_roundtrip(tmp_path):
     mesh, _ = _box_mesh()
     mesh.colors = np.random.default_rng(0).integers(0, 255, (mesh.n_vertices, 3)).astype(np.uint8)

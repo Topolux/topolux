@@ -12,6 +12,8 @@ so pixel centers sit at (i + 0.5, j + 0.5).
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 # name -> parameter names, in COLMAP order
@@ -70,6 +72,40 @@ def distort(xn: np.ndarray, brown: np.ndarray) -> np.ndarray:
     return np.stack([xd, yd], axis=1)
 
 
+@lru_cache(maxsize=256)
+def _monotonic_r2(k: tuple) -> float:
+    k1, k2, k3, k4, k5, k6 = k
+    r = np.arange(1, 10001) * 0.002
+    r2 = r * r
+    with np.errstate(all="ignore"):
+        den = 1.0 + k4 * r2 + k5 * r2**2 + k6 * r2**3
+        f = r * (1.0 + k1 * r2 + k2 * r2**2 + k3 * r2**3) / den
+        ok = (den > 0) & np.isfinite(f) & (f > np.concatenate([[0.0], f[:-1]]))
+    bad = np.nonzero(~ok)[0]
+    if not len(bad):
+        return float("inf")
+    r0 = bad[0] * 0.002
+    return float(r0 * r0)
+
+
+def monotonic_r2(brown) -> float:
+    """Squared normalized radius up to which the radial model maps radius one to one.
+
+    A distortion polynomial fitted inside the frame turns back beyond its first
+    turning point, so points far outside the field of view would land inside
+    the image. Mirrors ``Brown::r2_max`` in cpp/common/brown.hpp.
+    """
+    b = np.asarray(brown, dtype=np.float64)
+    return _monotonic_r2((float(b[4]), float(b[5]), float(b[8]), float(b[9]), float(b[10]), float(b[11])))
+
+
+def beyond_fold(xn: np.ndarray, brown) -> np.ndarray:
+    """Mask of normalized points (N, 2) past :func:`monotonic_r2`, which have no valid pixel."""
+    r2 = xn[:, 0] ** 2 + xn[:, 1] ** 2
+    with np.errstate(invalid="ignore"):
+        return ~(r2 <= monotonic_r2(brown))
+
+
 def undistort_normalized(xd: np.ndarray, brown: np.ndarray, iterations: int = 20) -> np.ndarray:
     """Invert :func:`distort` by fixed-point iteration (N, 2)."""
     if not np.any(brown[4:12]):
@@ -95,7 +131,8 @@ def project(points: np.ndarray, R: np.ndarray, t: np.ndarray, brown: np.ndarray)
     """Project world points (N, 3) with a world-to-camera pose.
 
     Returns pixel coordinates (N, 2) and depths (N,). Points behind the
-    camera get NaN pixel coordinates.
+    camera, or so far off the axis that the lens model folds back, get NaN
+    pixel coordinates.
     """
     pc = points @ R.T + t
     z = pc[:, 2]
@@ -105,5 +142,5 @@ def project(points: np.ndarray, R: np.ndarray, t: np.ndarray, brown: np.ndarray)
     uv = np.empty_like(xd)
     uv[:, 0] = brown[0] * xd[:, 0] + brown[2]
     uv[:, 1] = brown[1] * xd[:, 1] + brown[3]
-    uv[z <= 0] = np.nan
+    uv[(z <= 0) | beyond_fold(xn, brown)] = np.nan
     return uv, z

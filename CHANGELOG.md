@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.24.4
+
+The bundle adjustment converges on large blocks, a worse adjustment is no
+longer passed on, and texture atlases and orthomosaics no longer take pixels
+from ground far outside a photo's field of view.
+
+- **Linear solver step limit follows the block size:** with the
+  `iterative_schur` solver each Levenberg-Marquardt step solved the reduced
+  camera system with at most 300 conjugate gradient steps. On blocks of
+  several hundred photos this cut every step short of the global modes
+  (focal length against flying height, the tilt of the whole block), so the
+  adjustment crawled, stopped at `max_iterations` or stopped early in the
+  middle of the valley, and the focal length and the heights could end far
+  from their best values. The limit now follows the size of the reduced
+  system (at least 500 and at most 10000 steps); `adjust.pcg_max_iterations`
+  sets it by hand. The log says when the solver reached its step limit, and
+  the default `max_iterations` is 100 (was 50).
+- **A worse adjustment is not used:** when the check point RMSE after the
+  adjustment is clearly worse than after georeferencing (more than twice, and
+  worse by more than 5 cm), the later steps use the georeferenced model and
+  the log and the report say so. `adjust.reject_worse = false` keeps the
+  adjusted model.
+- **Focal length warning against the photo metadata:** the warning on a
+  focal length that moved by more than 5 % now gives the focal length from
+  the photo metadata as well, and is left out when the adjusted value is
+  within 5 % of it, because the adjustment then corrected the focal length
+  of the alignment rather than bent the model. A new warning names the
+  linear solver step limit when it was reached.
+- **Lens model folding:** a distortion polynomial fitted inside the frame
+  turns back beyond its first turning point, so ground far outside a
+  photo's field of view projected into the image. The texture atlas took
+  such faces, often as long distorted triangles, which made the atlas many
+  times larger than the surface needs; the orthomosaic and other projections
+  could take such pixels too. Points past the turning point of the radial
+  model now have no pixel. The mesh and the orthomosaic are built again.
+
 ## 1.24.3
 
 Bundle adjustment keeps every GCP it is given, and the report says when the

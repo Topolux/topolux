@@ -73,7 +73,10 @@ struct BaOptions {
   double gradient_tolerance = 1e-12;
   double initial_lambda = 1e-4;
   int dense_max_dim = 1500;         // reduced system size solved with dense Cholesky
-  int pcg_max_iterations = 300;
+  // conjugate gradient steps per linear solve; <= 0 picks the size of the reduced system,
+  // at least 500 and at most 10000. A step cut short of the global modes (focal length
+  // against flying height, the tilt of the whole block) makes the solver crawl and stop early.
+  int pcg_max_iterations = 0;
   double pcg_tolerance = 1e-6;
   bool verbose = false;
 };
@@ -93,6 +96,8 @@ struct BaSummary {
   int accepted = 0;
   int64_t reduced_dim = 0;
   int64_t linear_iterations = 0;
+  int pcg_limit = 0;                 // conjugate gradient steps allowed per linear solve
+  int linear_solves_at_limit = 0;    // linear solves that stopped at that limit before converging
   int64_t skipped_observations = 0;  // behind the camera at the final state
   std::string solver;
   std::string termination;

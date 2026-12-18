@@ -288,6 +288,8 @@ static nb::dict py_bundle_adjust(CArray<double, nb::shape<-1, 3, 3>> R, CArray<d
   d["accepted"] = s.accepted;
   d["reduced_dim"] = s.reduced_dim;
   d["linear_iterations"] = s.linear_iterations;
+  d["pcg_limit"] = s.pcg_limit;
+  d["linear_solves_at_limit"] = s.linear_solves_at_limit;
   d["skipped_observations"] = s.skipped_observations;
   d["solver"] = s.solver;
   d["termination"] = s.termination;
@@ -740,7 +742,7 @@ NB_MODULE(_core, m) {
         "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "obs_time"_a, "motion"_a, "motion_free"_a,
         "motion_prior"_a, "motion_sigma"_a, "max_iterations"_a = 50, "huber"_a = 2.0,
         "function_tolerance"_a = 1e-7, "parameter_tolerance"_a = 1e-9, "dense_max_dim"_a = 1500,
-        "pcg_max_iterations"_a = 300, "pcg_tolerance"_a = 1e-6, "rig"_a = nb::none());
+        "pcg_max_iterations"_a = 0, "pcg_tolerance"_a = 1e-6, "rig"_a = nb::none());
   m.def("bundle_covariance", &py_bundle_covariance, "R"_a, "t"_a, "intr"_a, "pose_cam"_a, "pose_free"_a,
         "intr_free"_a, "X"_a, "point_free"_a, "obs_pose"_a, "obs_point"_a, "obs_uv"_a, "obs_sigma"_a,
         "center_prior"_a, "center_sigma"_a, "lever_arm"_a, "point_prior"_a, "point_sigma"_a, "obs_time"_a, "motion"_a,

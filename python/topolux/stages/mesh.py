@@ -46,7 +46,7 @@ def pick_mesh_backend(name: str, recon: Reconstruction, have_cloud: bool, have_d
 @STAGES.register("mesh")
 class MeshStage(BaseStage):
     name = "mesh"
-    version = "4"
+    version = "5"
     requires = ("oriented",)
     optional_requires = ("dsm_grid", "dense_cloud")
     provides = ("mesh", "mesh_ply")

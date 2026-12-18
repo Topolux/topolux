@@ -126,6 +126,10 @@ int64_t face_views(const double* V, int64_t nv, const int32_t* F, int64_t nf, co
       const double zc = R[6] * P[0] + R[7] * P[1] + R[8] * P[2] + t[2];
       double u, v;
       cam.project(xc / zc, yc / zc, u, v);
+      if (!(std::isfinite(u) && std::isfinite(v))) {
+        visible = false;
+        break;
+      }
       const int64_t bx = std::clamp<int64_t>(static_cast<int64_t>(u / bs), 0, bw - 1);
       const int64_t by = std::clamp<int64_t>(static_cast<int64_t>(v / bs), 0, bh - 1);
       const float zb = as_float(zbuf[by * bw + bx].load(std::memory_order_relaxed));
