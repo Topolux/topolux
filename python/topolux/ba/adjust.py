@@ -454,6 +454,9 @@ def adjust(recon: Reconstruction, control: ControlSet | None = None, settings: A
         rounds.append(sm)
         log.info("round %d: cost %.6g -> %.6g in %d iterations (%s, %s)", rnd + 1, sm["initial_cost"],
                  sm["final_cost"], sm["iterations"], sm["solver"], sm["termination"])
+        if sm.get("linear_solves_at_limit"):
+            log.info("round %d: the linear solver reached its step limit (%d) in %d of %d iterations", rnd + 1,
+                     sm.get("pcg_limit", 0), sm["linear_solves_at_limit"], sm["iterations"])
         if rnd == max(1, s.rounds) - 1:
             break
         # outliers for the next round, starting from the adjusted state. Control point marks (GCPs and

@@ -36,6 +36,8 @@ constexpr int kMaxPose = 12;
 constexpr int kSensorDim = 6;
 constexpr double kMinDiag = 1e-6;
 constexpr double kMaxDiag = 1e32;
+constexpr int64_t kPcgAutoMin = 500;
+constexpr int64_t kPcgAutoMax = 10000;
 constexpr double kMinDepth = 1e-9;
 
 inline void atomic_add(double& target, double v) {
@@ -758,6 +760,11 @@ class Solver {
     }
   }
 
+  int pcg_limit() const {
+    if (o_.pcg_max_iterations > 0) return o_.pcg_max_iterations;
+    return (int)std::clamp<int64_t>(n_red_, kPcgAutoMin, kPcgAutoMax);
+  }
+
   bool solve_pcg(std::vector<double>& x, int& iters) {
     std::vector<double> Pf;
     std::vector<int64_t> poff;
@@ -817,7 +824,8 @@ class Solver {
       return true;
     }
     iters = 0;
-    for (int it = 0; it < o_.pcg_max_iterations; ++it) {
+    const int limit = pcg_limit();
+    for (int it = 0; it < limit; ++it) {
       matvec(pv.data(), q.data());
       double pq = 0;
       for (int64_t u = 0; u < n; ++u) pq += pv[u] * q[u];
@@ -1037,6 +1045,7 @@ BaSummary Solver::run() {
   s.reduced_dim = n_red_;
   const bool dense = n_red_ <= o_.dense_max_dim;
   s.solver = dense ? "dense_schur" : "iterative_schur";
+  s.pcg_limit = dense ? 0 : pcg_limit();
   double lambda = o_.initial_lambda;
   double nu = 2.0;
   double cost = evaluate(p_.R, p_.t, p_.intr, p_.X, p_.motion, sensor_R_, sensor_t_);
@@ -1053,6 +1062,7 @@ BaSummary Solver::run() {
     int lin_iters = 0;
     bool ok = dense ? solve_dense(dc) : solve_pcg(dc, lin_iters);
     s.linear_iterations += lin_iters;
+    if (!dense && lin_iters >= pcg_limit()) s.linear_solves_at_limit++;
     BaIteration rec{it, cost, lambda, 0.0, lin_iters, false};
     if (!ok) {
       lambda *= nu;

@@ -67,6 +67,10 @@ def test_crs_section_inputs_products_and_zone_warning(tmp_path):
     assert inputs["Photo positions"].startswith("EPSG:4979") and "gcp.csv" in inputs["Control points"]
     assert "EPSG:5255" in inputs["Control points"]
     assert any("central meridian 36° E" in w for w in sec["warnings"])
+    assert "follow the GCP heights" not in sec["vertical"]
+    held = info.crs_section(cfg, {"target_crs": "EPSG:5255", "gcp_stats": {"n": 4}}, "EPSG:5255", {}, centre)
+    assert "follow the GCP heights" in held["vertical"]
+    assert any(k == "Heights" and "follow the GCP heights" in v for k, v in held["rows"])
     # not georeferenced
     none = info.crs_section(cfg, {}, None, {"scale": 1.0}, None)
     assert none["target"] is None and none["name"] == "local, in metres" and not none["warnings"]

@@ -149,8 +149,10 @@ are weighted by their sigmas; check points are never used.
 | `outlier_px` | 4.0 | Tie observations above this many sigma are dropped between rounds. Control point marks (GCPs and manual tie points) are never dropped; marks above the limit are named in the log. |
 | `position_outlier_sigma` | 5.0 | Camera positions further off are switched off. |
 | `rounds` | 2 | Adjustment rounds with outlier removal. |
-| `max_iterations` | 50 | Levenberg-Marquardt iterations per round. |
+| `max_iterations` | 100 | Levenberg-Marquardt iterations per round. |
 | `dense_max_dim` | 1500 | Up to this many camera parameters use dense Cholesky, more use PCG. |
+| `pcg_max_iterations` | 0 | Conjugate gradient steps per linear solve of the PCG solver. 0 sets it to the number of camera parameters (at least 500, at most 10000). A lower limit can leave the focal length and the flying height of a nadir block unsolved: the adjustment then crawls and stops early. |
+| `reject_worse` | true | When the check points get clearly worse in the adjustment (the RMSE more than twice the one after georeferencing and 5 cm or more worse), the later steps use the georeferenced model and the report says so. False keeps the adjusted model. |
 | `precision` | `true` | Standard deviations and correlations of the camera calibration and of the camera positions, from the inverse normal matrix. All cameras in blocks solved densely, 24 sampled cameras in larger ones. |
 | `rolling_shutter` | `"auto"` | Rolling shutter correction: the velocity and turn rate of each photo during the sensor readout. `auto` corrects cameras the table lists as rolling shutter with a known readout time, `true` also others when `readout_ms` is set, `false` switches it off. See [Rolling shutter](rolling-shutter.md). |
 | `readout_ms` | none | Sensor readout time in milliseconds; overrides the camera table. |

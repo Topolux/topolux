@@ -25,7 +25,7 @@ STATE_FILE = "ortho_state.json"
 @STAGES.register("ortho")
 class OrthoStage(BaseStage):
     name = "ortho"
-    version = "4"
+    version = "5"
     requires = ("oriented", "dsm_grid")
     provides = ("ortho", "ortho_sources")
     config_sections = ("ortho",)

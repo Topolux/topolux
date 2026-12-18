@@ -123,6 +123,9 @@ def split(config, max_images: int = 300, overlap: float = 50.0, force: bool = Fa
         # block oriented the project report covers every part: the parts write neither
         sub.cloud.formats = []
         _drop(d / "out" / "clouds")
+        # the 3D Tiles of the project are written once from the joined mesh and the merged cloud
+        sub.tiles3d.enabled = False
+        _drop(d / "out" / "tiles3d")
         if oriented is not None:
             sub.report.enabled = False
             _drop(d / "out" / "report")

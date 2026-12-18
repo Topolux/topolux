@@ -552,3 +552,51 @@ def test_adjustment_warnings():
     assert len(w) == 4
     assert any("4, 5" in x for x in w) and any("iteration limit" in x for x in w)
     assert any("vertical check point RMSE" in x for x in w) and any("+13.0 %" in x for x in w)
+    near = {"cp_stats": {"n": 3, "rmse_xy": 0.05, "rmse_z": 0.08},
+            "intrinsics": [{"label": "cam", "before": {"fx": 900.0}, "after": {"fx": 1010.0}, "nominal_fx": 1000.0}]}
+    assert adjustment_warnings(before, near) == []  # moved back near the photo metadata value
+    near["intrinsics"][0]["nominal_fx"] = 1200.0
+    assert any("photo metadata gives 1200.00 px" in x for x in adjustment_warnings(before, near))
+    capped = {"rounds": [{"termination": "function_tolerance", "iterations": 12, "pcg_limit": 500,
+                          "linear_solves_at_limit": 7}]}
+    assert any("step limit (500) in 7 of 12" in x for x in adjustment_warnings(before, capped))
+
+
+def test_pcg_step_limit(truth):
+    """The PCG limit defaults to the size of the reduced system and the summary counts solves cut at it."""
+    if not accel.native_available():
+        pytest.skip("compiled solver not available")
+    auto = solve(perturbed(truth), BundleOptions(dense_max_dim=10, max_iterations=30), native=True)
+    assert auto.summary["solver"] == "iterative_schur"
+    assert auto.summary["pcg_limit"] == 500 and auto.summary["linear_solves_at_limit"] == 0
+    assert abs(auto.problem.intr[0, 0] / TRUE_INTR[0] - 1) < 0.005
+    cut = solve(perturbed(truth), BundleOptions(dense_max_dim=10, max_iterations=5, pcg_max_iterations=3), native=True)
+    assert cut.summary["pcg_limit"] == 3 and cut.summary["linear_solves_at_limit"] > 0
+
+
+def test_worse_adjustment_is_not_used(perturbed_survey, monkeypatch, tmp_path):
+    """Check points clearly worse after the adjustment: the later steps take the georeferenced model."""
+    import importlib
+
+    from topolux.stages.adjust import AdjustStage
+
+    S = importlib.import_module("topolux.stages.adjust")
+    ctx = perturbed_survey
+    real = S.adjust
+
+    def worse(*a, **k):
+        res = real(*a, **k)
+        res.report["cp_stats"] = dict(res.report["cp_stats"], rmse_z=3.0, rmse_xy=2.0)
+        return res
+
+    monkeypatch.setattr(S, "adjust", worse)
+    monkeypatch.setattr(ctx, "stage_dir", lambda name: tmp_path)
+    out = AdjustStage().run(ctx)
+    assert out["oriented"] == ctx.artifact("georef")
+    acc = json.loads(out["accuracy_final"].read_text())
+    assert acc["adjusted"] is False and acc["adjustment_rejected"]["cp_stats"]["rmse_z"] == 3.0
+    assert any("was not used" in w for w in acc["warnings"])
+    monkeypatch.setattr(ctx.config.adjust, "reject_worse", False)
+    kept = AdjustStage().run(ctx)
+    assert kept["oriented"] != ctx.artifact("georef")
+    assert json.loads(kept["accuracy_final"].read_text())["adjusted"] is True

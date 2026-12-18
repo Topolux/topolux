@@ -51,6 +51,20 @@ def _rgb(hex_color: str) -> tuple[int, int, int]:
     return c.red(), c.green(), c.blue()
 
 
+
+def no_mesh_text(exc) -> str:
+    """The reason there is no mesh to open, in the user's language."""
+    from topolux import api
+
+    known = {
+        api.NO_MESH_OFF: tr("the mesh step is turned off in the project settings; turn it on and run the project"),
+        api.NO_MESH_YET: tr("the project has no 3D mesh yet; it is made when the project runs with the mesh step "
+                            "on"),
+        api.NO_MESH_PARTS: tr("the project's mesh is made once every part of the block has finished"),
+        api.NO_MESH_FILES: tr("the files of the project's 3D mesh were not found in its output folder"),
+    }
+    return known.get(str(exc), str(exc))
+
 class MeshCanvas(QWidget):
     """Orbit (left drag), pan (right or middle drag), zoom to the cursor (wheel); a click emits ``clicked``."""
 
@@ -633,7 +647,7 @@ class DrawPage(QWidget):
                 self.rays = None
             self.corners = index.corners()
         except Exception as exc:  # noqa: BLE001
-            self.info.setText(tr("Could not open the mesh: {e}", e=exc))
+            self.info.setText(tr("Could not open the mesh: {e}", e=no_mesh_text(exc)))
             return
         finally:
             QApplication.restoreOverrideCursor()

@@ -1,5 +1,62 @@
 # Changelog
 
+## 1.24.4
+
+The bundle adjustment converges on large blocks, a worse adjustment is no
+longer passed on, texture atlases and orthomosaics no longer take pixels
+from ground far outside a photo's field of view, and a block run in parts
+has one mesh and one set of 3D Tiles.
+
+- **Linear solver step limit follows the block size:** with the
+  `iterative_schur` solver each Levenberg-Marquardt step solved the reduced
+  camera system with at most 300 conjugate gradient steps. On blocks of
+  several hundred photos this cut every step short of the global modes
+  (focal length against flying height, the tilt of the whole block), so the
+  adjustment crawled, stopped at `max_iterations` or stopped early in the
+  middle of the valley, and the focal length and the heights could end far
+  from their best values. The limit now follows the size of the reduced
+  system (at least 500 and at most 10000 steps); `adjust.pcg_max_iterations`
+  sets it by hand. The log says when the solver reached its step limit, and
+  the default `max_iterations` is 100 (was 50).
+- **A worse adjustment is not used:** when the check point RMSE after the
+  adjustment is clearly worse than after georeferencing (more than twice, and
+  worse by more than 5 cm), the later steps use the georeferenced model and
+  the log and the report say so. `adjust.reject_worse = false` keeps the
+  adjusted model.
+- **Focal length warning against the photo metadata:** the warning on a
+  focal length that moved by more than 5 % now gives the focal length from
+  the photo metadata as well, and is left out when the adjusted value is
+  within 5 % of it, because the adjustment then corrected the focal length
+  of the alignment rather than bent the model. A new warning names the
+  linear solver step limit when it was reached.
+- **Lens model folding:** a distortion polynomial fitted inside the frame
+  turns back beyond its first turning point, so ground far outside a
+  photo's field of view projected into the image. The texture atlas took
+  such faces, often as long distorted triangles, which made the atlas many
+  times larger than the surface needs; the orthomosaic and other projections
+  could take such pixels too. Points past the turning point of the radial
+  model now have no pixel. The mesh and the orthomosaic are built again.
+- **Report heights line:** when three or more GCPs place the model, the
+  heights row of the coordinate system block says that the model heights
+  follow the GCP heights, so they are in the height system of the control
+  point file.
+- **Mesh and 3D Tiles of a block run in parts:** the merge joined the DSM, the
+  orthomosaic and the point cloud of the parts, but left each part's textured
+  mesh and 3D Tiles in the part, so the project had no mesh: 3D drawing found
+  none and the 3D Tiles were written per part, overlap included. The merge now
+  joins the parts' meshes into one mesh of the project in `merged/mesh/`, each
+  part giving the faces whose centre lies in its core area, with the texture
+  pages linked or referred to where the parts wrote them, so the join reads
+  and copies no page. The 3D Tiles and the GLB file are written once for the project
+  from the joined mesh and the merged cloud, in `merged/tiles3d/`, and the
+  parts write none. Each is written again only when its inputs change. A
+  project merged by an earlier release gets its joined mesh the first time it
+  is opened, without running anything.
+- **No mesh message:** when there is no mesh to open, 3D drawing says why (the
+  mesh step is off, parts are unfinished, or the files are missing) in the
+  language of the interface, and no longer asks to run a step that already
+  ran.
+
 ## 1.24.3
 
 Bundle adjustment keeps every GCP it is given, and the report says when the

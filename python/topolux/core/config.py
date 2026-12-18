@@ -316,8 +316,14 @@ class AdjustSection(_Section):
     outlier_px: float = 4.0  # tie observations above this many sigma are dropped between rounds (GCP marks stay)
     position_outlier_sigma: float = 5.0  # camera positions off by more sigma are switched off
     rounds: int = 2
-    max_iterations: int = 50
+    max_iterations: int = 100
     dense_max_dim: int = 1500  # camera parameters solved with dense Cholesky; more uses PCG
+    # conjugate gradient steps per linear solve of the PCG solver; 0 = the number of camera
+    # parameters (500 to 10000), enough for the focal length against the flying height in nadir blocks
+    pcg_max_iterations: int = 0
+    # when the check points get clearly worse in the adjustment (2 x the RMSE after
+    # georeferencing and 5 cm or more), the georeferenced model is kept for the later steps
+    reject_worse: bool = True
     # standard deviations and correlations of the intrinsics and camera poses
     # for the quality report (inverse of the normal matrix)
     precision: bool = True

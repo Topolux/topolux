@@ -87,7 +87,12 @@ def minmax_filter(grid: np.ndarray, radius: int, take_max: bool) -> np.ndarray:
 
 
 def _distort(x, y, b):
+    """Distorted normalized coordinates; NaN past the lens model's turning point (``Brown::project``)."""
+    from topolux.core.camera import monotonic_r2
+
     k1, k2, p1, p2, k3, k4, k5, k6 = b[4:12]
+    x = np.where(x * x + y * y <= monotonic_r2(b), x, np.nan)
+    y = np.where(np.isfinite(x), y, np.nan)
     r2 = x * x + y * y
     r4 = r2 * r2
     r6 = r4 * r2

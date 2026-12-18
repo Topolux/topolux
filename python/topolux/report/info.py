@@ -198,10 +198,16 @@ def crs_section(cfg, acc: dict, recon_crs: str | None, local_frame: dict, offset
     if cfg.control.file is not None:
         inputs.append(("Control points", f"{_crs_label(cfg.control.crs or target)}, from "
                                          f"{Path(cfg.control.file).name}"))
+    rows, vertical = list(d["rows"] or [("Code", target)]), d["vertical"]
+    if (acc.get("gcp_stats") or {}).get("n", 0) >= 3 and vertical:
+        # three or more GCPs place the model: its heights are those of the control point file
+        vertical = (f"{vertical}. The model heights follow the GCP heights, so they are in the height system "
+                    "of the control point file")
+        rows = [(k, vertical if k == "Heights" else v) for k, v in rows]
     products = [("Point cloud, DSM, DTM, orthomosaic, contours, vectors", _crs_label(target)),
                 ("PLY and mesh files", "same system, minus the offset written in each file")]
-    return {"target": target, "name": d["name"] or target, "rows": d["rows"] or [("Code", target)],
-            "inputs": inputs, "products": products, "warnings": warnings, "vertical": d["vertical"],
+    return {"target": target, "name": d["name"] or target, "rows": rows,
+            "inputs": inputs, "products": products, "warnings": warnings, "vertical": vertical,
             "centre": list(centre) if centre else None}
 
 

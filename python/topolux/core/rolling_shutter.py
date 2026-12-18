@@ -173,7 +173,7 @@ def project(P, brown, R, t, motion=None, readout: float = 0.0, height: float = 0
     changes the row by a small fraction of itself, so a few steps suffice).
     Points behind the camera get NaN.
     """
-    from topolux.core.camera import distort
+    from topolux.core.camera import beyond_fold, distort
 
     P = np.asarray(P, float).reshape(-1, 3)
     b = np.asarray(brown, float)
@@ -184,9 +184,13 @@ def project(P, brown, R, t, motion=None, readout: float = 0.0, height: float = 0
         xc = apply_motion(xc0, motion, s) if moving else xc0
         z = xc[:, 2]
         zs = np.where(z > 0, z, 1.0)
-        xd = distort(xc[:, :2] / zs[:, None], b)
+        xn = xc[:, :2] / zs[:, None]
+        xd = distort(xn, b)
         u = b[0] * xd[:, 0] + b[2]
         v = b[1] * xd[:, 1] + b[3]
+        fold = beyond_fold(xn, b)
+        u[fold] = np.nan
+        v[fold] = np.nan
         if moving and it < iterations:
             s = row_time(np.where(np.isfinite(v), v, height / 2), height, readout)
     bad = z <= 0
