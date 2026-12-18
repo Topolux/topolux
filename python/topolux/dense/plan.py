@@ -185,12 +185,105 @@ def read_stereo_cfg(path: Path) -> list[str]:
     return lines[0::2]
 
 
-def write_stereo_cfg(stereo_dir: Path, refs: list[str], max_sources: int) -> None:
-    """Depth maps to compute (with up to ``max_sources`` source images each) and to fuse."""
+def write_stereo_cfg(stereo_dir: Path, refs: list[str], max_sources: int,
+                     sources: dict[str, list[str]] | None = None) -> None:
+    """Depth maps to compute and to fuse. Each takes up to ``max_sources`` source images chosen by
+    COLMAP, or the images listed for it in ``sources``."""
     stereo_dir = Path(stereo_dir)
-    (stereo_dir / "patch-match.cfg").write_text(
-        "".join(f"{n}\n__auto__, {max_sources}\n" for n in refs), encoding="utf-8")
-    (stereo_dir / "fusion.cfg").write_text("".join(f"{n}\n" for n in refs), encoding="utf-8")
+    lines = []
+    for n in refs:
+        src = sources.get(n) if sources is not None else None
+        lines.append(f"{n}\n{', '.join(src)}\n" if src else f"{n}\n__auto__, {max_sources}\n")
+    (stereo_dir / "patch-match.cfg").write_text("".join(lines), encoding="utf-8")
+    write_fusion_cfg(stereo_dir, refs)
+
+
+def write_fusion_cfg(stereo_dir: Path, names: list[str]) -> None:
+    """Depth maps that the fusion reads."""
+    (Path(stereo_dir) / "fusion.cfg").write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
+
+
+def map_files(workspace: Path, name: str, kind: str) -> tuple[Path, Path]:
+    """Depth and normal map of image ``name`` written by COLMAP PatchMatch (``kind``: photometric or
+    geometric)."""
+    stereo = Path(workspace) / "stereo"
+    return (stereo / "depth_maps" / f"{name}.{kind}.bin", stereo / "normal_maps" / f"{name}.{kind}.bin")
+
+
+def maps_done(workspace: Path, names: list[str], kind: str) -> list[str]:
+    """The images of ``names`` whose depth and normal maps of ``kind`` exist, in the order given."""
+    return [n for n in names if all(f.is_file() and f.stat().st_size > 0 for f in map_files(workspace, n, kind))]
+
+
+def geometric_sources(recon: Reconstruction, refs: list[str], max_sources: int, min_shared: int = 5,
+                      min_angle_deg: float = 1.0, max_points: int = 100000, max_track: int = 64,
+                      seed: int = 0) -> dict[str, list[str]]:
+    """Source images for the geometric pass, chosen among ``refs`` only.
+
+    The geometric pass checks each depth map against the depth maps of its
+    source images, so a source without a depth map adds nothing. Sources
+    picked among all images leave a reference with few or none of them when
+    depth maps are made for a part of the images only. Here two references
+    count as a pair by the sparse points both see from directions at least
+    ``min_angle_deg`` apart; each reference takes the ``max_sources`` images
+    with most such points (at least ``min_shared``). A reference without a
+    pair gets no entry.
+    """
+    by_name = {im.name: i for i, im in recon.images.items()}
+    keep = [n for n in refs if by_name.get(n) in recon.poses]
+    if len(keep) < 2 or len(recon.points) == 0:
+        return {}
+    xyz = np.asarray(recon.points, np.float64)
+    centers = np.array([recon.poses[by_name[n]].center for n in keep], np.float64)
+    rows, cols = [], []
+    for k, n in enumerate(keep):
+        obs = recon.observations.get(by_name[n])
+        if obs is not None:
+            pid = obs.point_ids
+            idx = recon.point_index(pid[pid >= 0])
+            idx = np.unique(idx[idx >= 0])
+        else:  # no tie point list: the points that project into the image
+            idx = visible_points(recon, by_name[n], xyz)
+        rows.append(np.full(len(idx), k, np.int64))
+        cols.append(idx)
+    ref_of = np.concatenate(rows)
+    pt_of = np.concatenate(cols)
+    n_pts = len(np.unique(pt_of))
+    if n_pts > max_points:  # a sample of the points is enough to rank the pairs
+        chosen = np.random.default_rng(seed).choice(np.unique(pt_of), max_points, replace=False)
+        sel = np.isin(pt_of, chosen)
+        ref_of, pt_of = ref_of[sel], pt_of[sel]
+    order = np.lexsort((ref_of, pt_of))
+    ref_of, pt_of = ref_of[order], pt_of[order]
+    cos_min = np.cos(np.radians(min_angle_deg))
+    keys = []
+    for d in range(1, max_track):  # each pair of images that see the same point, by its distance in the sorted list
+        if d >= len(pt_of):
+            break
+        same = pt_of[:-d] == pt_of[d:]
+        if not same.any():
+            break
+        a, b, p = ref_of[:-d][same], ref_of[d:][same], pt_of[:-d][same]
+        va, vb = xyz[p] - centers[a], xyz[p] - centers[b]
+        cos = np.einsum("ij,ij->i", va, vb) / np.maximum(
+            np.linalg.norm(va, axis=1) * np.linalg.norm(vb, axis=1), 1e-12)
+        wide = cos <= cos_min
+        a, b = a[wide], b[wide]
+        keys.append(a * len(keep) + b)
+        keys.append(b * len(keep) + a)
+    if not keys:
+        return {}
+    uniq, counts = np.unique(np.concatenate(keys), return_counts=True)
+    first, second = uniq // len(keep), uniq % len(keep)
+    ok = counts >= min_shared
+    first, second, counts = first[ok], second[ok], counts[ok]
+    order = np.lexsort((-counts, first))
+    out: dict[str, list[str]] = {}
+    for a, b in zip(first[order], second[order]):
+        lst = out.setdefault(keep[a], [])
+        if len(lst) < max_sources:
+            lst.append(keep[b])
+    return out
 
 
 def model_fingerprint(model_dir: Path | None) -> str:

@@ -20,10 +20,18 @@ from topolux.stages._util import file_signature, match_name, name_index, write_j
 log = logging.getLogger(__name__)
 
 
-def scan_images(root: Path, extensions, recursive: bool = False) -> list[Path]:
+def scan_images(root: Path, extensions, recursive: bool = False, skip=()) -> list[Path]:
+    """Photos in ``root`` (and its sub folders with ``recursive``). Output folders of Topolux projects
+    (:mod:`topolux.core.outputs`) and the folders in ``skip`` are never searched."""
+    from topolux.core.outputs import walk_files
+
     exts = {e.lower() for e in extensions}
-    it = root.rglob("*") if recursive else root.iterdir()
-    return sorted(p for p in it if p.is_file() and p.suffix.lower() in exts)
+    return sorted(p for p in walk_files(root, recursive, skip) if p.suffix.lower() in exts)
+
+
+def output_dirs(cfg) -> list[Path]:
+    """Folders of this project that hold results, kept out of the photo search wherever they are."""
+    return [cfg.workdir]
 
 
 def extra_folders(cfg) -> list[Path]:
@@ -46,12 +54,14 @@ def rig_folders(cfg) -> list[Path]:
     if rig.sensors:
         return [root / (s.folder or s.name) for s in rig.sensors]
     if rig.mode == "on" or rig.preset:
-        return sub_folders(root)
+        return sub_folders(root, output_dirs(cfg))
     return []
 
 
-def sub_folders(root: Path) -> list[Path]:
-    return sorted(d for d in root.iterdir() if d.is_dir() and not d.name.startswith((".", "_", "video_")))
+def sub_folders(root: Path, skip=()) -> list[Path]:
+    from topolux.core.outputs import sub_dirs
+
+    return [d for d in sub_dirs(root, skip) if not d.name.startswith((".", "_", "video_"))]
 
 
 def image_sources(cfg) -> list[tuple[Path, str]]:
@@ -94,15 +104,16 @@ def image_names(cfg, paths) -> list[str]:
 def _scan_main(cfg) -> list[Path]:
     root = cfg.image_dir
     exts = cfg.project.image_extensions
-    paths = scan_images(root, exts, cfg.project.recursive) if root.is_dir() else []
+    skip = output_dirs(cfg)
+    paths = scan_images(root, exts, cfg.project.recursive, skip) if root.is_dir() else []
     if not cfg.project.recursive:
         found = set(paths)
         extra = extra_folders(cfg)
         if not paths and root.is_dir():
-            extra += sub_folders(root)  # no photos of its own: one sub folder per camera or flight
+            extra += sub_folders(root, skip)  # no photos of its own: one sub folder per camera or flight
         for d in extra:
             if d.is_dir():
-                found.update(scan_images(d, exts, True))
+                found.update(scan_images(d, exts, True, skip))
         paths = sorted(found)
     return paths
 
@@ -111,10 +122,11 @@ def _scan_extra(cfg, d: Path) -> list[Path]:
     if not d.is_dir():
         return []
     exts = cfg.project.image_extensions
-    paths = scan_images(d, exts, cfg.project.recursive)
+    skip = output_dirs(cfg)
+    paths = scan_images(d, exts, cfg.project.recursive, skip)
     if not paths and not cfg.project.recursive:
-        for sub in sub_folders(d):
-            paths += scan_images(sub, exts, True)
+        for sub in sub_folders(d, skip):
+            paths += scan_images(sub, exts, True, skip)
     return sorted(paths)
 
 

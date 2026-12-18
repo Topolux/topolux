@@ -439,3 +439,24 @@ def test_video_frame_names_have_no_spaces(tmp_path):
     assert folder.name == "video_WhatsApp_Video_2026-12-14_at_17.19.17"
     r = extract_keyframes(v, folder, VideoSection(advance=0.2))
     assert r.files and all(" " not in f.name and f.name.startswith("WhatsApp_Video_") for f in r.files)
+
+
+def test_auto_pairing_of_video_key_frames(tmp_path):
+    """Key frames of a video: neighbours in time and look-alike frames, not every pair."""
+    from topolux.core.config import SfmSection
+    from topolux.sfm.colmap import choose_pairs
+
+    rng = np.random.default_rng(1)
+    (tmp_path / "video_walk").mkdir()
+    ims = []
+    for k in range(60):
+        name = f"video_walk/walk_{k:04d}.jpg"
+        Image.fromarray(rng.integers(0, 255, (40, 40, 3), np.uint8)).save(tmp_path / name)
+        ims.append(ImageRecord(k + 1, name, name, 1, 40, 40))
+    cfg = SfmSection(pairing="auto", sequential_overlap=10, retrieval_neighbors=5)
+    pairs, used = choose_pairs(ims, tmp_path, cfg)
+    assert used == "auto-video" and len(pairs) < 60 * 59 // 2 // 2
+    assert {(k, k + 1) for k in range(59)} <= {tuple(p) for p in pairs}
+    # a few frames only, or photos: every pair as before
+    pairs, used = choose_pairs(ims[:30], tmp_path, cfg)
+    assert used == "exhaustive" and len(pairs) == 30 * 29 // 2

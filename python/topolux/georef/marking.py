@@ -153,11 +153,12 @@ class MarkingSession:
             if self.recon is not None:
                 names = [im.name for im in self.recon.images.values()]
             else:
+                from topolux.core.outputs import walk_files
                 from topolux.io.formats import IMAGE_EXTENSIONS, drop_duplicates
 
                 exts = {e.lower() for e in IMAGE_EXTENSIONS}
-                files = drop_duplicates(sorted(p for p in self.image_dir.rglob("*") if p.is_file()
-                                               and p.suffix.lower() in exts and not p.name.startswith(".")))
+                files = drop_duplicates(sorted(p for p in walk_files(self.image_dir, True)
+                                               if p.suffix.lower() in exts and not p.name.startswith(".")))
                 names = [p.relative_to(self.image_dir).as_posix() for p in files]
         for n in names:
             n = str(n).replace("\\", "/")

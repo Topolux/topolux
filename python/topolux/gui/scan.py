@@ -88,27 +88,27 @@ PHONE_MAKES = ("apple", "samsung", "google", "xiaomi", "redmi", "huawei", "honor
 
 def list_images(folder: str | Path, extensions=IMAGE_EXTENSIONS, recursive: bool = False) -> list[Path]:
     """Photos in ``folder``, one file per shot (a JPEG wins over the HEIC or RAW file of the same shot)."""
+    from topolux.core.outputs import walk_files
     from topolux.io.formats import drop_duplicates
 
     folder = Path(folder)
     if not folder.is_dir():
         return []
     exts = {e.lower() for e in extensions}
-    it = folder.rglob("*") if recursive else folder.iterdir()
-    return drop_duplicates(sorted(p for p in it if p.is_file() and p.suffix.lower() in exts
-                                  and not p.name.startswith(".")))
+    it = walk_files(folder, recursive)  # output folders of Topolux projects are left out
+    return drop_duplicates(sorted(p for p in it if p.suffix.lower() in exts and not p.name.startswith(".")))
 
 
 def list_videos(folder: str | Path, recursive: bool = False) -> list[Path]:
     """Videos in ``folder``, without the short clips of iPhone Live Photos (a photo of the same name)."""
     from topolux.closerange.video import VIDEO_EXTENSIONS
+    from topolux.core.outputs import walk_files
     from topolux.io.formats import IMAGE_EXTENSIONS as PHOTO_EXTENSIONS
 
     folder = Path(folder)
     if not folder.is_dir():
         return []
-    it = list(folder.rglob("*") if recursive else folder.iterdir())
-    files = [p for p in it if p.is_file() and not p.name.startswith(".")]
+    files = [p for p in walk_files(folder, recursive) if not p.name.startswith(".")]
     photos = {(p.parent, p.stem.lower()) for p in files if p.suffix.lower() in PHOTO_EXTENSIONS}
     return sorted(p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS
                   and (p.parent, p.stem.lower()) not in photos and not p.parent.name.startswith("video_"))

@@ -122,12 +122,37 @@ distance instead: with 1.5 cm GSD the images are matched at 30 % of their size.
   every spot of the ground is seen by about 15 images, so depth maps of
   every image repeat each other. Topolux picks the images whose depth maps
   see every sparse point at least `min_views` times; images at the edges of
-  the block are always kept. All images still serve as source images.
+  the block are always kept. All images still serve as source images of
+  the photometric pass. The geometric pass checks each depth map against the
+  other selected images that share most tie points with it, seen from
+  directions at least 1° apart; a depth map that shares none is left out of
+  that check and of the cloud. `view_selection = false` makes a depth map
+  for every image.
 - **Several jobs per GPU.** PatchMatch sweeps an image one row or column at
   a time with one GPU thread per pixel of that row, so one job keeps only a
   small part of a GPU busy (a 2000-pixel run used about 1 GB of a 6 GB
   card). `workers = 0` (default) runs up to three jobs on each GPU, as many
   as its free memory allows; `workers = 2` fixes two.
+
+## When COLMAP stops on an error
+
+A COLMAP PatchMatch run that stops on an error is handled step by step:
+
+- When every depth map of the pass was written before it stopped, the
+  dense step goes on with them and the log says how COLMAP stopped.
+- Otherwise the missing maps are computed in a second run with one GPU job
+  (COLMAP skips the maps that exist).
+- When the geometric pass still misses more than half of its maps, the
+  cloud is fused from the photometric maps, which are not checked against
+  each other and give a noisier cloud; with half or more, from the
+  geometric maps that exist. The log says which.
+- When the photometric pass still misses more than half of its maps, the
+  step stops with the exit code in plain words, COLMAP's last error lines
+  and what to change (`workers = 1`, a faster preset or a smaller
+  resolution).
+
+Before PatchMatch, every image of the model must have an undistorted copy;
+an image COLMAP could not read stops the step with its name.
 
 ## Estimates for a test flight
 

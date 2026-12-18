@@ -35,6 +35,7 @@ from topolux.core.events import (
     set_progress_hook,
 )
 from topolux.core.files import disk_bytes, format_bytes, replace_file
+from topolux.core.outputs import mark_output
 from topolux.core.registry import STAGES
 
 log = logging.getLogger("topolux")
@@ -129,6 +130,7 @@ class Context:
     def stage_dir(self, stage: str) -> Path:
         d = self.workdir / stage
         d.mkdir(parents=True, exist_ok=True)
+        mark_output(self.workdir)
         return d
 
     def artifact(self, name: str) -> Path:
@@ -245,7 +247,7 @@ class Pipeline:
             return {"stages": {}}
 
     def _save_manifest(self, m: dict) -> None:
-        self.workdir.mkdir(parents=True, exist_ok=True)
+        mark_output(self.workdir)
         tmp = self.manifest_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(m, indent=1))
         replace_file(tmp, self.manifest_path)

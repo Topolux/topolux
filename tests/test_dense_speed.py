@@ -13,6 +13,7 @@ from topolux.dense.plan import (
     estimate_minutes,
     gpu_index,
     make_plan,
+    map_files,
     prepare_workspace,
     read_stereo_cfg,
     select_views,
@@ -165,7 +166,14 @@ class FakeRunner:
             write_stereo_cfg(stereo, names, 20)
         elif cmd == "patch_match_stereo":
             self.refs = read_stereo_cfg(ws / "stereo" / "patch-match.cfg")
+            self.cfgs = [*getattr(self, "cfgs", []), (ws / "stereo" / "patch-match.cfg").read_text()]
             (ws / "stereo" / "made.bin").write_text("depth")
+            geo = opts.get("PatchMatchStereo.geom_consistency")
+            for kind in (("photometric", "geometric") if geo else ("photometric",)):
+                for n in self.refs:
+                    for f in map_files(ws, n, kind):
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        f.write_bytes(b"map")
         elif cmd == "stereo_fusion":
             write_ply(required["output_path"], np.zeros((3, 3)), np.zeros((3, 3), np.uint8))
 
@@ -186,7 +194,9 @@ def test_colmap_dense_applies_the_plan(tmp_path):
     assert geo["PatchMatchStereo.geom_consistency"] is True
     assert geo["PatchMatchStereo.num_iterations"] == PRESETS["balanced"]["geom_iterations"]
     assert photo["PatchMatchStereo.gpu_index"].startswith("0,0")
-    assert geo["PatchMatchStereo.allow_missing_files"] is True
+    # sources of the geometric pass among the images with depth maps: none is missing
+    assert geo["PatchMatchStereo.allow_missing_files"] is False
+    assert "__auto__" not in run.cfgs[-1] and "__auto__" in run.cfgs[0]
     assert run.calls[3][1]["StereoFusion.min_num_pixels"] == PRESETS["balanced"]["min_num_pixels"]
     assert run.calls[0][1]["max_image_size"] == 1824
     assert res.info["depth_maps"] == len(run.refs) < 72

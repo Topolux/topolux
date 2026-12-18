@@ -20,7 +20,7 @@ yourself wins.
 
 | Section | Aerial default | Close-range default |
 |---------|----------------|---------------------|
-| `[sfm] pairing` | `spatial` (camera positions) | `auto`: all pairs up to 300 images, otherwise similar-looking images plus neighbouring video frames |
+| `[sfm] pairing` | `spatial` (camera positions) | `auto`: all pairs up to 300 photos, otherwise similar-looking images plus neighbouring video frames; video key frames always take the second way |
 | `[video] scan` | `false` | `true`: videos in the image folder are used |
 | `[mesh] backend` | `auto` (2.5D for nadir flights) | `poisson`: full 3D surface of the dense cloud |
 | `[dsm]`, `[dtm]`, `[ortho]`, `[classify]` | on | off |

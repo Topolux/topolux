@@ -49,7 +49,58 @@ RunFn = Callable[[list[str], bool], str]
 
 
 class ColmapError(RuntimeError):
-    pass
+    """A COLMAP step that failed. ``command`` and ``code`` are set when the program stopped with an
+    exit code; ``messages`` holds its last error lines."""
+
+    def __init__(self, message: str, command: str | None = None, code: int | None = None,
+                 messages: tuple[str, ...] = ()):
+        super().__init__(message)
+        self.command = command
+        self.code = code
+        self.messages = tuple(messages)
+
+
+# exit codes of a program that stopped on its own error (Windows status codes and POSIX signals)
+_EXIT_CODES = {
+    0xC0000005: "memory access error inside the program",
+    0xC0000409: "the program stopped itself after an internal check failed",
+    0xC00000FD: "stack overflow",
+    0xC0000374: "heap corruption",
+    0xC0000017: "out of memory",
+    0xC000009A: "out of memory",
+    0xC0000135: "a library (DLL) of the program is missing",
+    0xC000013A: "stopped by the user (Ctrl+C)",
+    0xC0000142: "the program could not start",
+    0xC000001D: "an instruction the processor does not support",
+    3: "the program stopped itself (abort)",
+}
+_SIGNALS = {11: "memory access error inside the program", 6: "the program stopped itself (abort)",
+            9: "stopped from outside, often by the system when memory runs out", 4: "illegal instruction",
+            7: "bus error", 15: "stopped from outside"}
+
+
+def describe_exit(code: int) -> str:
+    """Plain words for the exit code of a program that failed (Windows status codes, POSIX signals)."""
+    if code < 0:
+        sig = -code
+        return f"{_SIGNALS.get(sig, 'stopped by a signal')} (signal {sig})"
+    u = code & 0xFFFFFFFF
+    text = _EXIT_CODES.get(u)
+    if u >= 0x80000000:
+        return f"{text or 'the program stopped on an error'} (0x{u:08X})"
+    if code >= 128 and code - 128 in _SIGNALS:  # shells report a signal as 128 + its number
+        return f"{_SIGNALS[code - 128]} (signal {code - 128})"
+    return text or f"exit code {code}"
+
+
+_ERROR_LINE = re.compile(r"^(?:[EF]\d{4,8}\s|ERROR|Error|error:|Check failed|terminate called|"
+                         r"std::|CUDA error|.*\bout of memory\b|.*\bexception\b)")
+
+
+def error_lines(lines, keep: int = 5) -> tuple[str, ...]:
+    """The last error lines of a COLMAP log (glog E and F lines, failed checks, exceptions)."""
+    found = [ln.strip() for ln in lines if _ERROR_LINE.match(ln.strip())]
+    return tuple(found[-keep:])
 
 
 class StepProgress:
@@ -186,6 +237,7 @@ class ColmapRunner:
         tracker = self._tracker
         lo, hi = self._span
         lock = threading.Lock()
+        tail: collections.deque[str] = collections.deque(maxlen=400)
         try:
             if log_fh:
                 log_fh.write("\n$ " + " ".join(args) + "\n")
@@ -198,6 +250,7 @@ class ColmapRunner:
                     with lock:
                         if log_fh and not log_fh.closed:
                             log_fh.write(line)
+                        tail.append(line)
                     tracker.feed(line)
                 with lock:
                     if log_fh and not log_fh.closed:
@@ -236,7 +289,11 @@ class ColmapRunner:
                 with lock:
                     log_fh.close()
         if code != 0:
-            raise ColmapError(f"colmap {args[1]} failed (exit {code}); see {self.log_path}")
+            with lock:
+                msgs = error_lines(list(tail))
+            last = f"; last messages: {' | '.join(msgs)}" if msgs else "; no error message before it stopped"
+            raise ColmapError(f"colmap {args[1]} failed (exit {code}): {describe_exit(code)}{last}; "
+                              f"see {self.log_path}", command=args[1], code=code, messages=msgs)
         return ""
 
     def help(self, cmd: str = "") -> str:
@@ -482,8 +539,12 @@ def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, t
     if pairing == "retrieval":
         return merge_pairs(retrieval(cfg.retrieval_neighbors), group_sequential_pairs(labels, 3)), "retrieval"
     # auto
-    if n <= EXHAUSTIVE_MAX:
+    frames = sum(1 for x in labels if x)
+    video = frames >= 0.8 * n and n > 4 * cfg.sequential_overlap
+    if n <= EXHAUSTIVE_MAX and not video:
         return exhaustive_pairs(n), "exhaustive"
+    # key frames of a video: neighbours in time and frames that look alike (a place seen again) are
+    # enough, matching every pair costs far more for the same model
     parts = [retrieval(cfg.retrieval_neighbors), group_sequential_pairs(labels, cfg.sequential_overlap)]
     if len(good) > 2:
         enu = _prior_enu([ordered[k] for k in good])
@@ -491,7 +552,7 @@ def choose_pairs(ordered: list[ImageRecord], image_dir: Path, cfg: SfmSection, t
         parts.append(good[sp])
     elif len(loose):
         parts.append(folder_sequence_pairs(ordered, loose, max(2, cfg.sequential_overlap // 2)))
-    return merge_pairs(*ties(parts)), "auto"
+    return merge_pairs(*ties(parts)), "auto-video" if video else "auto"
 
 
 def remap_to_imageset(model: Reconstruction, names: dict[int, str], images: ImageSet) -> Reconstruction:
