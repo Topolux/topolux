@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.24.5
+
+Output folders are never read as input, a COLMAP dense step that stops on
+an error goes on or says why in plain words, the geometric pass checks
+each depth map against other depth maps only, and video key frames are
+matched faster.
+
+- **Output folders are not input:** when the photo folder holds the
+  project's own output folder (the default when a project is made in the
+  photo folder) and has no photos of its own, as with a video whose key
+  frames sit in a sub folder, the photo search also went into the output
+  folder. A second run after a dense step that stopped half way then took
+  the undistorted copies of the dense step as more photos and doubled the
+  photo set. The photo and video search now leaves out the project's
+  output folder and every folder that Topolux writes results into (marked
+  with a `.topolux-output` file, or holding a Topolux run record), in the
+  project import, the new-project scan and the photo list of point marking.
+- **Geometric pass sources:** with view selection the depth maps cover a
+  part of the images, while COLMAP took the source images of the geometric
+  pass among all images. Most sources then had no depth map and were
+  skipped, and a depth map could be left with none. The sources of the
+  geometric pass are now picked among the images with a depth map, by the
+  tie points they share seen from directions at least 1° apart; a depth map
+  that shares none is left out of the geometric check and the cloud, and
+  the log gives the count.
+- **COLMAP stops on an error:** a PatchMatch run that stops after writing
+  every depth map of its pass is taken as done. Otherwise the missing maps
+  are computed in a second run with one GPU job. A geometric pass that
+  still misses most of its maps falls back to the photometric maps, and a
+  photometric pass that still misses most of them stops with the exit code
+  in plain words, COLMAP's last error lines and what to change. The dense
+  log and the warnings say which way was taken.
+- **Readable COLMAP errors:** every COLMAP step that fails now gives its
+  exit code in plain words (for example a failed internal check, a memory
+  access error, a missing library) and its last error lines.
+- **Missing undistorted images:** an image of the model that COLMAP could
+  not read for dense matching stops the dense step with its name, instead
+  of a crash later in PatchMatch.
+- **Video pairing:** `auto` pairing matched every pair of up to 300 images.
+  A block made mostly of video key frames now matches each frame with its
+  neighbours in time and with the frames that look alike, at any size.
+
 ## 1.24.4
 
 The bundle adjustment converges on large blocks, a worse adjustment is no

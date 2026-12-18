@@ -16,7 +16,7 @@ them).
 | `scenario` | `""` | The [scenario](scenarios.md) the project was set up from (`topo`, `user:quarry-monthly`). A label only: it changes nothing that is computed. |
 | `images` | `"images"` | Folder with the photos. |
 | `extra_images` | `[]` | More photo folders, such as a second flight or another camera, processed together with `images`: `extra_images = ["../flight2", "D:/oblique"]`. Their photos are named `<folder name>/<photo>` in the project; the photos are linked (or copied) into the work folder. |
-| `workdir` | `"topolux_out"` | Output folder. |
+| `workdir` | `"topolux_out"` | Output folder. It may sit inside the photo folder: output folders of Topolux projects are never searched for photos or videos. |
 | `image_extensions` | JPEG, PNG, TIFF, HEIC/HEIF and RAW (DNG, CR2, CR3, NEF, ARW, ...) | Files taken as images. HEIC and RAW are converted to JPEG once, in the work folder. When one shot is in two formats, the JPEG is used. |
 | `recursive` | `false` | Look in sub-folders too, in `images` and in every folder of `extra_images`. A folder of `extra_images` with no photos of its own is always searched in its sub-folders. |
 | `skip_copies` | `true` | A photo that is in two folders (for example DJI `images` and `output`, the second with edited EXIF) is used once: the copy with a position, otherwise the first one found. The picture data is compared, not the file or its tags. The skipped copies are listed in the import step and the Project page. |
@@ -115,7 +115,7 @@ for every key.
 | `camera_model` | `"OPENCV"` | COLMAP camera model. |
 | `single_camera` | `false` | One camera for all images. |
 | `max_image_size`, `max_num_features` | 3200, 8192 | Feature extraction. |
-| `pairing` | `"spatial"` (`"auto"` in close-range mode) | `spatial`, `exhaustive`, `sequential`, `retrieval` (images that look alike) or `auto` (every pair up to 300 images, otherwise retrieval plus video neighbours plus accurate positions). |
+| `pairing` | `"spatial"` (`"auto"` in close-range mode) | `spatial`, `exhaustive`, `sequential`, `retrieval` (images that look alike) or `auto` (every pair up to 300 images, otherwise retrieval plus video neighbours plus accurate positions; a block made mostly of video key frames always takes the second way). |
 | `neighbors`, `max_pair_distance_m`, `sequential_overlap` | 20, none, 10 | Pair selection. |
 | `retrieval_neighbors` | 20 | Retrieval: most similar images matched with each image. |
 | `loop_closure` | `true` | Sequential: also match frames that look alike, so a walk back past the start closes the loop. |
