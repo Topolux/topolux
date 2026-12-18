@@ -1347,4 +1347,12 @@ TR: dict[str, str] = {
     "Texture pixel size (m, 0 = ortho resolution)": "Doku piksel boyutu (m, 0 = ortofoto çözünürlüğü)",
     "Training image scale (0 = automatic)": "Eğitim görüntü ölçeği (0 = otomatik)",
     "control, not held": "kontrol, dengelemede kullanılmadı",
+    "the files of the project's 3D mesh were not found in its output folder":
+        "projenin 3B mesh dosyaları çıktı klasöründe bulunamadı",
+    "the mesh step is turned off in the project settings; turn it on and run the project":
+        "mesh adımı proje ayarlarında kapalı; açıp projeyi çalıştırın",
+    "the project has no 3D mesh yet; it is made when the project runs with the mesh step on":
+        "projenin henüz 3B mesh'i yok; mesh adımı açıkken proje çalıştırıldığında oluşur",
+    "the project's mesh is made once every part of the block has finished":
+        "projenin mesh'i bloğun bütün parçaları bitince oluşur",
 }

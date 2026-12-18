@@ -77,6 +77,8 @@ Plugin modules that are not installed as a package can be named in the
 | `dsm.tif`, `dtm.tif` | Heights on one grid at the finest submodel resolution, aligned to multiples of it. |
 | `orthomosaic.tif` | RGBA orthomosaic. |
 | `cloud.las` | The classified cloud of each submodel (or the dense cloud), cut to its core box, so no point is doubled. |
+| `mesh/mesh.obj`, `mesh/mesh.ply` | One mesh of the block: from each submodel's textured mesh, the faces whose centre lies in its core box. The texture pages stay as written by the submodels: they are linked into `mesh/` where the file system allows it, otherwise the material file refers to them in the submodel folders. |
+| `tiles3d/` | `mesh.glb` and the 3D Tiles of the joined mesh and the merged cloud (`[tiles3d]`), written once for the block; the submodels write none. |
 | `*_preview.png`, `metrics.json` | Previews and the merge summary. |
 
 Where submodels overlap, each cell is a weighted mean: a submodel's weight
@@ -86,7 +88,10 @@ done in windows of 2048 cells and reads only the source tiles a window
 needs, so the merged rasters can be larger than memory.
 
 Unfinished submodels are left out with a warning; run `merge` again once
-they are done.
+they are done. The mesh and the 3D Tiles are written again only when the
+submodels' meshes, the merged cloud or the `[tiles3d]` settings changed. A
+project merged by an earlier release, whose meshes stayed in the submodels,
+gets its joined mesh the first time it is opened.
 
 ## Python
 

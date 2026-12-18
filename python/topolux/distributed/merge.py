@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -228,6 +229,8 @@ def merge(target, out_dir=None, blend: float | None = None, threads: int = 4, co
             before = {}
         if before.get("inputs") == inputs and all(Path(p).exists() for p in _outputs(before)):
             log.info("merged products up to date, skipped")
+            _mesh_and_tiles(before, workdirs, out, meta.get("crs"), cfg)
+            write_json(last, before)
             return before
     metrics: dict = {"submodels": len(done), "missing": [d.name for d, _ in missing], "blend_m": blend}
     for name, (_rel, kind) in RASTERS.items():
@@ -248,8 +251,64 @@ def merge(target, out_dir=None, blend: float | None = None, threads: int = 4, co
             (out / old).unlink(missing_ok=True)
         metrics["cloud"] = _merge_clouds(clouds, out / "cloud.las", meta.get("crs"), formats, mem, points_per_node)
     metrics["inputs"] = inputs
+    _mesh_and_tiles(metrics, workdirs, out, meta.get("crs"), cfg)
     write_json(last, metrics)
     return metrics
+
+
+def _sig(p) -> list:
+    st = Path(p).stat()
+    return [str(p), st.st_size, st.st_mtime_ns]
+
+
+def _mesh_and_tiles(metrics: dict, workdirs: list, out: Path, crs: str | None, cfg) -> None:
+    """Join the parts' meshes into the project's mesh and write the project's 3D Tiles from the joined
+    mesh and the merged cloud; each is skipped when its inputs did not change. Updates ``metrics``."""
+    from topolux.distributed.meshjoin import MESH_DIR, join_meshes, part_meshes
+
+    parts = part_meshes(workdirs)
+    mesh_dir = out / MESH_DIR
+    if parts:
+        inputs = [_sig(obj) + [box.to_list()] for obj, _ply, box in parts]
+        before = metrics.get("mesh") or {}
+        if before.get("inputs") == inputs and Path(before.get("path", "")).exists():
+            log.info("joined mesh up to date, skipped")
+        else:
+            log.info("joining the meshes of %d submodels", len(parts))
+            metrics["mesh"] = {**join_meshes(parts, mesh_dir, crs), "inputs": inputs}
+    else:
+        metrics.pop("mesh", None)
+        if mesh_dir.exists():
+            shutil.rmtree(mesh_dir)
+    tiles_dir = out / "tiles3d"
+    t = cfg.tiles3d if cfg is not None else None
+    mesh_obj = metrics["mesh"]["path"] if metrics.get("mesh") else None
+    cloud = metrics.get("cloud") or {}
+    cloud_path = next((cloud[k] for k in ("copc", "laz") if cloud.get(k)), None)
+    if cloud_path is None and cloud.get("las_kept", True) and cloud.get("path"):
+        cloud_path = cloud["path"]
+    if t is None or not t.enabled or not (t.glb or t.mesh or t.cloud) or not (mesh_obj or cloud_path):
+        metrics.pop("tiles3d", None)
+        return
+    settings = {k: getattr(t, k) for k in ("glb", "mesh", "cloud", "faces_per_tile", "page_size", "jpeg_quality")}
+    inputs = {"mesh": _sig(mesh_obj) if mesh_obj else None, "cloud": _sig(cloud_path) if cloud_path else None,
+              "crs": crs, "settings": settings}
+    index = tiles_dir / "tiles3d.json"
+    before = metrics.get("tiles3d") or {}
+    if before.get("inputs") == inputs and index.exists():
+        log.info("3D Tiles of the project up to date, skipped")
+        return
+    from topolux.export import web
+
+    if tiles_dir.exists():
+        shutil.rmtree(tiles_dir)
+    log.info("writing the 3D Tiles of the project")
+    threads = cfg.compute.threads or 0
+    summary = web.export(tiles_dir, crs, mesh_path=mesh_obj, cloud_path=cloud_path, glb=t.glb, mesh=t.mesh,
+                         cloud=t.cloud, faces_per_tile=t.faces_per_tile, page_size=t.page_size,
+                         jpeg_quality=t.jpeg_quality, threads=threads)
+    write_json(index, summary)
+    metrics["tiles3d"] = {"path": str(index), "summary": summary, "inputs": inputs}
 
 
 def _inputs(rasters: dict, clouds: list, blend: float, formats: list, points_per_node: int) -> dict:

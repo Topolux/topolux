@@ -1,5 +1,8 @@
 """Blocks larger than the memory: the estimate, the decision and a run in parts as one run."""
 
+from pathlib import Path
+
+import numpy as np
 import pytest
 from topolux.core import memory
 from topolux.core.config import Config
@@ -142,6 +145,29 @@ def test_run_in_parts(survey, caplog):
         out = d / "out"
         assert not (out / "clouds").exists() and not (out / "report").exists() and not (out / "dense" / "work").exists()
         assert [p.name for p in (out / "sfm" / "work").iterdir()] == ["model_txt"]
+    # one mesh of the project from the parts' meshes, each part giving the faces of its core area, and one
+    # set of 3D Tiles written from it and the merged cloud; the parts keep no tiles of their own
+    meta = json.loads((project.config.workdir / "submodels" / "split.json").read_text())
+    joined = merged / "mesh" / "mesh.obj"
+    assert ctx.artifacts["mesh"] == joined and project.outputs()["mesh"] == joined
+    assert project.outputs()["mesh_ply"] == merged / "mesh" / "mesh.ply"
+    from topolux.distributed.meshjoin import _keep, _offset
+    from topolux.distributed.partition import Box
+    from topolux.mesh.mesh import read_obj_textured
+
+    expect = 0
+    for e in meta["submodels"]:
+        obj = Path(e["dir"]) / "out" / "mesh" / "mesh.obj"
+        m = read_obj_textured(obj)[0]
+        expect += len(_keep(m.vertices, m.faces, _offset(obj), Box(*e["core"])))
+        assert not (Path(e["dir"]) / "out" / "tiles3d").exists()
+    index = project.mesh_index()
+    assert index.n_faces == expect > 0 and index.uv is not None and len(index.pages) > 0
+    lo, hi = index.bounds
+    assert np.all(np.isfinite(lo)) and np.all(hi > lo)
+    tiles = merged / "tiles3d"
+    assert project.outputs()["tiles3d"] == tiles / "tiles3d.json"
+    assert (tiles / "mesh" / "tileset.json").exists() and (tiles / "cloud" / "tileset.json").exists()
     # the merged cloud once, in the format asked for
     assert sorted(p.name for p in merged.glob("cloud.*")) == ["cloud.copc.laz"]
     assert project.outputs()["dense_copc"] == merged / "cloud.copc.laz" and "dense_las" not in project.outputs()
@@ -153,10 +179,33 @@ def test_run_in_parts(survey, caplog):
     with caplog.at_level(logging.INFO, logger="topolux"):
         project.run(on_event=events.append)
     assert "merged products up to date, skipped" in caplog.text and "merging dsm" not in caplog.text
+    assert "joined mesh up to date, skipped" in caplog.text
+    assert "3D Tiles of the project up to date, skipped" in caplog.text
     assert f"disk use of {project.config.workdir}: " in caplog.text
     assert [e.message for e in events if e.kind == "stage_done" and e.stage == "split"] == ["2 parts"]
     assert json.loads(manifest.read_text())["stages"]["sfm"] == before
     assert json.loads((project.config.workdir / "manifest.json").read_text())["stages"]["sfm"] == whole_sfm
+    # a project whose parts were merged without joining their meshes (an earlier release) gets its mesh
+    # when it is opened, without running anything
+    import shutil
+
+    shutil.rmtree(merged / "mesh")
+    reopened = topolux.Project(root)
+    assert reopened.outputs()["mesh"] == joined and reopened.mesh_index().n_faces == expect
+    # with no mesh at all, the reason given never asks for a step that already ran
+    from topolux import api
+
+    shutil.rmtree(merged / "mesh")
+    for e in meta["submodels"]:
+        shutil.rmtree(Path(e["dir"]) / "out" / "mesh")
+    with pytest.raises(RuntimeError, match="not found") as err:
+        topolux.Project(root).mesh_index()
+    assert str(err.value) == api.NO_MESH_FILES
+    off = topolux.Project(root)
+    off.config.mesh.enabled = False
+    with pytest.raises(RuntimeError) as err:
+        off.mesh_index()
+    assert str(err.value) == api.NO_MESH_OFF
 
 
 def test_whole_block_adjusted_once_when_its_alignment_does_not_fit(survey, caplog):

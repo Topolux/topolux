@@ -267,6 +267,14 @@ def _merged_artifacts(metrics: dict) -> dict[str, Path]:
         out["dense_copc"] = Path(cloud["copc"])
     if cloud.get("laz"):
         out["dense_laz"] = Path(cloud["laz"])
+    mesh = metrics.get("mesh") or {}
+    if mesh.get("path") and Path(mesh["path"]).exists():
+        out["mesh"] = Path(mesh["path"])
+        if mesh.get("ply") and Path(mesh["ply"]).exists():
+            out["mesh_ply"] = Path(mesh["ply"])
+    tiles = metrics.get("tiles3d") or {}
+    if tiles.get("path") and Path(tiles["path"]).exists():
+        out["tiles3d"] = Path(tiles["path"])
     return out
 
 
@@ -314,11 +322,39 @@ def merged_outputs(cfg) -> dict[str, Path]:
     if parts is None:
         return {}
     files = {"dsm": "dsm.tif", "dtm": "dtm.tif", "ortho": "orthomosaic.tif", "dense_las": "cloud.las",
-             "dense_copc": "cloud.copc.laz", "dense_laz": "cloud.laz"}
+             "dense_copc": "cloud.copc.laz", "dense_laz": "cloud.laz", "mesh": "mesh/mesh.obj",
+             "mesh_ply": "mesh/mesh.ply", "tiles3d": "tiles3d/tiles3d.json"}
+    if not (merged / files["mesh"]).exists():
+        _join_late(cfg)
     out = {k: merged / f for k, f in files.items() if (merged / f).exists()}
     if parts.get("report") and Path(parts["report"]).exists():
         out["report"] = Path(parts["report"])
     return out
+
+
+def _join_late(cfg) -> None:
+    """Join the parts' meshes of a run in parts merged by a release that left them in the parts
+    (once; a later run in parts joins them itself)."""
+    from topolux.distributed.merge import _workdir
+    from topolux.distributed.meshjoin import MESH_DIR, join_meshes, part_meshes
+    from topolux.distributed.partition import Box
+
+    split_dir = cfg.workdir / "submodels"
+    try:
+        meta = read_json(split_dir / "split.json")
+        dirs = [(Path(e["dir"]), Box(*e["core"])) for e in meta["submodels"]]
+        if not dirs or not all((d / "done.json").exists() for d, _ in dirs):
+            return
+        parts = part_meshes([(_workdir(d), box) for d, box in dirs])
+    except (OSError, KeyError, ValueError, TypeError):
+        return
+    if not parts:
+        return
+    log.info("joining the meshes of %d parts into the project's mesh", len(parts))
+    try:
+        join_meshes(parts, cfg.workdir / "merged" / MESH_DIR, meta.get("crs"))
+    except Exception as exc:  # noqa: BLE001 - the project still opens without its mesh
+        log.warning("the meshes of the parts could not be joined: %s", exc)
 
 
 def last_parts(cfg) -> dict | None:

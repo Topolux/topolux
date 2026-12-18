@@ -26,6 +26,13 @@ log = logging.getLogger("topolux")
 PAUSE_AFTER = "georef"  # a run that waits for the control point marks stops after this stage
 
 
+
+# why there is no mesh to open (the GUI shows these in the user's language)
+NO_MESH_OFF = "the mesh step is turned off in the project settings; turn it on and run the project"
+NO_MESH_YET = "the project has no 3D mesh yet; it is made when the project runs with the mesh step on"
+NO_MESH_PARTS = "the project's mesh is made once every part of the block has finished"
+NO_MESH_FILES = "the files of the project's 3D mesh were not found in its output folder"
+
 class Project:
     def __init__(self, config: str | Path | Config):
         if isinstance(config, Config):
@@ -421,7 +428,7 @@ class Project:
         path = outs.get("mesh") if textured else None
         path = path or outs.get("mesh_ply") or outs.get("mesh")
         if path is None:
-            raise RuntimeError("the project has no 3D mesh yet; run the mesh stage first")
+            raise RuntimeError(self._no_mesh())
         reg = self.boundary_region() if isinstance(region, str) and region == "boundary" else region
         if isinstance(region, str) and region != "boundary":
             raise ValueError("region is 'boundary', a box (xmin, ymin, xmax, ymax) or a polygon")
@@ -436,6 +443,27 @@ class Project:
         if cacheable:
             self._mesh_cache = (key, index)
         return index
+
+    def _no_mesh(self) -> str:
+        """Why the project has no mesh to open, without asking for a step that already ran."""
+        if not self.config.mesh.enabled:
+            return NO_MESH_OFF
+        try:
+            ran = "mesh" in self.pipeline.load_manifest().get("stages", {})
+        except Exception:  # noqa: BLE001 - no manifest yet
+            ran = False
+        split = self.config.workdir / "submodels" / "split.json"
+        if split.exists():
+            from topolux.stages._util import read_json
+
+            try:
+                parts = read_json(split)["submodels"]
+                if not all((Path(e["dir"]) / "done.json").exists() for e in parts):
+                    return NO_MESH_PARTS
+            except (OSError, KeyError, ValueError, TypeError):
+                pass
+            return NO_MESH_FILES
+        return NO_MESH_FILES if ran else NO_MESH_YET
 
     def boundary_region(self):
         """The processing area in the project's coordinates (a Boundary), or None."""

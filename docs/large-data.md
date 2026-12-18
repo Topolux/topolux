@@ -41,7 +41,7 @@ progress shows five steps:
 | orient | alignment, georeferencing and adjustment of the whole block | `sfm`, `georef`, `adjust` |
 | split | the parts and their project files | `submodels/split.json`, `submodels/sm_NNN/` |
 | submodels | every part from the dense cloud to its products, one after another | `submodels/sm_NNN/out/` |
-| merge | DSM, DTM, orthomosaic and point cloud of the block | `merged/` |
+| merge | DSM, DTM, orthomosaic, point cloud and textured mesh of the block, and its 3D Tiles | `merged/` |
 | report | the quality report of the project: the accuracy of the whole block with the merged products | `report/` |
 
 ### Alignment in parts

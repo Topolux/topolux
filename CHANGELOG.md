@@ -3,8 +3,9 @@
 ## 1.24.4
 
 The bundle adjustment converges on large blocks, a worse adjustment is no
-longer passed on, and texture atlases and orthomosaics no longer take pixels
-from ground far outside a photo's field of view.
+longer passed on, texture atlases and orthomosaics no longer take pixels
+from ground far outside a photo's field of view, and a block run in parts
+has one mesh and one set of 3D Tiles.
 
 - **Linear solver step limit follows the block size:** with the
   `iterative_schur` solver each Levenberg-Marquardt step solved the reduced
@@ -39,6 +40,22 @@ from ground far outside a photo's field of view.
   heights row of the coordinate system block says that the model heights
   follow the GCP heights, so they are in the height system of the control
   point file.
+- **Mesh and 3D Tiles of a block run in parts:** the merge joined the DSM, the
+  orthomosaic and the point cloud of the parts, but left each part's textured
+  mesh and 3D Tiles in the part, so the project had no mesh: 3D drawing found
+  none and the 3D Tiles were written per part, overlap included. The merge now
+  joins the parts' meshes into one mesh of the project in `merged/mesh/`, each
+  part giving the faces whose centre lies in its core area, with the texture
+  pages linked or referred to where the parts wrote them, so the join reads
+  and copies no page. The 3D Tiles and the GLB file are written once for the project
+  from the joined mesh and the merged cloud, in `merged/tiles3d/`, and the
+  parts write none. Each is written again only when its inputs change. A
+  project merged by an earlier release gets its joined mesh the first time it
+  is opened, without running anything.
+- **No mesh message:** when there is no mesh to open, 3D drawing says why (the
+  mesh step is off, parts are unfinished, or the files are missing) in the
+  language of the interface, and no longer asks to run a step that already
+  ran.
 
 ## 1.24.3
 
