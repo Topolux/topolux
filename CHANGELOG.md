@@ -35,6 +35,10 @@ from ground far outside a photo's field of view.
   times larger than the surface needs; the orthomosaic and other projections
   could take such pixels too. Points past the turning point of the radial
   model now have no pixel. The mesh and the orthomosaic are built again.
+- **Report heights line:** when three or more GCPs place the model, the
+  heights row of the coordinate system block says that the model heights
+  follow the GCP heights, so they are in the height system of the control
+  point file.
 
 ## 1.24.3
 
